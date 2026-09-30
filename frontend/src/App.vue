@@ -94,7 +94,7 @@ const nav = computed(() => NAV.filter(n => !n.module || !(branding.hidden_module
           <template v-if="!n.role || can(n.role)">
             <div v-if="n.section" class="section">{{ n.section }}</div>
             <router-link v-else :to="n.to" :exact-active-class="n.to === '/' ? 'router-link-active' : ''"
-              :class="{ 'router-link-active': n.to !== '/' && route.path.startsWith(n.to) }">
+              :class="{ 'router-link-active': n.to !== '/' && (route.path === n.to || route.path.startsWith(n.to + '/')) }">
               <span class="ico">{{ n.ico }}</span>{{ n.label }}
             </router-link>
           </template>
