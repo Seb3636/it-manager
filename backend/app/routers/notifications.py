@@ -73,6 +73,7 @@ class RouteIn(BaseModel):
     host_ids: list[int] = []
     tags: list[str] = []
     cert_ids: list[int] = []
+    device_ids: list[int] = []
     min_severity: str = "warning"
     send_resolved: bool = True
     repeat_hours: int = 0
@@ -80,8 +81,10 @@ class RouteIn(BaseModel):
 
 
 def route_dict(r: MailRoute) -> dict:
-    return {k: getattr(r, k) for k in ("id", "name", "recipients", "kinds", "host_ids", "tags", "cert_ids",
-                                       "min_severity", "send_resolved", "repeat_hours", "enabled")}
+    d = {k: getattr(r, k) for k in ("id", "name", "recipients", "kinds", "host_ids", "tags", "cert_ids",
+                                    "device_ids", "min_severity", "send_resolved", "repeat_hours", "enabled")}
+    d["device_ids"] = d["device_ids"] or []
+    return d
 
 
 def _validate(data: RouteIn):

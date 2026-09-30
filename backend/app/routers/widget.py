@@ -133,23 +133,53 @@ def _network_summary(db) -> dict:
     from ..models import NetworkDevice
     from ..services.network import device_summary
     devs = [device_summary(d) for d in db.scalars(select(NetworkDevice))]
+    snmp_devs = [d for d in devs if d["method"] == "snmp"]
+    ping_devs = [d for d in devs if d["method"] == "ping"]
     on = sum(1 for d in devs if d["status"] == "online")
-    return {"switches_online": on, "switches_total": len(devs), "switches": f"{on}/{len(devs)}",
-            "switch_ports_up": sum(d["ports_up"] for d in devs), "switch_ports_total": sum(d["ports_total"] for d in devs),
-            "switch_watched_down": sum(d["watched_down"] for d in devs)}
+    sw_on = sum(1 for d in snmp_devs if d["status"] == "online")
+    return {"devices_online": on, "devices_total": len(devs), "devices": f"{on}/{len(devs)}",
+            "devices_offline": len(devs) - on,
+            "switches_online": sw_on, "switches_total": len(snmp_devs), "switches": f"{sw_on}/{len(snmp_devs)}",
+            "ping_online": sum(1 for d in ping_devs if d["status"] == "online"), "ping_total": len(ping_devs),
+            "switch_ports_up": sum(d["ports_up"] for d in snmp_devs),
+            "switch_ports_total": sum(d["ports_total"] for d in snmp_devs),
+            "switch_watched_down": sum(d["watched_down"] for d in snmp_devs)}
 
 
-@router.get("/api/widget/switches")
-def widget_switches(db: Session = Depends(get_db), _=Depends(api_key)):
-    from ..models import NetworkDevice
+def _device_widget(d) -> dict:
     from ..services.network import device_summary
-    items = []
-    for d in db.scalars(select(NetworkDevice).order_by(NetworkDevice.name)):
-        s = device_summary(d)
-        s["summary"] = "offline" if s["status"] != "online" else f'{s["ports_up"]}/{s["ports_total"]} Ports aktiv' + (
+    s = device_summary(d)
+    if s["status"] != "online":
+        s["summary"] = "offline"
+    elif s["method"] == "ping":
+        s["summary"] = f'{s["rtt"]} ms' + (f' · {s["loss"]}% Verlust' if s["loss"] else "")
+    else:
+        s["summary"] = f'{s["ports_up"]}/{s["ports_total"]} Ports aktiv' + (
             f' · {s["watched_down"]} überwacht down' if s["watched_down"] else "")
-        items.append(s)
-    return {"count": len(items), "items": items}
+    s["online"] = s["status"] == "online"
+    s["ports"] = f'{s["ports_up"]}/{s["ports_total"]}' if s["ports_total"] else "–"
+    return s
+
+
+@router.get("/api/widget/devices")
+@router.get("/api/widget/switches")
+def widget_devices(kind: str | None = None, method: str | None = None, tag: str | None = None,
+                   db: Session = Depends(get_db), _=Depends(api_key)):
+    from ..models import NetworkDevice
+    q = select(NetworkDevice).order_by(NetworkDevice.name)
+    items = [_device_widget(d) for d in db.scalars(q)
+             if (not kind or d.kind == kind) and (not method or d.method == method) and (not tag or tag in (d.tags or []))]
+    return {"count": len(items), "online": sum(1 for i in items if i["online"]), "items": items}
+
+
+@router.get("/api/widget/devices/{ident}")
+def widget_device(ident: str, db: Session = Depends(get_db), _=Depends(api_key)):
+    from ..models import NetworkDevice
+    d = db.get(NetworkDevice, int(ident)) if ident.isdigit() else None
+    d = d or db.scalar(select(NetworkDevice).where(func.lower(NetworkDevice.name) == ident.lower()))
+    if not d:
+        raise HTTPException(404, "Gerät nicht gefunden")
+    return _device_widget(d)
 
 
 @router.get("/api/widget/hosts")

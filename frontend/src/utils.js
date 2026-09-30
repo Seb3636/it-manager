@@ -41,3 +41,5 @@ export function speed(mbps) {
   if (!mbps) return '–'
   return mbps >= 1000 ? `${+(mbps / 1000).toFixed(1)}G` : `${mbps}M`
 }
+export const DEVICE_ICONS = { switch: '⇄', router: '⇆', firewall: '⛨', ap: '📶', printer: '🖶', camera: '◉', ups: '⚡', iot: '⌂', server: '▤', other: '●' }
+export function ms(v) { return v == null ? '–' : `${v < 10 ? v.toFixed(1) : Math.round(v)} ms` }

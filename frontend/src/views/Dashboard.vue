@@ -6,7 +6,7 @@ import Activity from '../components/Activity.vue'
 import Bar from '../components/Bar.vue'
 import Status from '../components/Status.vue'
 import { can, showRun, store } from '../store'
-import { ago, dt, duration, rate } from '../utils'
+import { ago, DEVICE_ICONS, dt, duration, ms, rate } from '../utils'
 
 const data = ref(null)
 const hidden = m => (branding.hidden_modules || []).includes(m)
@@ -14,14 +14,18 @@ async function load() {
   data.value = await get('/dashboard')
   data.value.hosts.forEach(h => (store.hosts[h.id] = h))
   data.value.certs.forEach(c => (store.certs[c.id] = c))
-  if (!hidden('network')) (await get('/network/devices', { silent: true }).catch(() => [])).forEach(d => (store.netdevs[d.id] = d))
+  ;(data.value.devices || []).forEach(d => (store.netdevs[d.id] = d))
 }
 onMounted(load)
 
 const netdevs = computed(() => Object.values(store.netdevs))
 const net = computed(() => ({ total: netdevs.value.length, online: netdevs.value.filter(d => d.status === 'online').length,
   up: netdevs.value.reduce((s, d) => s + d.ports_up, 0), ports: netdevs.value.reduce((s, d) => s + d.ports_total, 0),
-  watchedDown: netdevs.value.reduce((s, d) => s + d.watched_down, 0) }))
+  watchedDown: netdevs.value.reduce((s, d) => s + d.watched_down, 0),
+  snmp: netdevs.value.filter(d => d.method === 'snmp').length, ping: netdevs.value.filter(d => d.method === 'ping').length }))
+// problems first, then by name
+const deviceRows = computed(() => [...netdevs.value].sort((a, b) =>
+  (a.status === 'offline' ? 0 : a.watched_down ? 1 : 2) - (b.status === 'offline' ? 0 : b.watched_down ? 1 : 2) || a.name.localeCompare(b.name)))
 const hosts = computed(() => Object.values(store.hosts).sort((a, b) => a.name.localeCompare(b.name)))
 const certs = computed(() => Object.values(store.certs).sort((a, b) => (a.days_left ?? 9999) - (b.days_left ?? 9999)))
 const stats = computed(() => {
@@ -56,10 +60,11 @@ async function ack(a) { await post(`/events/${a.id}/ack`); a.acknowledged = true
         <div class="value" :style="{ color: stats.updates ? 'var(--warn)' : '' }">{{ stats.updates }}</div>
         <div class="sub">{{ stats.reboot }} Host(s) brauchen Neustart</div>
       </div>
-      <router-link v-if="net.total && !hidden('network')" to="/switches" class="card stat" style="color:inherit;text-decoration:none">
-        <div class="label">Switches online</div>
+      <router-link v-if="net.total && !hidden('network')" to="/network" class="card stat" style="color:inherit;text-decoration:none">
+        <div class="label">Netzwerkgeräte online</div>
         <div class="value">{{ net.online }}<span class="muted" style="font-size:16px"> / {{ net.total }}</span></div>
-        <div class="sub" :style="{ color: net.watchedDown ? 'var(--crit)' : '' }">{{ net.up }}/{{ net.ports }} Ports aktiv{{ net.watchedDown ? ` · ${net.watchedDown} überwacht down` : '' }}</div>
+        <div class="sub" :style="{ color: net.watchedDown || net.online < net.total ? 'var(--crit)' : '' }">
+          {{ net.total - net.online }} offline<template v-if="net.snmp"> · {{ net.up }}/{{ net.ports }} Ports</template>{{ net.watchedDown ? ` · ${net.watchedDown} überwacht down` : '' }}</div>
       </router-link>
       <router-link v-if="!hidden('certificates')" to="/certificates" class="card stat" style="color:inherit;text-decoration:none">
         <div class="label">Zertifikate</div>
@@ -74,6 +79,7 @@ async function ack(a) { await post(`/events/${a.id}/ack`); a.acknowledged = true
         <tr v-for="a in data.alerts" :key="a.id" :style="{ opacity: a.acknowledged ? .55 : 1 }">
           <td style="width:90px"><span class="badge" :class="a.severity">{{ a.severity }}</span></td>
           <td>{{ a.message }}</td>
+          <td class="small nowrap"><router-link v-if="a.target?.link" :to="a.target.link">{{ a.target.name }} →</router-link></td>
           <td class="muted small nowrap">{{ ago(a.started) }}</td>
           <td class="right"><button v-if="!a.acknowledged && can('operator')" class="sm" @click="ack(a)">Bestätigen</button></td>
         </tr>
@@ -102,6 +108,27 @@ async function ack(a) { await post(`/events/${a.id}/ack`); a.acknowledged = true
           </tbody>
         </table>
       </div>
+    </div>
+
+    <div v-if="net.total && !hidden('network')" class="card mb">
+      <div class="row between mb"><h2 style="margin:0">Netzwerkgeräte</h2><router-link to="/network" class="small">alle →</router-link></div>
+      <div class="table-wrap"><table>
+        <thead><tr><th></th><th>Name</th><th>Typ</th><th>Zustand</th><th>Traffic ↓/↑ bzw. Ping</th><th>Uptime</th></tr></thead>
+        <tr v-for="d in deviceRows" :key="d.id" class="click" @click="$router.push(`/network/${d.id}`)">
+          <td><span class="dot" :class="d.status"></span></td>
+          <td><strong>{{ d.name }}</strong><div class="muted small mono">{{ d.address }}</div></td>
+          <td class="small nowrap">{{ DEVICE_ICONS[d.kind] }} {{ d.kind_label }}</td>
+          <td class="small">
+            <span v-if="d.status === 'offline'" class="badge crit">nicht erreichbar</span>
+            <template v-else-if="d.method === 'snmp'">{{ d.ports_up }}/{{ d.ports_total }} Ports
+              <span v-if="d.watched_down" class="badge crit">{{ d.watched_down }} überwacht down</span>
+              <span v-if="d.ports_errors" class="badge warn">{{ d.ports_errors }} mit Fehlern</span></template>
+            <template v-else><span class="badge ok">erreichbar</span> <span v-if="d.loss" class="badge warn">{{ d.loss }}% Verlust</span></template>
+          </td>
+          <td class="small mono nowrap"><template v-if="d.method === 'snmp'">{{ rate(d.in_rate) }} / {{ rate(d.out_rate) }}</template><template v-else>{{ ms(d.rtt) }}</template></td>
+          <td class="small">{{ d.uptime ? duration(d.uptime) : '–' }}</td>
+        </tr>
+      </table></div>
     </div>
 
     <div class="grid g2">

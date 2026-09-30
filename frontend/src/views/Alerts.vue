@@ -1,7 +1,7 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue'
 import { del, get, post, put } from '../api'
-import HostSelect from '../components/HostSelect.vue'
+import ScopeSelect from '../components/ScopeSelect.vue'
 import Modal from '../components/Modal.vue'
 import { can, toast } from '../store'
 import { ago, dt } from '../utils'
@@ -19,14 +19,17 @@ const chan = ref(null)
 async function loadEvents() { events.value = await get(`/events?open_only=${openOnly.value}`) }
 async function load() {
   loadEvents()
-  ;[rules.value, channels.value, kinds.value, hosts.value] = await Promise.all([get('/rules'), get('/channels'), get('/alert-kinds'), get('/hosts')])
+  ;[rules.value, channels.value, kinds.value, hosts.value, devices.value] = await Promise.all([get('/rules'), get('/channels'), get('/alert-kinds'), get('/hosts'), get('/network/devices')])
 }
 onMounted(load)
 
-const THRESH = { cpu: '%', mem: '%', disk: '%', load: '', updates: 'Anzahl', cert_expiry: 'Tage' }
+const devices = ref([])
+const THRESH = { cpu: '%', mem: '%', disk: '%', load: '', updates: 'Anzahl', cert_expiry: 'Tage', port_errors: 'Fehler pro Abfrage', ping_latency: 'ms', packet_loss: '%' }
+const DEVICE_KINDS = ['switch_offline', 'port_down', 'port_errors', 'ping_latency', 'packet_loss']
+const NO_SCOPE = ['cert_expiry', 'cert_error', 'job_failed']
 const ruleName = id => rules.value.find(r => r.id === id)?.name
 
-function openRule(r) { rule.value = r ? { ...r } : { name: '', kind: 'cpu', threshold: 90, host_ids: [], tags: [], channel_ids: channels.value.map(c => c.id), enabled: true } }
+function openRule(r) { rule.value = r ? { ...r, device_ids: r.device_ids || [] } : { name: '', kind: 'cpu', threshold: 90, host_ids: [], device_ids: [], tags: [], channel_ids: channels.value.map(c => c.id), enabled: true } }
 async function saveRule() {
   const r = rule.value
   r.id ? await put(`/rules/${r.id}`, r) : await post('/rules', r)
@@ -54,8 +57,10 @@ async function delChan(c) { if (confirm(`Kanal ${c.name} löschen?`)) { await de
 async function testChan(c) { await post(`/channels/${c.id}/test`); toast('Testnachricht gesendet', 'success') }
 async function ack(e) { await post(`/events/${e.id}/ack`); loadEvents() }
 const chanNames = ids => ids.map(i => channels.value.find(c => c.id === i)?.name).filter(Boolean).join(', ') || '– keine –'
-const scope = r => [...r.tags.map(t => `#${t}`), ...r.host_ids.map(id => hosts.value.find(h => h.id === id)?.name)].filter(Boolean).join(', ') || 'alle'
-const hostKind = computed(() => rule.value && !['cert_expiry', 'cert_error', 'job_failed'].includes(rule.value.kind))
+const scope = r => [...r.tags.map(t => `#${t}`), ...r.host_ids.map(id => hosts.value.find(h => h.id === id)?.name),
+  ...(r.device_ids || []).map(id => devices.value.find(d => d.id === id)?.name)].filter(Boolean).join(', ') || 'alle'
+const scopeKind = computed(() => rule.value && !NO_SCOPE.includes(rule.value.kind))
+const deviceKind = computed(() => rule.value && DEVICE_KINDS.includes(rule.value.kind))
 </script>
 
 <template>
@@ -70,16 +75,18 @@ const hostKind = computed(() => rule.value && !['cert_expiry', 'cert_error', 'jo
   <template v-if="tab === 'events'">
     <label class="check mb"><input v-model="openOnly" type="checkbox" @change="loadEvents" /> nur offene</label>
     <div class="card table-wrap"><table>
-      <thead><tr><th>Schwere</th><th>Meldung</th><th>Regel</th><th>Beginn</th><th>Behoben</th><th></th></tr></thead>
+      <thead><tr><th>Schwere</th><th>Meldung</th><th>Betrifft</th><th>Regel</th><th>Beginn</th><th>Behoben</th><th></th></tr></thead>
       <tr v-for="e in events" :key="e.id" :style="{ opacity: e.resolved || e.acknowledged ? .6 : 1 }">
         <td><span class="badge" :class="e.resolved ? 'ok' : e.severity">{{ e.resolved ? 'behoben' : e.severity }}</span></td>
         <td>{{ e.message }}</td>
+        <td class="small nowrap"><router-link v-if="e.target?.link" :to="e.target.link">{{ e.target.type }}: {{ e.target.name }}</router-link>
+          <span v-else-if="e.target?.name" class="muted">{{ e.target.name }}</span></td>
         <td class="small muted">{{ ruleName(e.rule_id) }}</td>
         <td class="small nowrap" :title="dt(e.started)">{{ ago(e.started) }}</td>
         <td class="small nowrap">{{ dt(e.resolved) }}</td>
         <td class="right"><button v-if="!e.resolved && !e.acknowledged && can('operator')" class="sm" @click="ack(e)">Bestätigen</button></td>
       </tr>
-      <tr v-if="!events.length"><td colspan="6" class="empty">Keine Ereignisse 🎉</td></tr>
+      <tr v-if="!events.length"><td colspan="7" class="empty">Keine Ereignisse 🎉</td></tr>
     </table></div>
   </template>
 
@@ -120,8 +127,9 @@ const hostKind = computed(() => rule.value && !['cert_expiry', 'cert_error', 'jo
       <label v-if="THRESH[rule.kind] !== undefined" class="field"><span>Schwelle ({{ THRESH[rule.kind] || 'Wert' }})</span><input v-model.number="rule.threshold" type="number" step="any" /></label>
       <div class="field full"><span>Benachrichtigen über</span>
         <div class="row"><label v-for="c in channels" :key="c.id" class="check badge"><input v-model="rule.channel_ids" type="checkbox" :value="c.id" /> {{ c.name }}</label></div></div>
-      <div v-if="hostKind" class="full"><div class="hint">Einschränken auf (leer = alle Hosts):</div>
-        <HostSelect v-model:host-ids="rule.host_ids" v-model:tags="rule.tags" :hosts="hosts" /></div>
+      <div v-if="scopeKind" class="full"><div class="hint">Einschränken auf (leer = alle {{ deviceKind ? 'Netzwerkgeräte' : 'Hosts' }}):</div>
+        <ScopeSelect v-model:host-ids="rule.host_ids" v-model:device-ids="rule.device_ids" v-model:tags="rule.tags"
+          :hosts="hosts" :devices="devices" :show-hosts="!deviceKind" :show-devices="deviceKind" /></div>
       <label class="check"><input v-model="rule.enabled" type="checkbox" /> aktiv</label>
     </form>
     <template #foot><button @click="rule = null">Abbrechen</button><button class="primary" @click="saveRule">Speichern</button></template>

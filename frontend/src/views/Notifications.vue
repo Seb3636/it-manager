@@ -2,7 +2,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { del, get, post, put } from '../api'
-import HostSelect from '../components/HostSelect.vue'
+import ScopeSelect from '../components/ScopeSelect.vue'
 import Modal from '../components/Modal.vue'
 import { can, toast } from '../store'
 import { dt } from '../utils'
@@ -13,6 +13,7 @@ const tab = ref(route.query.tab || 'routes')
 const routes = ref([])
 const kinds = ref({})
 const hosts = ref([])
+const devices = ref([])
 const certs = ref([])
 const smtp = ref(null)
 const logRows = ref([])
@@ -24,15 +25,17 @@ const recipientsText = ref('')
 const SEV = { info: 'Info und höher', warning: 'Warnung und höher', critical: 'Nur kritisch' }
 const HOST_KINDS = ['cpu', 'mem', 'disk', 'load', 'offline', 'service', 'container', 'updates', 'reboot', 'job_failed']
 const CERT_KINDS = ['cert_expiry', 'cert_error']
+const DEVICE_KINDS = ['switch_offline', 'port_down', 'port_errors', 'ping_latency', 'packet_loss']
 const GROUPS = [
   ['Hosts & Systeme', ['offline', 'cpu', 'mem', 'disk', 'load', 'service', 'container', 'updates', 'reboot']],
+  ['Netzwerkgeräte', ['switch_offline', 'port_down', 'port_errors', 'ping_latency', 'packet_loss']],
   ['Zertifikate', ['cert_expiry', 'cert_error']],
   ['Automatisierung', ['job_failed']],
 ]
 
 async function load() {
-  ;[routes.value, kinds.value, hosts.value, certs.value] = await Promise.all([
-    get('/mail/routes'), get('/alert-kinds'), get('/hosts'), get('/certificates')])
+  ;[routes.value, kinds.value, hosts.value, certs.value, devices.value] = await Promise.all([
+    get('/mail/routes'), get('/alert-kinds'), get('/hosts'), get('/certificates'), get('/network/devices')])
   if (can('admin')) smtp.value = { ...(await get('/mail/smtp')), password: null }
   if (can('operator')) logRows.value = await get('/mail/log')
 }
@@ -43,11 +46,12 @@ function setTab(t) { tab.value = t; router.replace({ query: { tab: t } }) }
 // ---------------------------------------------------------------- routes
 function open(r) {
   edit.value = r ? JSON.parse(JSON.stringify(r)) : { name: '', recipients: [], kinds: [], host_ids: [], tags: [], cert_ids: [],
-    min_severity: 'warning', send_resolved: true, repeat_hours: 0, enabled: true }
+    device_ids: [], min_severity: 'warning', send_resolved: true, repeat_hours: 0, enabled: true }
   recipientsText.value = edit.value.recipients.join('\n')
 }
 const allKinds = computed(() => !edit.value?.kinds.length)
 const showHostScope = computed(() => allKinds.value || edit.value.kinds.some(k => HOST_KINDS.includes(k)))
+const showDeviceScope = computed(() => allKinds.value || edit.value.kinds.some(k => DEVICE_KINDS.includes(k)))
 const showCertScope = computed(() => allKinds.value || edit.value.kinds.some(k => CERT_KINDS.includes(k)))
 function toggleKind(k) {
   const s = new Set(edit.value.kinds)
@@ -84,6 +88,7 @@ async function testRoute(r) {
 const kindText = r => (r.kinds.length ? r.kinds.map(k => kinds.value[k] || k).join(', ') : 'Alle Meldungen')
 const scopeText = r => {
   const parts = [...r.tags.map(t => `#${t}`), ...r.host_ids.map(id => hosts.value.find(h => h.id === id)?.name),
+    ...(r.device_ids || []).map(id => devices.value.find(d => d.id === id)?.name),
     ...r.cert_ids.map(id => certs.value.find(c => c.id === id)?.name)].filter(Boolean)
   return parts.length ? parts.join(', ') : 'alle'
 }
@@ -218,8 +223,9 @@ function preset(p) {
         </div>
       </div>
 
-      <div v-if="showHostScope" class="field"><span>Nur für bestimmte Hosts? (leer = alle)</span>
-        <HostSelect v-model:host-ids="edit.host_ids" v-model:tags="edit.tags" :hosts="hosts" /></div>
+      <div v-if="showHostScope || showDeviceScope" class="field"><span>Nur für bestimmte Hosts / Geräte? (leer = alle)</span>
+        <ScopeSelect v-model:host-ids="edit.host_ids" v-model:device-ids="edit.device_ids" v-model:tags="edit.tags"
+          :hosts="hosts" :devices="devices" :show-hosts="showHostScope" :show-devices="showDeviceScope" /></div>
 
       <div v-if="showCertScope && certs.length" class="field"><span>Nur für bestimmte Zertifikate? (leer = alle)</span>
         <div class="row"><label v-for="c in certs" :key="c.id" class="check badge">
@@ -228,7 +234,7 @@ function preset(p) {
       <div class="form two">
         <label class="field"><span>Mindest-Schwere</span><select v-model="edit.min_severity">
           <option v-for="(l, k) in SEV" :key="k" :value="k">{{ l }}</option></select>
-          <span class="hint">Kritisch: Host offline, Disk, Zertifikate. Warnung: alles andere.</span></label>
+          <span class="hint">Kritisch: Host/Gerät offline, überwachter Port down, Disk, Zertifikate. Warnung: alles andere.</span></label>
         <label class="field"><span>Erinnerung, solange offen (Stunden, 0 = aus)</span><input v-model.number="edit.repeat_hours" type="number" min="0" max="168" />
           <span class="hint">Stoppt, sobald der Alarm bestätigt oder behoben ist.</span></label>
       </div>

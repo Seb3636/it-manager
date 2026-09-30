@@ -11,7 +11,7 @@ from sqlalchemy import func, select
 
 from . import scheduler
 from .config import ADMIN_PASSWORD, ADMIN_USER, LEGO_DIR, STATIC_DIR
-from .db import Base, engine, session
+from .db import Base, engine, migrate, session
 from .models import AlertRule, User
 import html
 
@@ -31,11 +31,13 @@ DEFAULT_RULES = [
 ]
 
 
-NEW_RULES = [("Switch nicht erreichbar", "switch_offline", 0), ("Überwachter Port down", "port_down", 0)]
+NEW_RULES = [("Netzwerkgerät nicht erreichbar", "switch_offline", 0), ("Überwachter Port down", "port_down", 0),
+             ("Paketverlust > 20 %", "packet_loss", 20)]
 
 
 def init_db():
     Base.metadata.create_all(engine)
+    migrate()
     LEGO_DIR.mkdir(parents=True, exist_ok=True)
     with session() as db:
         if not db.scalar(select(func.count()).select_from(User)):
@@ -53,6 +55,9 @@ def init_db():
         for name, kind, th in NEW_RULES:
             if kind not in existing:
                 db.add(AlertRule(name=name, kind=kind, threshold=th))
+        # default rule was renamed when ping devices were added
+        for r in db.scalars(select(AlertRule).where(AlertRule.name == "Switch nicht erreichbar")):
+            r.name = "Netzwerkgerät nicht erreichbar"
         db.commit()
 
 

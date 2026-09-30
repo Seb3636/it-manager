@@ -42,3 +42,34 @@ def session():
         yield db
     finally:
         db.close()
+
+
+def migrate():
+    """Minimal forward migration: add columns that exist in the models but not yet in the database."""
+    import logging
+
+    from sqlalchemy import inspect, text
+    log = logging.getLogger("itm.db")
+    insp = inspect(engine)
+    with engine.begin() as conn:
+        for table in Base.metadata.sorted_tables:
+            if not insp.has_table(table.name):
+                continue
+            existing = {c["name"] for c in insp.get_columns(table.name)}
+            for col in table.columns:
+                if col.name in existing:
+                    continue
+                ddl_type = col.type.compile(dialect=engine.dialect)
+                default = ""
+                if col.default is not None and getattr(col.default, "is_scalar", False):
+                    v = col.default.arg
+                    default = f" DEFAULT {int(v) if isinstance(v, bool) else repr(v) if isinstance(v, str) else v}"
+                elif col.default is not None and callable(getattr(col.default, "arg", None)):
+                    # JSON list/dict defaults (default=list)
+                    try:
+                        import json
+                        default = f" DEFAULT '{json.dumps(col.default.arg(None))}'"
+                    except Exception:  # noqa: BLE001
+                        default = ""
+                conn.execute(text(f'ALTER TABLE "{table.name}" ADD COLUMN "{col.name}" {ddl_type}{default}'))
+                log.info("Migration: %s.%s hinzugefügt", table.name, col.name)

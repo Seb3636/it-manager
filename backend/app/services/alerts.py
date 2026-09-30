@@ -18,12 +18,15 @@ LABELS = {
     "offline": "Host offline", "service": "Fehlgeschlagene Dienste", "container": "Container gestoppt/unhealthy",
     "updates": "Ausstehende Updates", "reboot": "Neustart erforderlich", "cert_expiry": "Zertifikat läuft ab",
     "cert_error": "Zertifikats-/Verteilungsfehler", "job_failed": "Job fehlgeschlagen",
-    "switch_offline": "Switch nicht erreichbar", "port_down": "Überwachter Port down",
-    "port_errors": "Port-Fehler (pro Abfrage)",
+    "switch_offline": "Netzwerkgerät nicht erreichbar", "port_down": "Überwachter Port down",
+    "port_errors": "Port-Fehler (pro Abfrage)", "ping_latency": "Ping-Antwortzeit hoch",
+    "packet_loss": "Paketverlust",
 }
 
 
 def _applies(rule: AlertRule, host: Host) -> bool:
+    if (rule.device_ids or []) and not rule.host_ids and not rule.tags:
+        return False
     if rule.host_ids and host.id not in rule.host_ids:
         return False
     if rule.tags and not set(rule.tags) & set(host.tags or []):
@@ -151,7 +154,8 @@ async def notify_event(kind: str, title: str, message: str, severity="warning", 
     await route_event(kind, severity, title, message, host_ids=host_ids, cert_id=cert_id)
 
 
-SWITCH_KINDS = {"switch_offline", "port_down", "port_errors"}
+SWITCH_KINDS = {"switch_offline", "port_down", "port_errors", "ping_latency", "packet_loss"}
+DEVICE_KINDS = SWITCH_KINDS
 
 
 def _port_label(p: dict) -> str:
@@ -167,16 +171,33 @@ async def evaluate_device(device_id: int):
         rules = db.scalars(select(AlertRule).where(AlertRule.enabled, AlertRule.kind.in_(SWITCH_KINDS))).all()
         s = d.snapshot or {}
         watched = set(d.watched_ports or [])
+        pg = s.get("ping") or {}
+        is_ping = (d.method or "snmp") == "ping"
         for rule in rules:
-            # host-specific rules do not apply to switches; tag rules match switch tags
-            if rule.host_ids and not rule.tags:
-                continue
-            if rule.tags and not set(rule.tags) & set(d.tags or []):
+            # scope: explicit devices, or tags; rules limited to hosts only do not apply to devices
+            if rule.device_ids:
+                if d.id not in rule.device_ids:
+                    continue
+            elif rule.tags:
+                if not set(rule.tags) & set(d.tags or []):
+                    continue
+            elif rule.host_ids:
                 continue
             results: list[tuple[str, str | None]] = []
             if rule.kind == "switch_offline":
-                results = [("", f"Switch {d.name} ({d.address}) nicht erreichbar: {d.last_error}"
+                results = [("", f"{d.name} ({d.address}) nicht erreichbar: {d.last_error}"
                             if d.status == "offline" else None)]
+            elif rule.kind == "ping_latency" and is_ping and d.status == "online":
+                v = pg.get("rtt_avg")
+                results = [("", f"Ping zu {d.name}: {v} ms (Schwelle {rule.threshold:g} ms)"
+                            if v is not None and v >= rule.threshold else None)]
+            elif rule.kind == "packet_loss" and is_ping:
+                v = pg.get("loss")
+                # 100 % loss is covered by "nicht erreichbar"
+                results = [("", f"Paketverlust zu {d.name}: {v} % (Schwelle {rule.threshold:g} %)"
+                            if v is not None and rule.threshold <= v < 100 else None)]
+            elif is_ping and rule.kind in ("port_down", "port_errors"):
+                continue
             elif d.status == "online" and rule.kind == "port_down":
                 for p in s.get("ports", []):
                     if p["index"] in watched:
@@ -196,6 +217,8 @@ async def evaluate_device(device_id: int):
             if d.status == "online" or rule.kind == "switch_offline":
                 results += [(k.split(":", 1)[1], None) for k in open_keys if k not in present]
             sev = "critical" if rule.kind in ("switch_offline", "port_down") else "warning"
+            if not results:
+                continue
             try:
                 await _apply(db, rule, results, f"sw{d.id}", sev)
             except Exception:

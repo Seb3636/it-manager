@@ -45,7 +45,8 @@ def start():
     scheduler.add_job(lego.renew_due, "cron", hour="3,15", minute=17, id="cert-renew")
     scheduler.add_job(evaluate_certs, "interval", hours=1, id="cert-alerts")
     from .services import network
-    scheduler.add_job(network.poll_due, "interval", seconds=30, id="snmp-poll")
+    scheduler.add_job(network.poll_due, "interval", seconds=15, id="netdev-poll")
+    scheduler.add_job(network.prune_metrics, "cron", hour=4, minute=20, id="netdev-prune")
     from .services import mail
     scheduler.add_job(mail.send_reminders, "interval", minutes=10, id="mail-reminders")
     scheduler.add_job(mail.prune_log, "cron", hour=4, minute=30, id="mail-log-prune")

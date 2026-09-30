@@ -87,6 +87,7 @@ class RuleIn(BaseModel):
     kind: str
     threshold: float = 90
     host_ids: list[int] = []
+    device_ids: list[int] = []
     tags: list[str] = []
     channel_ids: list[int] = []
     enabled: bool = True
@@ -94,7 +95,8 @@ class RuleIn(BaseModel):
 
 def rule_dict(r: AlertRule) -> dict:
     return {"id": r.id, "name": r.name, "kind": r.kind, "kind_label": LABELS.get(r.kind, r.kind),
-            "threshold": r.threshold, "host_ids": r.host_ids, "tags": r.tags, "channel_ids": r.channel_ids,
+            "threshold": r.threshold, "host_ids": r.host_ids, "device_ids": r.device_ids or [], "tags": r.tags,
+            "channel_ids": r.channel_ids,
             "enabled": r.enabled}
 
 
@@ -135,9 +137,24 @@ def delete_rule(rid: int, db: Session = Depends(get_db), user=Depends(require("a
     return {"ok": True}
 
 
+def event_target(key: str) -> dict:
+    """Link to the affected object, derived from the event key (host3:…, sw2:…, cert1:…)."""
+    from ..db import session
+    from ..models import Certificate, Host, NetworkDevice
+    prefix, _, _ = key.partition(":")
+    for p, model, path, label in (("host", Host, "/hosts", "Host"), ("sw", NetworkDevice, "/network", "Gerät"),
+                                  ("cert", Certificate, "/certificates", "Zertifikat")):
+        if prefix.startswith(p) and prefix[len(p):].isdigit():
+            oid = int(prefix[len(p):])
+            with session() as db:
+                obj = db.get(model, oid)
+            return {"type": label, "name": obj.name if obj else "(gelöscht)", "link": f"{path}/{oid}" if obj else None}
+    return {}
+
+
 def event_dict(e: AlertEvent) -> dict:
     return {"id": e.id, "rule_id": e.rule_id, "key": e.key, "severity": e.severity, "message": e.message,
-            "started": e.started, "resolved": e.resolved, "acknowledged": e.acknowledged}
+            "started": e.started, "resolved": e.resolved, "acknowledged": e.acknowledged, "target": event_target(e.key)}
 
 
 @router.get("/events")

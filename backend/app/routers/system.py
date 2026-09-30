@@ -18,6 +18,7 @@ from ..security import audit, current_user, get_setting, require, set_setting, w
 from ..services.lego import DEFAULT_RESOLVERS, cert_dict
 from ..services.monitor import host_summary
 from ..ws import hub
+from .alerts import event_target
 
 router = APIRouter(prefix="/api", tags=["system"])
 
@@ -72,11 +73,15 @@ def dashboard(db: Session = Depends(get_db), _=Depends(current_user)):
     since = datetime.now(timezone.utc) - timedelta(hours=24)
     failed_runs = db.scalar(select(func.count()).select_from(JobRun).where(JobRun.started >= since,
                                                                            JobRun.status.in_(["failed", "partial"])))
+    from ..models import NetworkDevice
+    from ..services.network import device_summary
+    devices = [device_summary(d) for d in db.scalars(select(NetworkDevice).order_by(NetworkDevice.name))]
     return {
         "hosts": hosts,
+        "devices": devices,
         "certs": certs,
         "alerts": [{"id": e.id, "message": e.message, "severity": e.severity, "started": e.started,
-                    "acknowledged": e.acknowledged} for e in events],
+                    "acknowledged": e.acknowledged, "target": event_target(e.key)} for e in events],
         "runs": [{"id": r.id, "title": r.title, "status": r.status, "started": r.started, "triggered_by": r.triggered_by}
                  for r in runs],
         "stats": {
@@ -88,6 +93,7 @@ def dashboard(db: Session = Depends(get_db), _=Depends(current_user)):
             "certs_expiring": sum(1 for c in certs if c["days_left"] is not None and c["days_left"] < 21),
             "jobs": db.scalar(select(func.count()).select_from(Job)),
             "failed_runs_24h": failed_runs,
+            "devices_total": len(devices), "devices_online": sum(1 for d in devices if d["status"] == "online"),
         },
     }
 

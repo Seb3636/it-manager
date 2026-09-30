@@ -22,6 +22,12 @@ const FIELDS = {
     ['hosts', 'Hosts online', ''], ['containers', 'Container', ''], ['updates', 'Updates', 'number'], ['alerts', 'Alarme', 'number'],
     ['alerts_critical', 'Kritisch', 'number'], ['reboot_required', 'Neustart nötig', 'number'], ['certs_expiring', 'Zertifikate < 21 T', 'number'],
     ['cert_min_days', 'Nächstes Zert. (Tage)', 'number'], ['jobs_failed_24h', 'Jobs fehlgeschl. 24h', 'number'], ['jobs_running', 'Aktionen laufen', 'number'],
+    ['devices', 'Netzwerkgeräte online', ''], ['devices_offline', 'Geräte offline', 'number'], ['switches', 'Switches online', ''],
+    ['switch_watched_down', 'Überwachte Ports down', 'number'],
+  ],
+  device: [
+    ['status', 'Status', ''], ['ports', 'Ports aktiv', ''], ['watched_down', 'Überwacht down', 'number'], ['in_rate', 'Traffic ↓', 'bytes', '/s'],
+    ['out_rate', 'Traffic ↑', 'bytes', '/s'], ['vlans', 'VLANs', 'number'], ['rtt', 'Ping', 'float', ' ms'], ['loss', 'Verlust', 'percent'],
   ],
   host: [
     ['status', 'Status', ''], ['cpu', 'CPU', 'percent'], ['mem', 'RAM', 'percent'], ['disk', 'Disk', 'percent'],
@@ -29,12 +35,17 @@ const FIELDS = {
     ['net_rx', 'Netz ↓', 'bytes', '/s'], ['net_tx', 'Netz ↑', 'bytes', '/s'], ['failed_services', 'Dienste fehlgeschl.', 'number'],
   ],
 }
-const selected = ref({ summary: ['hosts', 'containers', 'updates', 'alerts'], host: ['cpu', 'mem', 'disk', 'updates'] })
+const selected = ref({ summary: ['hosts', 'containers', 'updates', 'alerts'], host: ['cpu', 'mem', 'disk', 'updates'], device: ['status', 'ports', 'in_rate', 'out_rate'] })
+const devices = ref([])
+const deviceName = ref('')
+const listKind = ref('')
 
 async function load() {
   tokens.value = await get('/tokens')
   hosts.value = await get('/hosts')
   if (!hostName.value && hosts.value.length) hostName.value = hosts.value[0].name
+  devices.value = await get('/network/devices')
+  if (!deviceName.value && devices.value.length) deviceName.value = devices.value[0].name
   try { const s = await get('/settings', { silent: true }); if (s.agent_server_url || s.public_url) baseUrl.value = (s.agent_server_url || s.public_url).replace(/\/$/, '') } catch {}
 }
 onMounted(load)
@@ -53,7 +64,9 @@ function copy(text) { navigator.clipboard?.writeText(text); toast('Kopiert') }
 
 const endpoint = computed(() => kind.value === 'summary' ? '/api/widget/summary'
   : kind.value === 'host' ? `/api/widget/hosts/${encodeURIComponent(hostName.value)}`
-  : kind.value === 'hostlist' ? '/api/widget/hosts' : '/api/widget/certificates')
+  : kind.value === 'hostlist' ? '/api/widget/hosts'
+  : kind.value === 'device' ? `/api/widget/devices/${encodeURIComponent(deviceName.value)}`
+  : kind.value === 'devicelist' ? `/api/widget/devices${listKind.value ? `?kind=${listKind.value}` : ''}` : '/api/widget/certificates')
 
 function toggleField(f) {
   const list = selected.value[kind.value]
@@ -67,9 +80,11 @@ const groupName = ref('Monitoring')
 // Homepage services.yaml: "- Gruppe:" → "    - Dienst:" → "        eigenschaft: …" (Leerzeichen, keine Tabs)
 const q = v => JSON.stringify(String(v)) // YAML double-quoted scalar, safe for ":", "#", "&" …
 const yaml = computed(() => {
-  const name = kind.value === 'host' ? hostName.value : kind.value === 'certs' ? 'Zertifikate' : kind.value === 'hostlist' ? 'Server' : branding.name
-  const desc = kind.value === 'host' ? 'Server' : kind.value === 'certs' ? 'Ablaufdaten' : 'Monitoring & Management'
-  const href = kind.value === 'host' ? `${location.origin}/hosts/${hosts.value.find(h => h.name === hostName.value)?.id ?? ''}` : location.origin
+  const dev = devices.value.find(d => d.name === deviceName.value)
+  const name = { host: hostName.value, certs: 'Zertifikate', hostlist: 'Server', device: deviceName.value, devicelist: 'Netzwerk' }[kind.value] || branding.name
+  const desc = { host: 'Server', certs: 'Ablaufdaten', device: dev?.kind_label || 'Netzwerkgerät', devicelist: 'Netzwerkgeräte' }[kind.value] || 'Monitoring & Management'
+  const href = kind.value === 'host' ? `${location.origin}/hosts/${hosts.value.find(h => h.name === hostName.value)?.id ?? ''}`
+    : kind.value === 'device' ? `${location.origin}/network/${dev?.id ?? ''}` : kind.value === 'devicelist' ? `${location.origin}/network` : location.origin
   const L = []
   const add = (indent, text) => L.push(' '.repeat(indent) + text)
   if (yamlMode.value === 'group') add(0, `- ${q(groupName.value || 'Monitoring')}:`)
@@ -84,7 +99,7 @@ const yaml = computed(() => {
   add(12, 'method: GET')
   add(12, 'headers:')
   add(16, `X-API-Key: ${q(tokenForYaml.value || '<DEIN_TOKEN>')}`)
-  if (kind.value === 'certs' || kind.value === 'hostlist') {
+  if (['certs', 'hostlist', 'devicelist'].includes(kind.value)) {
     add(12, 'display: dynamic-list')
     add(12, 'mappings:')
     add(16, 'items: items')
@@ -142,6 +157,8 @@ const tooMany = computed(() => display.value === 'block' && FIELDS[kind.value] &
         <tr><td class="mono">GET /api/widget/hosts</td><td>alle Hosts</td></tr>
         <tr><td class="mono">GET /api/widget/hosts/&lt;name|id&gt;</td><td>ein Host</td></tr>
         <tr><td class="mono">GET /api/widget/certificates</td><td>Zertifikate, sortiert nach Ablauf</td></tr>
+        <tr><td class="mono">GET /api/widget/devices</td><td>Netzwerkgeräte (optional <code>?kind=switch</code>, <code>?method=ping</code>, <code>?tag=…</code>)</td></tr>
+        <tr><td class="mono">GET /api/widget/devices/&lt;name|id&gt;</td><td>ein Netzwerkgerät</td></tr>
         <tr><td class="mono">GET /api/widget/alerts</td><td>offene Alarme</td></tr>
       </table>
       <p class="hint">Authentifizierung per Header <code>X-API-Key: &lt;token&gt;</code> (alternativ <code>Authorization: Bearer</code> oder <code>?key=</code>).</p>
@@ -153,10 +170,15 @@ const tooMany = computed(() => display.value === 'block' && FIELDS[kind.value] &
     <div class="grid" style="grid-template-columns: minmax(0, 1fr) minmax(0, 1fr)">
       <div class="form">
         <label class="field"><span>Widget</span>
-          <select v-model="kind"><option value="summary">Gesamtübersicht</option><option value="host">Einzelner Host</option><option value="hostlist">Alle Hosts (Liste)</option><option value="certs">Zertifikate (Liste)</option></select></label>
+          <select v-model="kind"><option value="summary">Gesamtübersicht</option><option value="host">Einzelner Host</option><option value="hostlist">Alle Hosts (Liste)</option>
+            <option value="device">Einzelnes Netzwerkgerät</option><option value="devicelist">Netzwerkgeräte (Liste)</option><option value="certs">Zertifikate (Liste)</option></select></label>
+        <label v-if="kind === 'device'" class="field"><span>Gerät</span>
+          <select v-model="deviceName"><option v-for="d in devices" :key="d.id">{{ d.name }}</option></select></label>
+        <label v-if="kind === 'devicelist'" class="field"><span>Nur Typ (optional)</span>
+          <select v-model="listKind"><option value="">alle</option><option v-for="k in [...new Set(devices.map(d => d.kind))]" :key="k" :value="k">{{ devices.find(d => d.kind === k)?.kind_label }}</option></select></label>
         <label v-if="kind === 'host'" class="field"><span>Host</span>
           <select v-model="hostName"><option v-for="h in hosts" :key="h.id">{{ h.name }}</option></select></label>
-        <p v-if="kind === 'certs' || kind === 'hostlist'" class="hint">Nutzt die Anzeige <code>dynamic-list</code> (Homepage ≥ v1.0).</p>
+        <p v-if="['certs', 'hostlist', 'devicelist'].includes(kind)" class="hint">Nutzt die Anzeige <code>dynamic-list</code> (Homepage ≥ v1.0).</p>
         <div v-if="FIELDS[kind]" class="field"><span>Angezeigte Werte</span>
           <div class="row"><label v-for="[f, l] in FIELDS[kind]" :key="f" class="check badge">
             <input type="checkbox" :checked="selected[kind].includes(f)" @change="toggleField(f)" /> {{ l }}</label></div>

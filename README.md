@@ -23,12 +23,12 @@ Für den Betrieb hinter einem Reverse Proxy mit HTTPS: `ITM_COOKIE_SECURE=true` 
 | **Automatisierung** | Skript-Bibliothek (bash/sh/python3/perl, optional sudo) mit Vorlagen, Cron-Zeitpläne pro Host oder Tag, Ausführungsverlauf mit Ausgabe pro Host. |
 | **Zertifikate** | ACME DNS-01 via [lego](https://go-acme.github.io/lego/) (Cloudflare, Hetzner, INWX, IONOS, Netcup, Technitium, … >180 Provider), Let's Encrypt/ZeroSSL/Google, Wildcards, automatische Erneuerung (03:17 und 15:17). |
 | **Verteilung** | Linux via SFTP (Pfade, Rechte, Besitzer, Kombi-PEM, Reload-Befehl), Sophos Firewall (XML-API, optional Upload der Aussteller-CA), Proxmox VE (API), Webhook. Automatisch nach Erneuerung, Download als ZIP/PEM/PFX. |
-| **Switches (SNMP)** | SNMP v2c/v3, grafisches Port-Panel, Portliste mit Link-Status, Speed/Duplex, PVID, Untagged/Tagged-VLANs, Traffic, Fehlern, PoE, LLDP-Nachbarn und MACs; VLAN-Matrix; MAC-Suche über alle Switches; Überwachung einzelner Ports (z.B. Uplinks) mit Alarm. |
+| **Netzwerkgeräte** | Eigene Gerätekategorie neben Hosts. **SNMP** (v2c/v3, wiederverwendbare SNMP-Zugänge) für Switches/Router/Firewalls: Port-Panel (auch Stacks), Link-Status, Speed/Duplex, PVID, Untagged/Tagged-VLANs, Traffic, Fehler, PoE, LLDP, MAC-Tabelle, VLAN-Matrix, MAC-Suche, Überwachung einzelner Ports, Traffic-Verlauf. **Ping** (ICMP ohne root) für Drucker, Kameras, APs, USV, IoT: Erreichbarkeit, Antwortzeit, Paketverlust mit Verlauf. |
 | **Alarme** | Regeln für Offline, CPU, RAM, Disk, Load, Dienste, Container, Updates, Reboot, Zertifikatsablauf/-fehler, Job-Fehler. Kanäle: E-Mail, ntfy, Gotify, Telegram, Webhook. |
-| **E-Mail-Benachrichtigungen** | Zentraler SMTP-Server, Empfängerregeln (welche Meldung an welche Adresse – nach Typ, Host/Tag, Zertifikat, Schwere), Behoben-Mails, Erinnerungen, Versandprotokoll, HTML-Mails im eigenen Branding. |
+| **E-Mail-Benachrichtigungen** | Zentraler SMTP-Server, Empfängerregeln (welche Meldung an welche Adresse – nach Typ, Host, Netzwerkgerät, Tag, Zertifikat, Schwere), Behoben-Mails, Erinnerungen, Versandprotokoll, HTML-Mails im eigenen Branding. |
 | **Live-Ausführung** | Updates/Skripte laufen losgelöst auf dem Host (überleben Verbindungsabbrüche und Neustarts, automatische Wiederanbindung), Live-Ausgabe, Fortschrittsbalken mit Restzeit für apt/dnf, Sperre gegen doppelte Paket-Updates. |
 | **Branding** | Name, Logos (hell/dunkel), Favicon, Akzent-/Sidebar-Farben, Schrift, Login-Seite, Fußzeile, Support-Link, ausblendbare Module, eigenes CSS – mit Live-Vorschau. |
-| **Widget-API** | Lesende API-Tokens und Endpunkte (`/api/widget/*`) für Homepage (customapi), Home Assistant, Grafana – inkl. YAML-Generator für Homepage. |
+| **Widget-API** | Lesende API-Tokens und Endpunkte (`/api/widget/*`: summary, hosts, devices, certificates, alerts) für Homepage (customapi), Home Assistant, Grafana – inkl. YAML-Generator für Homepage. |
 | **Sicherheit** | Lokale Benutzer mit TOTP-2FA, OIDC/SSO (Authentik, Keycloak, …) mit Gruppen→Rollen-Mapping, Rollen viewer/operator/admin, Audit-Log, alle Secrets verschlüsselt (Fernet), SSH-Host-Key-Pinning (TOFU). |
 | **Backup** | Einstellungen → Backup: DB + ACME-Daten + Schlüssel als tar.gz. |
 
@@ -59,5 +59,7 @@ backend/agent/          itm-agent.py (Monitoring-Agent, auch für SSH-Polling ge
 frontend/               Vue 3 + Vite
 data/                   Datenbank, ACME-Konten/Zertifikate, .secret_key  ← sichern!
 ```
+
+Das Datenbankschema wird beim Start automatisch erweitert (neue Tabellen/Spalten), bestehende Daten bleiben erhalten.
 
 API-Doku: `/api/docs`

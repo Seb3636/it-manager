@@ -124,9 +124,9 @@ def _matches(route: MailRoute, kind: str, severity: str, hosts: list[Host], cert
         return False
     if severity != "resolved" and SEVERITY_ORDER.get(severity, 1) < SEVERITY_ORDER.get(route.min_severity, 1):
         return False
-    if route.host_ids or route.tags:
+    if route.host_ids or route.tags or route.device_ids:
         hit = any(h.id in route.host_ids or set(route.tags) & set(h.tags or []) for h in hosts)
-        if device is not None and set(route.tags) & set(device.tags or []):
+        if device is not None and (device.id in (route.device_ids or []) or set(route.tags) & set(device.tags or [])):
             hit = True
         if not hit:
             return False
@@ -157,10 +157,10 @@ async def route_event(kind: str, severity: str, title: str, message: str, *, key
     if not targets:
         return
     path = (f"/hosts/{hosts[0].id}" if len(hosts) == 1 else f"/certificates/{cert.id}" if cert
-            else f"/switches/{device.id}" if device else "/alerts")
+            else f"/network/{device.id}" if device else "/alerts")
     facts = [("Typ", LABELS.get(kind, kind)), ("Host", ", ".join(h.name for h in hosts)),
              ("Adresse", ", ".join(h.address for h in hosts)), ("Zertifikat", cert.name if cert else ""),
-             ("Switch", f"{device.name} ({device.address})" if device else ""),
+             ("Gerät", f"{device.name} ({device.address})" if device else ""),
              ("Zeitpunkt", datetime.now().strftime("%d.%m.%Y %H:%M:%S"))]
     prefix = "Erinnerung: " if reminder else "Behoben: " if resolved else ""
     where = ", ".join(h.name for h in hosts[:3]) + (" …" if len(hosts) > 3 else "")

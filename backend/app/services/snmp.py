@@ -39,7 +39,8 @@ ADMIN = {1: "up", 2: "down", 3: "testing"}
 OPER = {1: "up", 2: "down", 3: "testing", 4: "unknown", 5: "dormant", 6: "notPresent", 7: "lowerLayerDown"}
 DUPLEX_TXT = {1: None, 2: "half", 3: "full"}
 POE = {1: "aus", 2: "sucht", 3: "liefert", 4: "Fehler", 5: "Test", 6: "Fehler"}
-PHYSICAL_TYPES = {6, 62, 69, 117, 161}  # ethernetCsmacd, fastEther, fastEtherFX, gigabitEthernet, LAG
+PHYSICAL_TYPES = {6, 62, 69, 117}  # ethernetCsmacd, fastEther, fastEtherFX, gigabitEthernet
+LAG_TYPE = 161
 
 
 class SnmpError(Exception):
@@ -146,6 +147,13 @@ def _column(table: dict, col: int) -> dict[int, object]:
     return {k[1]: v for k, v in table.items() if len(k) == 2 and k[0] == col}
 
 
+def _stack_unit(name: str, descr: str) -> int | None:
+    """Stack member number from names like '1/g1', '2/0/5', 'unit 2 port 3', 'Gi1/0/1'."""
+    import re
+    m = re.search(r"unit\s+(\d+)", descr, re.I) or re.match(r"^[A-Za-z-]*(\d+)/", name)
+    return int(m.group(1)) if m else None
+
+
 def _bitmap_ports(b: bytes) -> list[int]:
     ports = []
     for i, byte in enumerate(b):
@@ -226,8 +234,23 @@ async def collect(sess: Session, prev: dict | None = None) -> dict:
             "in_errors": _int(in_err.get(idx), 0), "out_errors": _int(out_err.get(idx), 0),
             "in_discards": _int(in_disc.get(idx), 0), "in_rate": in_rate, "out_rate": out_rate,
             "err_delta": err_delta, "physical": _int(itype.get(idx)) in PHYSICAL_TYPES,
+            "lag": _int(itype.get(idx)) == LAG_TYPE, "unit": _stack_unit(_str(xname.get(idx)), _str(descr.get(idx))),
+            "_traffic": (in_o or 0) + (out_o or 0),
             "pvid": None, "untagged": [], "tagged": [], "lldp": None, "macs": 0, "mac_list": [], "poe": None,
         }
+
+    # Stackable switches list ports of absent stack members: hide units without any link or traffic ever
+    units: dict[int, list[dict]] = {}
+    for p in ports.values():
+        if p["physical"] and p["unit"] is not None:
+            units.setdefault(p["unit"], []).append(p)
+    absent_units = [u for u, lst in units.items()
+                    if len(units) > 1 and not any(p["oper"] == "up" or p["_traffic"] for p in lst)]
+    for u in absent_units:
+        for p in units[u]:
+            p["physical"], p["absent"] = False, True
+    for p in ports.values():
+        p.pop("_traffic", None)
 
     # PVID
     for k, v in res["pvid"].items():
@@ -240,8 +263,9 @@ async def collect(sess: Session, prev: dict | None = None) -> dict:
     untag = {k[-1]: _bytes(v) for k, v in res["vcur_u"].items()} or {k[0]: _bytes(v) for k, v in res["vst_u"].items()}
     vlans = []
     for vid in sorted(set(egress) | set(vnames)):
-        u = {to_if(p) for p in _bitmap_ports(untag.get(vid, b""))}
         e = {to_if(p) for p in _bitmap_ports(egress.get(vid, b""))}
+        # some vendors (e.g. Netgear) set untagged bits for non-members -> only members count
+        u = {to_if(p) for p in _bitmap_ports(untag.get(vid, b""))} & e
         t = e - u
         for i in u:
             if i in ports:
@@ -304,4 +328,5 @@ async def collect(sess: Session, prev: dict | None = None) -> dict:
         "ports": list(ports.values()), "vlans": vlans, "neighbours": neighbours,
         "macs": mac_rows[:5000], "mac_total": len(mac_rows), "counters": counters,
         "features": {"vlans": bool(vlans), "lldp": bool(res["lldp_rem"]), "fdb": bool(fdb), "poe": bool(res["poe"])},
+        "absent_units": absent_units,
     }

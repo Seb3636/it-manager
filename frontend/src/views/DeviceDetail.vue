@@ -3,9 +3,10 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { del, get, post, put } from '../api'
 import Modal from '../components/Modal.vue'
-import SwitchForm from '../components/SwitchForm.vue'
+import DeviceForm from '../components/DeviceForm.vue'
+import MetricChart from '../components/MetricChart.vue'
 import { can, store, toast } from '../store'
-import { ago, duration, rate, speed } from '../utils'
+import { ago, DEVICE_ICONS, duration, ms, rate, speed } from '../utils'
 
 const props = defineProps({ id: String })
 const route = useRoute()
@@ -21,11 +22,24 @@ const busy = ref('')
 const vlanView = ref('list')
 const macFilter = ref('')
 
+const hours = ref(6)
+const history = ref([])
+const portHistory = ref([])
+async function loadHistory() {
+  history.value = await get(`/network/devices/${props.id}/metrics?hours=${hours.value}`)
+  portHistory.value = selected.value != null && dev.value?.watched_ports.includes(selected.value)
+    ? await get(`/network/devices/${props.id}/metrics?hours=${hours.value}&port=${selected.value}`) : []
+}
 async function load() {
   dev.value = await get(`/network/devices/${props.id}`)
   if (route.query.port) selected.value = +route.query.port
+  loadHistory()
 }
 onMounted(load)
+watch(hours, loadHistory)
+watch(selected, loadHistory)
+const isPing = computed(() => dev.value?.method === 'ping')
+const pingInfo = computed(() => snap.value.ping || {})
 watch(tab, t => router.replace({ query: { tab: t } }))
 watch(() => store.netdevs[props.id]?.last_seen, (n, o) => { if (o && n !== o) load() })
 
@@ -36,12 +50,17 @@ const portsById = computed(() => Object.fromEntries(allPorts.value.map(p => [p.i
 const watched = computed(() => new Set(dev.value?.watched_ports || []))
 
 // physical ethernet ports for the front panel (LAGs separately)
-const physical = computed(() => allPorts.value.filter(p => p.physical && p.type !== 161))
-const lags = computed(() => allPorts.value.filter(p => p.type === 161))
-const panelRows = computed(() => {
-  const list = physical.value
-  if (list.length <= 12) return [list]
-  return [list.filter((_, i) => i % 2 === 0), list.filter((_, i) => i % 2 === 1)]
+const physical = computed(() => allPorts.value.filter(p => p.physical))
+const lags = computed(() => allPorts.value.filter(p => p.lag && p.oper === 'up'))
+const lagsIdle = computed(() => allPorts.value.filter(p => p.lag && p.oper !== 'up').length)
+// one panel per stack unit, ports in two rows (odd top, even bottom) like on the front plate
+const panels = computed(() => {
+  const groups = {}
+  physical.value.forEach(p => (groups[p.unit ?? 0] ||= []).push(p))
+  return Object.entries(groups).map(([unit, list]) => ({
+    unit: Object.keys(groups).length > 1 ? unit : null,
+    rows: list.length <= 12 ? [list] : [list.filter((_, i) => i % 2 === 0), list.filter((_, i) => i % 2 === 1)],
+  }))
 })
 function portNo(p) {
   const m = (p.name || '').match(/(\d+)\s*$/)
@@ -92,9 +111,9 @@ async function pollNow() {
   try { dev.value = await post(`/network/devices/${props.id}/poll`) } finally { busy.value = '' }
 }
 async function remove() {
-  if (!confirm(`Switch ${dev.value.name} löschen?`)) return
+  if (!confirm(`Gerät ${dev.value.name} löschen?`)) return
   await del(`/network/devices/${props.id}`)
-  router.push('/switches')
+  router.push('/network')
 }
 
 // VLAN matrix
@@ -112,16 +131,45 @@ const macs = computed(() => (snap.value.macs || []).filter(m => !macFilter.value
 <template>
   <div v-if="dev">
     <div class="page-head">
-      <router-link to="/switches" class="muted">Switches /</router-link>
+      <router-link to="/network" class="muted">Netzwerkgeräte /</router-link>
       <h1 class="row"><span class="dot" :class="dev.status"></span>{{ dev.name }}</h1>
+      <span class="badge">{{ DEVICE_ICONS[dev.kind] }} {{ dev.kind_label }}</span>
       <span class="muted mono small">{{ dev.address }}</span>
       <span v-for="t in dev.tags" :key="t" class="tag">{{ t }}</span>
       <div class="spacer"></div>
-      <span class="muted small">SNMP v{{ dev.version }} · alle {{ dev.interval }} s · {{ ago(dev.last_seen) }}</span>
+      <span class="muted small">{{ isPing ? 'Ping' : 'SNMP' }} · alle {{ dev.interval }} s · {{ ago(dev.last_seen) }}</span>
       <button v-if="can('operator')" :disabled="busy === 'poll'" @click="pollNow"><span v-if="busy === 'poll'" class="spin"></span>↻</button>
     </div>
     <div v-if="dev.status === 'offline'" class="card mb" style="border-color:var(--crit)"><strong style="color:var(--crit)">Nicht erreichbar:</strong> {{ dev.last_error }}</div>
 
+    <!-- PING DEVICE -->
+    <template v-if="isPing">
+      <div class="grid g4 mb">
+        <div class="card stat"><div class="label">Status</div><div class="value" :style="{ color: dev.status === 'online' ? 'var(--ok)' : 'var(--crit)' }">{{ dev.status === 'online' ? 'erreichbar' : 'keine Antwort' }}</div>
+          <div class="sub mono">{{ pingInfo.address }}</div></div>
+        <div class="card stat"><div class="label">Antwortzeit Ø</div><div class="value">{{ ms(pingInfo.rtt_avg) }}</div>
+          <div class="sub">min {{ ms(pingInfo.rtt_min) }} · max {{ ms(pingInfo.rtt_max) }}</div></div>
+        <div class="card stat"><div class="label">Paketverlust</div><div class="value" :style="{ color: pingInfo.loss ? 'var(--warn)' : '' }">{{ pingInfo.loss ?? '–' }}%</div>
+          <div class="sub">{{ pingInfo.received ?? 0 }}/{{ pingInfo.sent ?? 0 }} Antworten</div></div>
+        <div class="card stat"><div class="label">Zuletzt erreichbar</div><div class="value" style="font-size:18px">{{ ago(dev.last_seen) }}</div>
+          <div class="sub">{{ dev.description }}</div></div>
+      </div>
+      <div class="card mb">
+        <div class="row between mb"><h2 style="margin:0">Verlauf</h2>
+          <select v-model.number="hours" style="width:auto"><option :value="1">1 h</option><option :value="6">6 h</option><option :value="24">24 h</option><option :value="168">7 Tage</option><option :value="336">14 Tage</option></select></div>
+        <div v-if="history.length" class="grid g2">
+          <div><h3>Antwortzeit</h3><MetricChart :data="history" :format="ms" :series="[{ key: 'rtt', label: 'Ø Antwortzeit', color: '#3b82f6' }]" /></div>
+          <div><h3>Paketverlust</h3><MetricChart :data="history" :max="100" :format="v => v == null ? '–' : v + '%'" :series="[{ key: 'loss', label: 'Verlust', color: '#ef4444' }]" /></div>
+        </div>
+        <div v-else class="empty">Noch keine Messwerte</div>
+      </div>
+      <div class="row">
+        <button v-if="can('admin')" class="primary" @click="editing = true">Bearbeiten</button>
+        <button v-if="can('admin')" class="danger" @click="remove">Löschen</button>
+      </div>
+    </template>
+
+    <template v-else>
     <div class="grid g4 mb">
       <div class="card stat"><div class="label">Ports aktiv</div><div class="value">{{ dev.ports_up }}<span class="muted" style="font-size:16px"> / {{ dev.ports_total }}</span></div>
         <div class="sub">{{ dev.ports_admin_down }} deaktiviert</div></div>
@@ -139,8 +187,10 @@ const macs = computed(() => (snap.value.macs || []).filter(m => !macFilter.value
           <span class="legend down"></span>kein Link <span class="legend admin-down"></span>deaktiviert <span class="legend err"></span>Fehler
           <span>★ überwacht</span></div>
       </div>
+      <div v-for="pn in panels" :key="pn.unit ?? 'x'" class="panel-wrap">
+      <div v-if="pn.unit" class="small muted" style="margin:6px 0 3px">Stack-Einheit {{ pn.unit }}</div>
       <div class="panel">
-        <div v-for="(row, ri) in panelRows" :key="ri" class="panel-row">
+        <div v-for="(row, ri) in pn.rows" :key="ri" class="panel-row">
           <button v-for="p in row" :key="p.index" class="port" :class="[portClass(p), { sel: selected === p.index }]"
             :title="portTitle(p)" @click="selected = selected === p.index ? null : p.index">
             <span class="no">{{ portNo(p) }}</span>
@@ -149,8 +199,11 @@ const macs = computed(() => (snap.value.macs || []).filter(m => !macFilter.value
           </button>
         </div>
       </div>
-      <div v-if="lags.length" class="row small mt"><span class="muted">LAG/Trunks:</span>
-        <span v-for="p in lags" :key="p.index" class="badge" :class="p.oper === 'up' ? 'ok' : 'crit'">{{ p.name }} {{ speed(p.speed) }}</span></div>
+      </div>
+      <div v-if="lags.length || lagsIdle" class="row small mt"><span class="muted">LAG/Trunks:</span>
+        <span v-for="p in lags" :key="p.index" class="badge ok">{{ p.name }} {{ speed(p.speed) }}</span>
+        <span v-if="lagsIdle" class="muted">+ {{ lagsIdle }} unbenutzt</span></div>
+      <div v-if="snap.absent_units?.length" class="hint mt">Nicht vorhandene Stack-Einheit(en) {{ snap.absent_units.join(', ') }} ausgeblendet.</div>
 
       <div v-if="sel" class="card mt" style="background:var(--bg)">
         <div class="row between">
@@ -184,6 +237,21 @@ const macs = computed(() => (snap.value.macs || []).filter(m => !macFilter.value
           </div>
         </div>
       </div>
+    </div>
+
+    <div class="card mb">
+      <div class="row between mb"><h2 style="margin:0">Verlauf{{ sel && portHistory.length ? ` – Port ${sel.name}` : '' }}</h2>
+        <div class="row"><span v-if="sel && !watched.has(sel.index)" class="hint">Port-Verlauf wird für überwachte Ports (★) aufgezeichnet.</span>
+          <select v-model.number="hours" style="width:auto"><option :value="1">1 h</option><option :value="6">6 h</option><option :value="24">24 h</option><option :value="168">7 Tage</option><option :value="336">14 Tage</option></select></div></div>
+      <div v-if="(portHistory.length ? portHistory : history).length" class="grid g2">
+        <div><h3>Traffic</h3><MetricChart :data="portHistory.length ? portHistory : history" :format="rate"
+          :series="[{ key: 'in_rate', label: '↓ Eingang', color: '#22c55e' }, { key: 'out_rate', label: '↑ Ausgang', color: '#38bdf8' }]" /></div>
+        <div v-if="!portHistory.length"><h3>Aktive Ports</h3><MetricChart :data="history" :format="v => v == null ? '–' : Math.round(v)"
+          :series="[{ key: 'ports_up', label: 'Ports aktiv', color: '#a855f7' }]" /></div>
+        <div v-else><h3>Link</h3><MetricChart :data="portHistory" :max="1" :format="v => v ? 'up' : 'down'"
+          :series="[{ key: 'ports_up', label: 'Link', color: '#a855f7' }]" /></div>
+      </div>
+      <div v-else class="empty">Noch keine Messwerte (Traffic wird ab der zweiten Abfrage berechnet)</div>
     </div>
 
     <div class="tabs">
@@ -278,7 +346,9 @@ const macs = computed(() => (snap.value.macs || []).filter(m => !macFilter.value
       <div class="row"><button class="primary" @click="editing = true">Bearbeiten</button><button class="danger" @click="remove">Löschen</button></div>
     </template>
 
-    <SwitchForm v-if="editing" :device="dev" @close="editing = false" @saved="editing = false; load()" />
+    </template>
+
+    <DeviceForm v-if="editing" :device="dev" @close="editing = false" @saved="editing = false; load()" />
   </div>
   <div v-else class="empty"><span class="spin"></span></div>
 </template>

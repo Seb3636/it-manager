@@ -204,6 +204,7 @@ class AlertRule(Base):
     kind: Mapped[str] = mapped_column(String(32))  # cpu | mem | disk | load | offline | service | container | cert_expiry | updates
     threshold: Mapped[float] = mapped_column(Float, default=90)
     host_ids: Mapped[list] = mapped_column(JSON, default=list)
+    device_ids: Mapped[list] = mapped_column(JSON, default=list)
     tags: Mapped[list] = mapped_column(JSON, default=list)
     channel_ids: Mapped[list] = mapped_column(JSON, default=list)
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
@@ -248,6 +249,7 @@ class MailRoute(Base):
     host_ids: Mapped[list] = mapped_column(JSON, default=list)
     tags: Mapped[list] = mapped_column(JSON, default=list)
     cert_ids: Mapped[list] = mapped_column(JSON, default=list)
+    device_ids: Mapped[list] = mapped_column(JSON, default=list)
     min_severity: Mapped[str] = mapped_column(String(16), default="warning")
     send_resolved: Mapped[bool] = mapped_column(Boolean, default=True)
     repeat_hours: Mapped[int] = mapped_column(Integer, default=0)
@@ -287,11 +289,26 @@ class ApiToken(Base):
     last_ip: Mapped[str | None] = mapped_column(String(64))
 
 
+class SnmpCredential(Base):
+    """Reusable SNMP access profile (like SSH credentials for hosts)."""
+    __tablename__ = "snmp_credentials"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(128))
+    version: Mapped[str] = mapped_column(String(4), default="2c")
+    v3_user: Mapped[str | None] = mapped_column(String(128))
+    v3_auth: Mapped[str | None] = mapped_column(String(16))
+    v3_priv: Mapped[str | None] = mapped_column(String(16))
+    secrets: Mapped[str | None] = mapped_column(Text)
+
+
 class NetworkDevice(Base):
-    """SNMP-managed network device (switch, router, AP)."""
+    """SNMP-managed network device (switch, router, firewall, AP)."""
     __tablename__ = "network_devices"
     id: Mapped[int] = mapped_column(primary_key=True)
     name: Mapped[str] = mapped_column(String(128))
+    kind: Mapped[str] = mapped_column(String(16), default="switch")  # switch|router|firewall|ap|printer|camera|ups|iot|server|other
+    method: Mapped[str] = mapped_column(String(8), default="snmp")  # snmp | ping
+    credential_id: Mapped[int | None] = mapped_column(ForeignKey("snmp_credentials.id", ondelete="SET NULL"))
     address: Mapped[str] = mapped_column(String(255))
     port: Mapped[int] = mapped_column(Integer, default=161)
     version: Mapped[str] = mapped_column(String(4), default="2c")  # 2c | 3
@@ -309,3 +326,18 @@ class NetworkDevice(Base):
     last_error: Mapped[str | None] = mapped_column(Text)
     snapshot: Mapped[dict] = mapped_column(JSON, default=dict)
     created: Mapped[datetime] = mapped_column(TS(), default=utcnow)
+
+
+class NetMetric(Base):
+    """Traffic/port history per network device (port_index NULL = device total)."""
+    __tablename__ = "net_metrics"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    device_id: Mapped[int] = mapped_column(ForeignKey("network_devices.id", ondelete="CASCADE"), index=True)
+    port_index: Mapped[int | None] = mapped_column(Integer, index=True)
+    ts: Mapped[datetime] = mapped_column(TS(), index=True)
+    in_rate: Mapped[float | None] = mapped_column(Float)
+    out_rate: Mapped[float | None] = mapped_column(Float)
+    ports_up: Mapped[int | None] = mapped_column(Integer)
+    errors: Mapped[int | None] = mapped_column(Integer)
+    rtt: Mapped[float | None] = mapped_column(Float)  # ms (ping devices)
+    loss: Mapped[float | None] = mapped_column(Float)  # percent
