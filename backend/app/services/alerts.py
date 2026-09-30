@@ -1,0 +1,149 @@
+"""Alert evaluation: opens/resolves AlertEvents and sends notifications on state change."""
+import logging
+from datetime import datetime, timezone
+
+from sqlalchemy import select
+
+from ..db import session
+from ..models import AlertEvent, AlertRule, Certificate, Host, NotifyChannel
+from ..ws import hub
+from .mail import route_event
+from .notify import send_many
+
+log = logging.getLogger("itm.alerts")
+
+HOST_KINDS = {"cpu", "mem", "disk", "load", "offline", "service", "container", "updates", "reboot"}
+LABELS = {
+    "cpu": "CPU-Last", "mem": "RAM-Auslastung", "disk": "Festplattenbelegung", "load": "Load",
+    "offline": "Host offline", "service": "Fehlgeschlagene Dienste", "container": "Container gestoppt/unhealthy",
+    "updates": "Ausstehende Updates", "reboot": "Neustart erforderlich", "cert_expiry": "Zertifikat läuft ab",
+    "cert_error": "Zertifikats-/Verteilungsfehler", "job_failed": "Job fehlgeschlagen",
+}
+
+
+def _applies(rule: AlertRule, host: Host) -> bool:
+    if rule.host_ids and host.id not in rule.host_ids:
+        return False
+    if rule.tags and not set(rule.tags) & set(host.tags or []):
+        return False
+    return True
+
+
+def _host_checks(rule: AlertRule, host: Host) -> list[tuple[str, str | None]]:
+    """Returns list of (key-suffix, message or None if ok)."""
+    s = host.snapshot or {}
+    t = rule.threshold
+    if rule.kind == "offline":
+        return [("", f"{host.name} ist offline" + (f": {host.last_error}" if host.last_error else ""))
+                if host.status == "offline" else ("", None)]
+    if host.status != "online" or not s:
+        return []
+    if rule.kind == "cpu":
+        return [("", f"CPU auf {host.name} bei {s.get('cpu')}% (Schwelle {t:g}%)" if (s.get("cpu") or 0) >= t else None)]
+    if rule.kind == "mem":
+        v = (s.get("mem") or {}).get("percent") or 0
+        return [("", f"RAM auf {host.name} bei {v}% (Schwelle {t:g}%)" if v >= t else None)]
+    if rule.kind == "load":
+        v = (s.get("load") or [0])[0]
+        return [("", f"Load auf {host.name} bei {v} (Schwelle {t:g})" if v >= t else None)]
+    if rule.kind == "disk":
+        return [(d["mount"], f"{d['mount']} auf {host.name} zu {d['percent']}% belegt (Schwelle {t:g}%)"
+                 if d["percent"] >= t else None) for d in s.get("disks") or []]
+    if rule.kind == "service":
+        units = s.get("failed_units") or []
+        return [("", f"Fehlgeschlagene Dienste auf {host.name}: {', '.join(units)}" if units else None)]
+    if rule.kind == "container":
+        out = []
+        for c in ((s.get("docker") or {}).get("containers") or []):
+            bad = c["state"] in ("exited", "dead", "restarting") or c.get("health") == "unhealthy"
+            # exited with code 0 is usually an intentional one-shot container
+            if c["state"] == "exited" and "Exited (0)" in (c.get("status") or ""):
+                bad = False
+            out.append((c["name"], f"Container {c['name']} auf {host.name}: {c['status']}" if bad else None))
+        return out
+    if rule.kind == "updates":
+        n = (s.get("updates") or {}).get("count") or 0
+        return [("", f"{n} Updates ausstehend auf {host.name}" if n >= t else None)]
+    if rule.kind == "reboot":
+        r = (s.get("updates") or {}).get("reboot_required")
+        return [("", f"{host.name} benötigt einen Neustart" if r else None)]
+    return []
+
+
+async def _apply(db, rule: AlertRule, results: list[tuple[str, str | None]], scope_prefix: str, severity="warning"):
+    now = datetime.now(timezone.utc)
+    channels = [c for c in db.scalars(select(NotifyChannel).where(NotifyChannel.id.in_(rule.channel_ids or [])))]
+    for suffix, message in results:
+        key = f"{scope_prefix}:{suffix}"
+        ev = db.scalar(select(AlertEvent).where(AlertEvent.rule_id == rule.id, AlertEvent.key == key,
+                                                AlertEvent.resolved.is_(None)))
+        if message and not ev:
+            ev = AlertEvent(rule_id=rule.id, key=key, message=message, severity=severity)
+            db.add(ev)
+            db.commit()
+            hub.publish("alert", {"id": ev.id, "message": message, "state": "open"})
+            await send_many(channels, f"⚠ {rule.name}", message, severity)
+            await route_event(rule.kind, severity, rule.name, message, key=key, event_id=ev.id)
+        elif message and ev and ev.message != message:
+            ev.message = message
+            db.commit()
+        elif not message and ev:
+            ev.resolved = now
+            db.commit()
+            hub.publish("alert", {"id": ev.id, "message": ev.message, "state": "resolved"})
+            await send_many(channels, f"✔ Behoben: {rule.name}", ev.message, "resolved")
+            await route_event(rule.kind, ev.severity, rule.name, ev.message, key=key, event_id=ev.id, resolved=True)
+
+
+async def evaluate_host(host_id: int):
+    with session() as db:
+        host = db.get(Host, host_id)
+        if not host:
+            return
+        rules = db.scalars(select(AlertRule).where(AlertRule.enabled, AlertRule.kind.in_(HOST_KINDS))).all()
+        for rule in rules:
+            if not _applies(rule, host):
+                continue
+            results = _host_checks(rule, host)
+            # resolve events for keys that disappeared (e.g. removed container / mount)
+            open_keys = db.scalars(select(AlertEvent.key).where(
+                AlertEvent.rule_id == rule.id, AlertEvent.resolved.is_(None),
+                AlertEvent.key.like(f"host{host.id}:%"))).all()
+            present = {f"host{host.id}:{k}" for k, _ in results}
+            results += [(k.split(":", 1)[1], None) for k in open_keys if k not in present]
+            sev = "critical" if rule.kind in ("offline", "disk") else "warning"
+            try:
+                await _apply(db, rule, results, f"host{host.id}", sev)
+            except Exception:
+                log.exception("Alert-Auswertung fehlgeschlagen")
+
+
+async def evaluate_certs():
+    with session() as db:
+        rules = db.scalars(select(AlertRule).where(AlertRule.enabled, AlertRule.kind.in_(["cert_expiry", "cert_error"]))).all()
+        certs = db.scalars(select(Certificate)).all()
+        now = datetime.now(timezone.utc)
+        for rule in rules:
+            for c in certs:
+                if rule.kind == "cert_expiry":
+                    msg = None
+                    if c.not_after:
+                        days = (c.not_after - now).days
+                        if days <= rule.threshold:
+                            msg = f"Zertifikat {c.name} ({', '.join(c.domains)}) läuft in {days} Tagen ab"
+                else:
+                    msg = f"Zertifikat {c.name}: {c.last_error}" if c.status == "error" else None
+                await _apply(db, rule, [("", msg)], f"cert{c.id}", "critical")
+
+
+async def notify_event(kind: str, title: str, message: str, severity="warning", *,
+                       host_ids: list[int] | None = None, cert_id: int | None = None):
+    """One-shot notification (no state) for rules of the given kind, e.g. job_failed."""
+    with session() as db:
+        rules = db.scalars(select(AlertRule).where(AlertRule.enabled, AlertRule.kind == kind)).all()
+        if not rules:
+            return
+        ids = {i for r in rules for i in (r.channel_ids or [])}
+        channels = db.scalars(select(NotifyChannel).where(NotifyChannel.id.in_(ids))).all() if ids else []
+    await send_many(channels, title, message, severity)
+    await route_event(kind, severity, title, message, host_ids=host_ids, cert_id=cert_id)

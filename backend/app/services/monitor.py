@@ -1,0 +1,189 @@
+"""Host monitoring: agent ingest, agentless SSH polling, offline detection, agent install."""
+import asyncio
+import hashlib
+import json
+import logging
+import secrets
+import shlex
+from datetime import datetime, timedelta, timezone
+
+from sqlalchemy import delete, select
+
+from ..config import AGENT_FILE, METRIC_RETENTION_DAYS
+from ..db import session
+from ..models import Host, Metric
+from ..sshutil import SSHError, connect, run
+from ..ws import hub
+from . import alerts
+
+log = logging.getLogger("itm.monitor")
+AGENT_INTERVAL = 10
+SSH_INTERVAL = 30
+_polling: set[int] = set()
+
+
+def token_hash(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def host_summary(h: Host) -> dict:
+    s = h.snapshot or {}
+    disks = s.get("disks") or []
+    containers = (s.get("docker") or {}).get("containers") or []
+    return {
+        "id": h.id, "name": h.name, "address": h.address, "status": h.status, "tags": h.tags or [],
+        "monitor_mode": h.monitor_mode, "last_seen": h.last_seen, "last_error": h.last_error,
+        "os": s.get("os"), "cpu": s.get("cpu"), "mem": (s.get("mem") or {}).get("percent"),
+        "disk": max((d["percent"] for d in disks), default=None), "load": (s.get("load") or [None])[0],
+        "uptime": s.get("uptime"), "net": s.get("net"),
+        "containers_total": len(containers),
+        "containers_running": sum(1 for c in containers if c["state"] == "running"),
+        "failed_units": len(s.get("failed_units") or []),
+        "updates": (s.get("updates") or {}).get("count"),
+        "reboot_required": (s.get("updates") or {}).get("reboot_required"),
+    }
+
+
+async def ingest(host_id: int, snap: dict, via: str):
+    now = datetime.now(timezone.utc)
+    snap["received"] = now.isoformat()
+    snap["via"] = via
+    with session() as db:
+        h = db.get(Host, host_id)
+        if not h:
+            return
+        prev = h.snapshot or {}
+        # agent only refreshes update info hourly; keep last known value when missing
+        if not snap.get("updates") and prev.get("updates"):
+            snap["updates"] = prev["updates"]
+        h.snapshot = snap
+        h.status = "online"
+        h.last_seen = now
+        h.last_error = None
+        if snap.get("agent_version") and via == "agent":
+            h.agent_version = snap["agent_version"]
+        mem = snap.get("mem") or {}
+        disks = snap.get("disks") or []
+        db.add(Metric(host_id=h.id, ts=now, cpu=snap.get("cpu"), mem=mem.get("percent"),
+                      disk=max((d["percent"] for d in disks), default=None),
+                      load1=(snap.get("load") or [None])[0],
+                      rx=(snap.get("net") or {}).get("rx"), tx=(snap.get("net") or {}).get("tx")))
+        db.commit()
+        summary = host_summary(h)
+    hub.publish("host", summary)
+    await alerts.evaluate_host(host_id)
+
+
+async def poll_ssh(host: Host):
+    if host.id in _polling:
+        return
+    _polling.add(host.id)
+    try:
+        conn = await connect(host, timeout=10)
+        try:
+            r = await asyncio.wait_for(conn.run("python3 - --once", input=AGENT_FILE.read_text(), check=False), 60)
+        finally:
+            conn.close()
+        if r.exit_status != 0:
+            raise SSHError(f"Agent-Snapshot fehlgeschlagen (python3 vorhanden?): {str(r.stderr)[-300:]}")
+        await ingest(host.id, json.loads(str(r.stdout)), "ssh")
+    except Exception as e:  # noqa: BLE001
+        await mark_offline(host.id, str(e))
+    finally:
+        _polling.discard(host.id)
+
+
+async def mark_offline(host_id: int, error: str | None):
+    with session() as db:
+        h = db.get(Host, host_id)
+        if not h:
+            return
+        changed = h.status != "offline"
+        h.status = "offline"
+        h.last_error = error
+        db.commit()
+        summary = host_summary(h)
+    if changed:
+        hub.publish("host", summary)
+    await alerts.evaluate_host(host_id)
+
+
+async def poll_all_ssh():
+    with session() as db:
+        hosts = db.scalars(select(Host).where(Host.monitor_mode == "ssh")).all()
+    await asyncio.gather(*(poll_ssh(h) for h in hosts))
+
+
+async def check_agent_timeouts():
+    limit = datetime.now(timezone.utc) - timedelta(seconds=AGENT_INTERVAL * 4)
+    with session() as db:
+        stale = db.scalars(select(Host).where(Host.monitor_mode == "agent", Host.status != "offline")).all()
+        ids = [h.id for h in stale if not h.last_seen or h.last_seen < limit]
+    for hid in ids:
+        await mark_offline(hid, "Agent meldet sich nicht")
+
+
+def prune_metrics():
+    limit = datetime.now(timezone.utc) - timedelta(days=METRIC_RETENTION_DAYS)
+    with session() as db:
+        db.execute(delete(Metric).where(Metric.ts < limit))
+        db.commit()
+
+
+UNIT = """[Unit]
+Description=IT-Manager Monitoring Agent
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/bin/python3 /usr/local/bin/itm-agent.py -c /etc/itm-agent.conf
+Restart=always
+RestartSec=10
+Nice=10
+
+[Install]
+WantedBy=multi-user.target
+"""
+
+
+async def install_agent(host: Host, server_url: str, verify_tls: bool = True) -> str:
+    token = secrets.token_urlsafe(32)
+    cfg = json.dumps({"url": server_url, "token": token, "interval": AGENT_INTERVAL, "verify_tls": verify_tls})
+    agent_src = AGENT_FILE.read_text()
+    script = f"""set -e
+command -v python3 >/dev/null || {{ echo "python3 fehlt auf dem Host" >&2; exit 1; }}
+cat > /usr/local/bin/itm-agent.py <<'ITM_AGENT_EOF'
+{agent_src}
+ITM_AGENT_EOF
+chmod 755 /usr/local/bin/itm-agent.py
+umask 077
+printf '%s' {shlex.quote(cfg)} > /etc/itm-agent.conf
+cat > /etc/systemd/system/itm-agent.service <<'ITM_UNIT_EOF'
+{UNIT}ITM_UNIT_EOF
+systemctl daemon-reload
+systemctl enable itm-agent >/dev/null 2>&1
+systemctl restart itm-agent
+echo installed
+"""
+    from ..sshutil import run_script
+    r = await run_script(host, script, "sh", sudo=True, timeout=120)
+    if not r.ok:
+        raise SSHError(f"Installation fehlgeschlagen: {r.stderr or r.stdout}")
+    with session() as db:
+        h = db.get(Host, host.id)
+        h.agent_token_hash = token_hash(token)
+        h.monitor_mode = "agent"
+        db.commit()
+    return r.stdout
+
+
+async def uninstall_agent(host: Host) -> str:
+    r = await run(host, "systemctl disable --now itm-agent 2>/dev/null; rm -f /etc/systemd/system/itm-agent.service "
+                        "/usr/local/bin/itm-agent.py /etc/itm-agent.conf; systemctl daemon-reload; echo removed",
+                  sudo=True)
+    with session() as db:
+        h = db.get(Host, host.id)
+        h.agent_token_hash = None
+        h.monitor_mode = "ssh"
+        db.commit()
+    return r.stdout + r.stderr

@@ -1,0 +1,462 @@
+import asyncio
+import json
+import re
+import shlex
+from datetime import datetime, timedelta, timezone
+
+import asyncssh
+from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket, WebSocketDisconnect
+from pydantic import BaseModel
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from ..crypto import encrypt
+from ..db import get_db, session
+from ..models import Credential, Host, Metric
+from ..security import ROLES, audit, current_user, get_setting, require, ws_user
+from ..services import monitor
+from ..services.runner import busy_hosts, execute
+from ..sshutil import SSHError, connect, generate_keypair, run
+
+router = APIRouter(prefix="/api", tags=["hosts"])
+NAME_RE = re.compile(r"^[A-Za-z0-9_.@:-]+$")
+
+
+# ------------------------------------------------------------------ credentials
+class CredentialIn(BaseModel):
+    name: str
+    username: str
+    auth_type: str = "key"
+    secret: str | None = None
+    passphrase: str | None = None
+    sudo_password: str | None = None
+    generate: bool = False
+
+
+def cred_dict(c: Credential) -> dict:
+    return {"id": c.id, "name": c.name, "username": c.username, "auth_type": c.auth_type,
+            "public_key": c.public_key, "has_secret": bool(c.secret), "has_sudo_password": bool(c.sudo_password)}
+
+
+@router.get("/credentials")
+def list_credentials(db: Session = Depends(get_db), _=Depends(require("operator"))):
+    return [cred_dict(c) for c in db.scalars(select(Credential).order_by(Credential.name))]
+
+
+def _apply_cred(c: Credential, data: CredentialIn):
+    c.name, c.username, c.auth_type = data.name, data.username, data.auth_type
+    if data.generate:
+        priv, pub = generate_keypair(f"it-manager-{data.name}")
+        c.secret, c.public_key, c.passphrase = encrypt(priv), pub, None
+    elif data.secret:
+        c.secret = encrypt(data.secret)
+        if data.auth_type == "key":
+            try:
+                key = asyncssh.import_private_key(data.secret, data.passphrase or None)
+                c.public_key = key.export_public_key().decode().strip()
+            except (asyncssh.KeyImportError, ValueError) as e:
+                raise HTTPException(400, f"Privater Schlüssel ungültig: {e}")
+    if data.passphrase:
+        c.passphrase = encrypt(data.passphrase)
+    if data.sudo_password is not None:
+        c.sudo_password = encrypt(data.sudo_password) if data.sudo_password else None
+
+
+@router.post("/credentials")
+def create_credential(data: CredentialIn, db: Session = Depends(get_db), user=Depends(require("admin"))):
+    c = Credential()
+    _apply_cred(c, data)
+    db.add(c)
+    db.commit()
+    audit(user, "credential_created", c.name)
+    return cred_dict(c)
+
+
+@router.put("/credentials/{cid}")
+def update_credential(cid: int, data: CredentialIn, db: Session = Depends(get_db), user=Depends(require("admin"))):
+    c = db.get(Credential, cid)
+    if not c:
+        raise HTTPException(404)
+    _apply_cred(c, data)
+    db.commit()
+    audit(user, "credential_updated", c.name)
+    return cred_dict(c)
+
+
+@router.delete("/credentials/{cid}")
+def delete_credential(cid: int, db: Session = Depends(get_db), user=Depends(require("admin"))):
+    c = db.get(Credential, cid)
+    if c:
+        db.delete(c)
+        db.commit()
+        audit(user, "credential_deleted", c.name)
+    return {"ok": True}
+
+
+# ------------------------------------------------------------------ hosts
+class HostIn(BaseModel):
+    name: str
+    address: str
+    port: int = 22
+    credential_id: int | None = None
+    tags: list[str] = []
+    description: str | None = None
+    monitor_mode: str = "ssh"
+
+
+def _host(db: Session, hid: int) -> Host:
+    h = db.get(Host, hid)
+    if not h:
+        raise HTTPException(404, "Host nicht gefunden")
+    return h
+
+
+@router.get("/hosts")
+def list_hosts(db: Session = Depends(get_db), _=Depends(current_user)):
+    return [monitor.host_summary(h) for h in db.scalars(select(Host).order_by(Host.name))]
+
+
+@router.post("/hosts")
+async def create_host(data: HostIn, db: Session = Depends(get_db), user=Depends(require("admin"))):
+    h = Host(**data.model_dump())
+    if h.monitor_mode == "agent":
+        h.monitor_mode = "ssh"  # agent mode is set after successful installation
+    db.add(h)
+    db.commit()
+    audit(user, "host_created", h.name)
+    if h.monitor_mode == "ssh":
+        asyncio.create_task(monitor.poll_ssh(h))
+    return monitor.host_summary(h)
+
+
+@router.get("/hosts/{hid}")
+def get_host(hid: int, db: Session = Depends(get_db), _=Depends(current_user)):
+    h = _host(db, hid)
+    return {**monitor.host_summary(h), "port": h.port, "credential_id": h.credential_id,
+            "description": h.description, "host_key": h.host_key, "agent_version": h.agent_version,
+            "agent_installed": bool(h.agent_token_hash), "snapshot": h.snapshot}
+
+
+@router.put("/hosts/{hid}")
+def update_host(hid: int, data: HostIn, db: Session = Depends(get_db), user=Depends(require("admin"))):
+    h = _host(db, hid)
+    for k, v in data.model_dump().items():
+        if k == "monitor_mode" and v == "agent" and not h.agent_token_hash:
+            continue
+        setattr(h, k, v)
+    db.commit()
+    audit(user, "host_updated", h.name)
+    return monitor.host_summary(h)
+
+
+@router.delete("/hosts/{hid}")
+def delete_host(hid: int, db: Session = Depends(get_db), user=Depends(require("admin"))):
+    h = _host(db, hid)
+    db.delete(h)
+    db.commit()
+    audit(user, "host_deleted", h.name)
+    return {"ok": True}
+
+
+@router.post("/hosts/{hid}/test")
+async def test_host(hid: int, db: Session = Depends(get_db), _=Depends(require("operator"))):
+    h = _host(db, hid)
+    try:
+        r = await run(h, "uname -a; id; (command -v python3 && python3 --version) 2>&1; "
+                         "command -v docker >/dev/null && echo docker: ja || echo docker: nein")
+        sudo = await run(h, "true", sudo=True, timeout=15)
+    except SSHError as e:
+        return {"ok": False, "output": str(e)}
+    return {"ok": r.ok, "output": r.stdout + r.stderr, "sudo": sudo.ok,
+            "sudo_error": None if sudo.ok else (sudo.stderr or "sudo nicht möglich")}
+
+
+@router.post("/hosts/{hid}/poll")
+async def poll_host(hid: int, db: Session = Depends(get_db), _=Depends(require("operator"))):
+    h = _host(db, hid)
+    await monitor.poll_ssh(h)
+    with session() as s:
+        return monitor.host_summary(s.get(Host, hid))
+
+
+@router.post("/hosts/{hid}/reset-hostkey")
+def reset_hostkey(hid: int, db: Session = Depends(get_db), user=Depends(require("admin"))):
+    h = _host(db, hid)
+    h.host_key = None
+    db.commit()
+    audit(user, "hostkey_reset", h.name)
+    return {"ok": True}
+
+
+class BootstrapIn(BaseModel):
+    username: str
+    password: str
+
+
+@router.post("/hosts/{hid}/bootstrap-key")
+async def bootstrap_key(hid: int, data: BootstrapIn, db: Session = Depends(get_db), user=Depends(require("admin"))):
+    """Log in once with a password and add the credential's public key to authorized_keys."""
+    h = _host(db, hid)
+    if not h.credential or not h.credential.public_key:
+        raise HTTPException(400, "Host braucht Zugangsdaten mit öffentlichem Schlüssel")
+    pub = h.credential.public_key
+    try:
+        async with asyncssh.connect(h.address, port=h.port, username=data.username, password=data.password,
+                                    known_hosts=None, client_keys=None, connect_timeout=15) as conn:
+            target = h.credential.username
+            cmd = (f"mkdir -p ~/.ssh && chmod 700 ~/.ssh && touch ~/.ssh/authorized_keys && "
+                   f"chmod 600 ~/.ssh/authorized_keys && (grep -qxF {shlex.quote(pub)} ~/.ssh/authorized_keys || "
+                   f"echo {shlex.quote(pub)} >> ~/.ssh/authorized_keys)")
+            if target != data.username:
+                cmd = f"sudo -S -p '' -u {shlex.quote(target)} sh -c {shlex.quote(cmd)}"
+                r = await conn.run(cmd, input=data.password + "\n", check=False)
+            else:
+                r = await conn.run(cmd, check=False)
+    except (OSError, asyncssh.Error) as e:
+        raise HTTPException(400, f"Login fehlgeschlagen: {e}")
+    if r.exit_status != 0:
+        raise HTTPException(400, f"Fehler: {r.stderr}")
+    audit(user, "key_bootstrapped", h.name)
+    return {"ok": True}
+
+
+@router.post("/hosts/{hid}/agent/install")
+async def agent_install(hid: int, request: Request, db: Session = Depends(get_db), user=Depends(require("admin"))):
+    h = _host(db, hid)
+    url = get_setting("agent_server_url") or get_setting("public_url") or str(request.base_url).rstrip("/")
+    try:
+        out = await monitor.install_agent(h, url, verify_tls=get_setting("agent_verify_tls", True))
+    except SSHError as e:
+        raise HTTPException(400, str(e))
+    audit(user, "agent_installed", h.name, url)
+    return {"ok": True, "output": out, "url": url}
+
+
+@router.post("/hosts/{hid}/agent/uninstall")
+async def agent_uninstall(hid: int, db: Session = Depends(get_db), user=Depends(require("admin"))):
+    h = _host(db, hid)
+    try:
+        out = await monitor.uninstall_agent(h)
+    except SSHError as e:
+        raise HTTPException(400, str(e))
+    audit(user, "agent_uninstalled", h.name)
+    return {"ok": True, "output": out}
+
+
+@router.get("/hosts/{hid}/metrics")
+def host_metrics(hid: int, hours: float = 6, db: Session = Depends(get_db), _=Depends(current_user)):
+    since = datetime.now(timezone.utc) - timedelta(hours=hours)
+    rows = db.execute(select(Metric.ts, Metric.cpu, Metric.mem, Metric.disk, Metric.load1, Metric.rx, Metric.tx)
+                      .where(Metric.host_id == hid, Metric.ts >= since).order_by(Metric.ts)).all()
+    bucket = max(1, len(rows) // 400)
+    out = []
+    for i in range(0, len(rows), bucket):
+        chunk = rows[i:i + bucket]
+
+        def avg(idx):
+            vals = [r[idx] for r in chunk if r[idx] is not None]
+            return round(sum(vals) / len(vals), 2) if vals else None
+        out.append({"ts": chunk[-1][0], "cpu": avg(1), "mem": avg(2), "disk": avg(3), "load": avg(4),
+                    "rx": avg(5), "tx": avg(6)})
+    return out
+
+
+# ------------------------------------------------------------------ management actions
+class ExecIn(BaseModel):
+    command: str
+    sudo: bool = False
+    timeout: int = 120
+
+
+@router.post("/hosts/{hid}/exec")
+async def host_exec(hid: int, data: ExecIn, db: Session = Depends(get_db), user=Depends(require("operator"))):
+    h = _host(db, hid)
+    audit(user, "exec", h.name, data.command)
+    try:
+        r = await run(h, data.command, sudo=data.sudo, timeout=data.timeout)
+    except SSHError as e:
+        raise HTTPException(400, str(e))
+    return r.as_dict()
+
+
+def _check_name(name: str):
+    if not NAME_RE.match(name):
+        raise HTTPException(400, "Ungültiger Name")
+
+
+@router.post("/hosts/{hid}/docker/{container}/{action}")
+async def docker_action(hid: int, container: str, action: str, db: Session = Depends(get_db),
+                        user=Depends(require("operator"))):
+    _check_name(container)
+    if action not in ("start", "stop", "restart", "pause", "unpause", "rm"):
+        raise HTTPException(400, "Ungültige Aktion")
+    h = _host(db, hid)
+    audit(user, f"docker_{action}", f"{h.name}/{container}")
+    r = await run(h, f"docker {action} {shlex.quote(container)}", sudo=True, timeout=120)
+    if h.monitor_mode == "ssh":
+        asyncio.create_task(monitor.poll_ssh(h))
+    return r.as_dict()
+
+
+@router.get("/hosts/{hid}/docker/{container}/logs")
+async def docker_logs(hid: int, container: str, tail: int = 300, db: Session = Depends(get_db),
+                      _=Depends(require("operator"))):
+    _check_name(container)
+    h = _host(db, hid)
+    r = await run(h, f"docker logs --timestamps --tail {int(tail)} {shlex.quote(container)} 2>&1", sudo=True, timeout=60)
+    return r.as_dict()
+
+
+@router.post("/hosts/{hid}/docker/compose/{project}/{action}")
+async def compose_action(hid: int, project: str, action: str, db: Session = Depends(get_db),
+                         user=Depends(require("operator"))):
+    _check_name(project)
+    cmds = {"pull": "pull", "up": "up -d", "down": "down", "restart": "restart", "update": "pull && docker compose -p {p} up -d"}
+    if action not in cmds:
+        raise HTTPException(400, "Ungültige Aktion")
+    h = _host(db, hid)
+    p = shlex.quote(project)
+    # locate compose working dir via container label
+    wd = await run(h, f"docker ps -a --filter label=com.docker.compose.project={p} --format "
+                      f"'{{{{.Label \"com.docker.compose.project.working_dir\"}}}}' | head -1", sudo=True)
+    workdir = wd.stdout.strip()
+    if not workdir:
+        raise HTTPException(400, "Compose-Verzeichnis nicht gefunden")
+    cmd = f"cd {shlex.quote(workdir)} && docker compose -p {p} " + cmds[action].format(p=p)
+    audit(user, f"compose_{action}", f"{h.name}/{project}")
+    run_id = await execute(f"compose {action} {project} @ {h.name}", [h], user.username, command=cmd, sudo=True,
+                           timeout=900)
+    return {"run_id": run_id}
+
+
+@router.get("/hosts/{hid}/services")
+async def list_services(hid: int, db: Session = Depends(get_db), _=Depends(require("operator"))):
+    h = _host(db, hid)
+    r = await run(h, "systemctl list-units --type=service --all --no-legend --plain --no-pager")
+    services = []
+    for line in r.stdout.splitlines():
+        p = line.split(None, 4)
+        if len(p) >= 4:
+            services.append({"unit": p[0], "load": p[1], "active": p[2], "sub": p[3], "description": p[4] if len(p) > 4 else ""})
+    return services
+
+
+@router.post("/hosts/{hid}/services/{unit}/{action}")
+async def service_action(hid: int, unit: str, action: str, db: Session = Depends(get_db),
+                         user=Depends(require("operator"))):
+    _check_name(unit)
+    if action not in ("start", "stop", "restart", "reload", "enable", "disable", "status"):
+        raise HTTPException(400, "Ungültige Aktion")
+    h = _host(db, hid)
+    if action != "status":
+        audit(user, f"service_{action}", f"{h.name}/{unit}")
+    cmd = f"systemctl {action} {shlex.quote(unit)}"
+    if action == "status":
+        cmd = f"systemctl status --no-pager -n 50 {shlex.quote(unit)}"
+    r = await run(h, cmd, sudo=action != "status", timeout=90)
+    return r.as_dict()
+
+
+@router.get("/hosts/{hid}/journal")
+async def journal(hid: int, unit: str = "", lines: int = 200, priority: str = "", db: Session = Depends(get_db),
+                  _=Depends(require("operator"))):
+    h = _host(db, hid)
+    cmd = f"journalctl --no-pager -n {int(lines)} -o short-iso"
+    if unit:
+        _check_name(unit)
+        cmd += f" -u {shlex.quote(unit)}"
+    if priority and priority.isdigit():
+        cmd += f" -p {priority}"
+    r = await run(h, cmd, sudo=True, timeout=60)
+    return r.as_dict()
+
+
+APT = "DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=600 -o Dpkg::Options::=--force-confold"
+UPDATE_CMDS = {
+    "refresh": f"if command -v apt-get >/dev/null; then {APT} update; elif command -v dnf >/dev/null; then dnf makecache; fi",
+    # dpkg --configure -a first: repairs an interrupted previous run
+    "upgrade": f"if command -v apt-get >/dev/null; then dpkg --configure -a && {APT} update && {APT} -y dist-upgrade "
+               f"&& {APT} -y autoremove; elif command -v dnf >/dev/null; then dnf -y upgrade; fi; "
+               f"[ -f /var/run/reboot-required ] && echo '>>> Neustart erforderlich' || true",
+    "security": f"if command -v unattended-upgrade >/dev/null; then dpkg --configure -a && {APT} update && unattended-upgrade -v; "
+                "elif command -v dnf >/dev/null; then dnf -y upgrade --security; else echo 'nicht unterstützt'; exit 1; fi",
+    "reboot": "shutdown -r +1 'Geplanter Neustart (Remote-Management)'",
+}
+EXCLUSIVE = {"refresh", "upgrade", "security"}
+
+
+@router.post("/hosts/actions/{action}")
+async def bulk_action(action: str, body: dict, db: Session = Depends(get_db), user=Depends(require("operator"))):
+    if action not in UPDATE_CMDS:
+        raise HTTPException(400, "Ungültige Aktion")
+    if action == "reboot" and ROLES[user.role] < ROLES["admin"]:
+        raise HTTPException(403, "Neustart nur für Admins")
+    ids = body.get("host_ids") or []
+    hosts = [h for h in db.scalars(select(Host).where(Host.id.in_(ids)))]
+    if not hosts:
+        raise HTTPException(400, "Keine Hosts gewählt")
+    if action in EXCLUSIVE:
+        busy = busy_hosts([h.id for h in hosts])
+        if busy:
+            names = ", ".join(f"{h.name} (Lauf #{busy[h.id]})" for h in hosts if h.id in busy)
+            raise HTTPException(409, f"Auf folgenden Hosts läuft bereits eine Paketverwaltung: {names}")
+    audit(user, f"bulk_{action}", ", ".join(h.name for h in hosts))
+    labels = {"refresh": "Paketlisten aktualisieren", "upgrade": "System-Updates", "security": "Sicherheitsupdates",
+              "reboot": "Neustart"}
+    title = f"{labels[action]}: {hosts[0].name}" if len(hosts) == 1 else f"{labels[action]} ({len(hosts)} Hosts)"
+    run_id = await execute(title, hosts, user.username, command=UPDATE_CMDS[action],
+                           sudo=True, timeout=3 * 3600, exclusive=action in EXCLUSIVE)
+    return {"run_id": run_id}
+
+
+# ------------------------------------------------------------------ web terminal
+@router.websocket("/hosts/{hid}/terminal")
+async def terminal(ws: WebSocket, hid: int):
+    user = ws_user(ws)
+    if not user or ROLES.get(user.role, 0) < ROLES["operator"]:
+        await ws.close(code=4401)
+        return
+    await ws.accept()
+    with session() as db:
+        h = db.get(Host, hid)
+    if not h:
+        await ws.close(code=4404)
+        return
+    audit(user, "terminal_opened", h.name)
+    try:
+        conn = await connect(h)
+    except SSHError as e:
+        await ws.send_text(json.dumps({"type": "data", "data": f"\r\n\x1b[31m{e}\x1b[0m\r\n"}))
+        await ws.close()
+        return
+    proc = await conn.create_process(term_type="xterm-256color", term_size=(120, 32), encoding=None)
+
+    async def pump():
+        try:
+            while True:
+                data = await proc.stdout.read(65536)
+                if not data:
+                    break
+                await ws.send_text(json.dumps({"type": "data", "data": data.decode(errors="replace")}))
+        except Exception:  # noqa: BLE001
+            pass
+        finally:
+            try:
+                await ws.close()
+            except Exception:  # noqa: BLE001
+                pass
+
+    task = asyncio.create_task(pump())
+    try:
+        while True:
+            msg = json.loads(await ws.receive_text())
+            if msg.get("type") == "data":
+                proc.stdin.write(msg["data"].encode())
+            elif msg.get("type") == "resize":
+                proc.change_terminal_size(int(msg["cols"]), int(msg["rows"]))
+    except (WebSocketDisconnect, RuntimeError):
+        pass
+    finally:
+        task.cancel()
+        proc.close()
+        conn.close()

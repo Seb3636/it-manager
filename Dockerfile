@@ -1,0 +1,29 @@
+# ---------- Frontend build
+FROM node:22-alpine AS ui
+WORKDIR /ui
+COPY frontend/package.json ./
+RUN npm install --no-audit --no-fund
+COPY frontend/ ./
+RUN npm run build
+
+# ---------- Runtime
+FROM python:3.13-slim
+ARG LEGO_VERSION=5.5.2
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 TZ=Europe/Berlin \
+    ITM_DATA_DIR=/data ITM_STATIC_DIR=/app/static ITM_AGENT_FILE=/app/agent/itm-agent.py
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl tzdata \
+ && curl -fsSL "https://github.com/go-acme/lego/releases/download/v${LEGO_VERSION}/lego_v${LEGO_VERSION}_linux_$(dpkg --print-architecture).tar.gz" \
+    | tar xz -C /usr/local/bin lego \
+ && apt-get purge -y curl && apt-get autoremove -y && rm -rf /var/lib/apt/lists/* \
+ && useradd -u 1000 -m itm && mkdir -p /data && chown itm:itm /data
+WORKDIR /app
+COPY backend/requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt
+COPY backend/app ./app
+COPY backend/agent ./agent
+COPY --from=ui /ui/dist ./static
+USER itm
+EXPOSE 8000
+HEALTHCHECK --interval=60s --timeout=5s --start-period=20s \
+  CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=4)"
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers", "--forwarded-allow-ips", "*", "--no-access-log"]

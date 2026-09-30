@@ -1,0 +1,155 @@
+import re
+
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from ..crypto import encrypt_json
+from ..db import get_db
+from ..models import MailRoute, NotificationLog
+from ..security import audit, current_user, get_setting, require, set_setting
+from ..services.mail import MailError, _html, send_mail, smtp_config
+
+router = APIRouter(prefix="/api/mail", tags=["mail"])
+EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+
+# ------------------------------------------------------------------ SMTP
+class SmtpIn(BaseModel):
+    server: str = ""
+    port: int = 587
+    security: str = "starttls"  # starttls | ssl | none
+    username: str = ""
+    password: str | None = None
+    from_addr: str = ""
+    from_name: str = ""
+    insecure: bool = False
+
+
+@router.get("/smtp")
+def get_smtp(_=Depends(require("admin"))):
+    cfg, pw = smtp_config()
+    return {"server": "", "port": 587, "security": "starttls", "username": "", "from_addr": "", "from_name": "",
+            "insecure": False, **cfg, "password_set": bool(pw)}
+
+
+@router.put("/smtp")
+def put_smtp(data: SmtpIn, user=Depends(require("admin"))):
+    if data.security not in ("starttls", "ssl", "none"):
+        raise HTTPException(400, "Ungültige Verschlüsselung")
+    if data.from_addr and not EMAIL_RE.match(data.from_addr):
+        raise HTTPException(400, "Ungültige Absenderadresse")
+    cfg = data.model_dump(exclude={"password"})
+    set_setting("smtp", cfg)
+    if data.password is not None:
+        set_setting("smtp_secret", encrypt_json({"password": data.password}) if data.password else None)
+    audit(user, "smtp_updated", data.server)
+    return get_smtp(user)
+
+
+class TestIn(BaseModel):
+    to: str
+
+
+@router.post("/smtp/test")
+async def test_smtp(data: TestIn, user=Depends(require("admin"))):
+    if not EMAIL_RE.match(data.to):
+        raise HTTPException(400, "Ungültige Empfängeradresse")
+    body = _html("Test-E-Mail", "Wenn du diese Nachricht liest, ist der SMTP-Versand korrekt eingerichtet.", "info",
+                 [("Ausgelöst von", user.username)], None)
+    try:
+        await send_mail([data.to], "Test-E-Mail", "SMTP-Versand funktioniert.", body, route="SMTP-Test")
+    except MailError as e:
+        raise HTTPException(400, str(e))
+    return {"ok": True}
+
+
+# ------------------------------------------------------------------ routes
+class RouteIn(BaseModel):
+    name: str
+    recipients: list[str]
+    kinds: list[str] = []
+    host_ids: list[int] = []
+    tags: list[str] = []
+    cert_ids: list[int] = []
+    min_severity: str = "warning"
+    send_resolved: bool = True
+    repeat_hours: int = 0
+    enabled: bool = True
+
+
+def route_dict(r: MailRoute) -> dict:
+    return {k: getattr(r, k) for k in ("id", "name", "recipients", "kinds", "host_ids", "tags", "cert_ids",
+                                       "min_severity", "send_resolved", "repeat_hours", "enabled")}
+
+
+def _validate(data: RouteIn):
+    data.recipients = [x.strip() for x in data.recipients if x.strip()]
+    if not data.recipients:
+        raise HTTPException(400, "Mindestens einen Empfänger angeben")
+    bad = [x for x in data.recipients if not EMAIL_RE.match(x)]
+    if bad:
+        raise HTTPException(400, f"Ungültige Adresse: {', '.join(bad)}")
+    if data.min_severity not in ("info", "warning", "critical"):
+        raise HTTPException(400, "Ungültige Schwere")
+    data.repeat_hours = max(0, min(data.repeat_hours, 168))
+
+
+@router.get("/routes")
+def list_routes(db: Session = Depends(get_db), _=Depends(current_user)):
+    return [route_dict(r) for r in db.scalars(select(MailRoute).order_by(MailRoute.name))]
+
+
+@router.post("/routes")
+def create_route(data: RouteIn, db: Session = Depends(get_db), user=Depends(require("admin"))):
+    _validate(data)
+    r = MailRoute(**data.model_dump())
+    db.add(r)
+    db.commit()
+    audit(user, "mail_route_created", r.name, ", ".join(r.recipients))
+    return route_dict(r)
+
+
+@router.put("/routes/{rid}")
+def update_route(rid: int, data: RouteIn, db: Session = Depends(get_db), user=Depends(require("admin"))):
+    _validate(data)
+    r = db.get(MailRoute, rid)
+    if not r:
+        raise HTTPException(404)
+    for k, v in data.model_dump().items():
+        setattr(r, k, v)
+    db.commit()
+    audit(user, "mail_route_updated", r.name)
+    return route_dict(r)
+
+
+@router.delete("/routes/{rid}")
+def delete_route(rid: int, db: Session = Depends(get_db), user=Depends(require("admin"))):
+    r = db.get(MailRoute, rid)
+    if r:
+        db.delete(r)
+        db.commit()
+        audit(user, "mail_route_deleted", r.name)
+    return {"ok": True}
+
+
+@router.post("/routes/{rid}/test")
+async def test_route(rid: int, db: Session = Depends(get_db), _=Depends(require("admin"))):
+    r = db.get(MailRoute, rid)
+    if not r:
+        raise HTTPException(404)
+    body = _html(f"Test der Regel „{r.name}“", "So sieht eine Benachrichtigung dieser Regel aus.", "warning",
+                 [("Empfänger", ", ".join(r.recipients))], None)
+    try:
+        await send_mail(r.recipients, f"[Test] {r.name}", f"Test der Regel {r.name}", body, route=r.name)
+    except MailError as e:
+        raise HTTPException(400, str(e))
+    return {"ok": True}
+
+
+@router.get("/log")
+def mail_log(limit: int = 300, db: Session = Depends(get_db), _=Depends(require("operator"))):
+    rows = db.scalars(select(NotificationLog).order_by(NotificationLog.id.desc()).limit(min(limit, 2000)))
+    return [{"id": x.id, "ts": x.ts, "route": x.route, "recipients": x.recipients, "subject": x.subject,
+             "status": x.status, "error": x.error} for x in rows]

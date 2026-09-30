@@ -1,0 +1,287 @@
+from datetime import datetime, timezone
+
+from sqlalchemy import JSON, Boolean, DateTime, Float, ForeignKey, Integer, String, Text, TypeDecorator
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from .db import Base
+
+
+def utcnow():
+    return datetime.now(timezone.utc)
+
+
+class TS(TypeDecorator):
+    """Timezone-aware DateTime (SQLite drops tzinfo, so we store UTC and re-attach it)."""
+
+    impl = DateTime
+    cache_ok = True
+
+    def process_bind_param(self, value, dialect):
+        if value is not None and value.tzinfo is not None:
+            value = value.astimezone(timezone.utc).replace(tzinfo=None)
+        return value
+
+    def process_result_value(self, value, dialect):
+        if value is not None and value.tzinfo is None:
+            value = value.replace(tzinfo=timezone.utc)
+        return value
+
+
+class User(Base):
+    __tablename__ = "users"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    username: Mapped[str] = mapped_column(String(64), unique=True)
+    email: Mapped[str | None] = mapped_column(String(255))
+    password_hash: Mapped[str | None] = mapped_column(String(255))
+    role: Mapped[str] = mapped_column(String(16), default="viewer")  # admin | operator | viewer
+    totp_secret: Mapped[str | None] = mapped_column(Text)  # encrypted
+    totp_enabled: Mapped[bool] = mapped_column(Boolean, default=False)
+    oidc_sub: Mapped[str | None] = mapped_column(String(255), unique=True)
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+    created: Mapped[datetime] = mapped_column(TS(), default=utcnow)
+    last_login: Mapped[datetime | None] = mapped_column(TS())
+
+
+class Credential(Base):
+    __tablename__ = "credentials"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(128))
+    username: Mapped[str] = mapped_column(String(64))
+    auth_type: Mapped[str] = mapped_column(String(16), default="key")  # key | password
+    secret: Mapped[str | None] = mapped_column(Text)  # encrypted private key or password
+    passphrase: Mapped[str | None] = mapped_column(Text)  # encrypted
+    sudo_password: Mapped[str | None] = mapped_column(Text)  # encrypted
+    public_key: Mapped[str | None] = mapped_column(Text)
+
+
+class Host(Base):
+    __tablename__ = "hosts"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(128))
+    address: Mapped[str] = mapped_column(String(255))
+    port: Mapped[int] = mapped_column(Integer, default=22)
+    credential_id: Mapped[int | None] = mapped_column(ForeignKey("credentials.id", ondelete="SET NULL"))
+    tags: Mapped[list] = mapped_column(JSON, default=list)
+    description: Mapped[str | None] = mapped_column(Text)
+    monitor_mode: Mapped[str] = mapped_column(String(16), default="ssh")  # agent | ssh | none
+    agent_token_hash: Mapped[str | None] = mapped_column(String(128))
+    agent_version: Mapped[str | None] = mapped_column(String(32))
+    host_key: Mapped[str | None] = mapped_column(String(255))  # TOFU fingerprint
+    status: Mapped[str] = mapped_column(String(16), default="unknown")  # online | offline | unknown
+    last_seen: Mapped[datetime | None] = mapped_column(TS())
+    last_error: Mapped[str | None] = mapped_column(Text)
+    snapshot: Mapped[dict] = mapped_column(JSON, default=dict)
+    created: Mapped[datetime] = mapped_column(TS(), default=utcnow)
+    credential: Mapped[Credential | None] = relationship(lazy="joined")
+
+
+class Metric(Base):
+    __tablename__ = "metrics"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    host_id: Mapped[int] = mapped_column(ForeignKey("hosts.id", ondelete="CASCADE"), index=True)
+    ts: Mapped[datetime] = mapped_column(TS(), index=True)
+    cpu: Mapped[float | None] = mapped_column(Float)
+    mem: Mapped[float | None] = mapped_column(Float)
+    disk: Mapped[float | None] = mapped_column(Float)
+    load1: Mapped[float | None] = mapped_column(Float)
+    rx: Mapped[float | None] = mapped_column(Float)
+    tx: Mapped[float | None] = mapped_column(Float)
+
+
+class DnsProvider(Base):
+    __tablename__ = "dns_providers"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(128))
+    code: Mapped[str] = mapped_column(String(64))
+    env: Mapped[str | None] = mapped_column(Text)  # encrypted json
+    resolvers: Mapped[str | None] = mapped_column(String(255))
+    propagation_wait: Mapped[int | None] = mapped_column(Integer)
+
+
+class Certificate(Base):
+    __tablename__ = "certificates"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(128))
+    domains: Mapped[list] = mapped_column(JSON, default=list)
+    dns_provider_id: Mapped[int | None] = mapped_column(ForeignKey("dns_providers.id", ondelete="SET NULL"))
+    key_type: Mapped[str] = mapped_column(String(16), default="EC256")
+    server: Mapped[str] = mapped_column(String(255), default="letsencrypt")
+    email: Mapped[str | None] = mapped_column(String(255))
+    auto_renew: Mapped[bool] = mapped_column(Boolean, default=True)
+    auto_deploy: Mapped[bool] = mapped_column(Boolean, default=True)
+    renew_days: Mapped[int] = mapped_column(Integer, default=30)
+    status: Mapped[str] = mapped_column(String(16), default="new")  # new | running | valid | error | expired
+    not_before: Mapped[datetime | None] = mapped_column(TS())
+    not_after: Mapped[datetime | None] = mapped_column(TS())
+    issuer: Mapped[str | None] = mapped_column(String(255))
+    serial: Mapped[str | None] = mapped_column(String(128))
+    last_error: Mapped[str | None] = mapped_column(Text)
+    last_log: Mapped[str | None] = mapped_column(Text)
+    last_run: Mapped[datetime | None] = mapped_column(TS())
+    created: Mapped[datetime] = mapped_column(TS(), default=utcnow)
+    deployments: Mapped[list["CertDeployment"]] = relationship(
+        back_populates="certificate", cascade="all, delete-orphan", lazy="selectin"
+    )
+
+
+class DeployTarget(Base):
+    __tablename__ = "deploy_targets"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(128))
+    type: Mapped[str] = mapped_column(String(16))  # sftp | sophos | proxmox | webhook
+    host_id: Mapped[int | None] = mapped_column(ForeignKey("hosts.id", ondelete="SET NULL"))
+    config: Mapped[dict] = mapped_column(JSON, default=dict)
+    secrets: Mapped[str | None] = mapped_column(Text)  # encrypted json
+
+
+class CertDeployment(Base):
+    __tablename__ = "cert_deployments"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    cert_id: Mapped[int] = mapped_column(ForeignKey("certificates.id", ondelete="CASCADE"))
+    target_id: Mapped[int] = mapped_column(ForeignKey("deploy_targets.id", ondelete="CASCADE"))
+    options: Mapped[dict] = mapped_column(JSON, default=dict)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    last_status: Mapped[str | None] = mapped_column(String(16))
+    last_run: Mapped[datetime | None] = mapped_column(TS())
+    last_message: Mapped[str | None] = mapped_column(Text)
+    deployed_serial: Mapped[str | None] = mapped_column(String(128))
+    certificate: Mapped[Certificate] = relationship(back_populates="deployments")
+    target: Mapped[DeployTarget] = relationship(lazy="joined")
+
+
+class Script(Base):
+    __tablename__ = "scripts"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(128))
+    description: Mapped[str | None] = mapped_column(Text)
+    interpreter: Mapped[str] = mapped_column(String(32), default="bash")
+    content: Mapped[str] = mapped_column(Text, default="")
+    sudo: Mapped[bool] = mapped_column(Boolean, default=False)
+    timeout: Mapped[int] = mapped_column(Integer, default=600)
+    updated: Mapped[datetime] = mapped_column(TS(), default=utcnow, onupdate=utcnow)
+
+
+class Job(Base):
+    __tablename__ = "jobs"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(128))
+    script_id: Mapped[int] = mapped_column(ForeignKey("scripts.id", ondelete="CASCADE"))
+    host_ids: Mapped[list] = mapped_column(JSON, default=list)
+    tags: Mapped[list] = mapped_column(JSON, default=list)
+    cron: Mapped[str] = mapped_column(String(64))
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    notify_on_failure: Mapped[bool] = mapped_column(Boolean, default=True)
+    last_run: Mapped[datetime | None] = mapped_column(TS())
+    last_status: Mapped[str | None] = mapped_column(String(16))
+
+
+class JobRun(Base):
+    __tablename__ = "job_runs"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    job_id: Mapped[int | None] = mapped_column(ForeignKey("jobs.id", ondelete="SET NULL"), index=True)
+    title: Mapped[str] = mapped_column(String(255))
+    triggered_by: Mapped[str] = mapped_column(String(64))
+    started: Mapped[datetime] = mapped_column(TS(), default=utcnow, index=True)
+    finished: Mapped[datetime | None] = mapped_column(TS())
+    status: Mapped[str] = mapped_column(String(16), default="running")  # running | success | failed | partial
+    results: Mapped[dict] = mapped_column(JSON, default=dict)
+
+
+class NotifyChannel(Base):
+    __tablename__ = "notify_channels"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(128))
+    type: Mapped[str] = mapped_column(String(16))  # webhook | ntfy | gotify | telegram | smtp
+    config: Mapped[dict] = mapped_column(JSON, default=dict)
+    secrets: Mapped[str | None] = mapped_column(Text)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+
+
+class AlertRule(Base):
+    __tablename__ = "alert_rules"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(128))
+    kind: Mapped[str] = mapped_column(String(32))  # cpu | mem | disk | load | offline | service | container | cert_expiry | updates
+    threshold: Mapped[float] = mapped_column(Float, default=90)
+    host_ids: Mapped[list] = mapped_column(JSON, default=list)
+    tags: Mapped[list] = mapped_column(JSON, default=list)
+    channel_ids: Mapped[list] = mapped_column(JSON, default=list)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+
+
+class AlertEvent(Base):
+    __tablename__ = "alert_events"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    rule_id: Mapped[int] = mapped_column(ForeignKey("alert_rules.id", ondelete="CASCADE"), index=True)
+    key: Mapped[str] = mapped_column(String(255), index=True)
+    severity: Mapped[str] = mapped_column(String(16), default="warning")
+    message: Mapped[str] = mapped_column(Text)
+    started: Mapped[datetime] = mapped_column(TS(), default=utcnow)
+    resolved: Mapped[datetime | None] = mapped_column(TS())
+    acknowledged: Mapped[bool] = mapped_column(Boolean, default=False)
+
+
+class Setting(Base):
+    __tablename__ = "settings"
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    value: Mapped[dict | list | str | int | bool | None] = mapped_column(JSON)
+
+
+class AuditLog(Base):
+    __tablename__ = "audit_log"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    ts: Mapped[datetime] = mapped_column(TS(), default=utcnow, index=True)
+    username: Mapped[str | None] = mapped_column(String(64))
+    action: Mapped[str] = mapped_column(String(64))
+    target: Mapped[str | None] = mapped_column(String(255))
+    detail: Mapped[str | None] = mapped_column(Text)
+    ip: Mapped[str | None] = mapped_column(String(64))
+
+
+class MailRoute(Base):
+    """Routes alert events to e-mail recipients (filter by kind, hosts/tags, certificates, severity)."""
+    __tablename__ = "mail_routes"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(128))
+    recipients: Mapped[list] = mapped_column(JSON, default=list)
+    kinds: Mapped[list] = mapped_column(JSON, default=list)  # empty = all kinds
+    host_ids: Mapped[list] = mapped_column(JSON, default=list)
+    tags: Mapped[list] = mapped_column(JSON, default=list)
+    cert_ids: Mapped[list] = mapped_column(JSON, default=list)
+    min_severity: Mapped[str] = mapped_column(String(16), default="warning")
+    send_resolved: Mapped[bool] = mapped_column(Boolean, default=True)
+    repeat_hours: Mapped[int] = mapped_column(Integer, default=0)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+
+
+class NotifyState(Base):
+    """Last reminder per open event and route."""
+    __tablename__ = "notify_state"
+    event_id: Mapped[int] = mapped_column(ForeignKey("alert_events.id", ondelete="CASCADE"), primary_key=True)
+    route_id: Mapped[int] = mapped_column(ForeignKey("mail_routes.id", ondelete="CASCADE"), primary_key=True)
+    last_sent: Mapped[datetime] = mapped_column(TS(), default=utcnow)
+
+
+class NotificationLog(Base):
+    __tablename__ = "notification_log"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    ts: Mapped[datetime] = mapped_column(TS(), default=utcnow, index=True)
+    route: Mapped[str | None] = mapped_column(String(128))
+    channel: Mapped[str] = mapped_column(String(32), default="email")
+    recipients: Mapped[str | None] = mapped_column(Text)
+    subject: Mapped[str] = mapped_column(String(255))
+    status: Mapped[str] = mapped_column(String(16))  # sent | error
+    error: Mapped[str | None] = mapped_column(Text)
+
+
+class ApiToken(Base):
+    """Read-only API tokens for dashboards/widgets (e.g. gethomepage.dev customapi)."""
+    __tablename__ = "api_tokens"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(128))
+    prefix: Mapped[str] = mapped_column(String(16))
+    token_hash: Mapped[str] = mapped_column(String(128), unique=True)
+    created_by: Mapped[str | None] = mapped_column(String(64))
+    created: Mapped[datetime] = mapped_column(TS(), default=utcnow)
+    last_used: Mapped[datetime | None] = mapped_column(TS())
+    last_ip: Mapped[str | None] = mapped_column(String(64))

@@ -1,0 +1,205 @@
+"""Central SMTP delivery + routing of alert events to e-mail recipients."""
+import asyncio
+import html
+import logging
+import smtplib
+import ssl
+from datetime import datetime, timedelta, timezone
+from email.message import EmailMessage
+from email.utils import formataddr, make_msgid
+
+from sqlalchemy import select
+
+from ..crypto import decrypt_json
+from ..db import session
+from ..models import AlertEvent, AlertRule, Certificate, Host, MailRoute, NotificationLog, NotifyState
+from ..security import get_setting
+
+log = logging.getLogger("itm.mail")
+SEVERITY_ORDER = {"info": 0, "warning": 1, "critical": 2, "resolved": 1}
+SEVERITY_LABEL = {"info": "Info", "warning": "Warnung", "critical": "Kritisch", "resolved": "Behoben"}
+SEVERITY_COLOR = {"info": "#0ea5e9", "warning": "#f59e0b", "critical": "#ef4444", "resolved": "#22c55e"}
+
+
+class MailError(Exception):
+    pass
+
+
+def smtp_config() -> tuple[dict, str]:
+    cfg = get_setting("smtp") or {}
+    return cfg, decrypt_json(get_setting("smtp_secret")).get("password", "")
+
+
+def _send_sync(cfg: dict, password: str, msg: EmailMessage):
+    port = int(cfg.get("port") or 587)
+    mode = cfg.get("security", "starttls")
+    ctx = ssl.create_default_context()
+    if cfg.get("insecure"):
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+    if mode == "ssl":
+        server = smtplib.SMTP_SSL(cfg["server"], port, timeout=30, context=ctx)
+    else:
+        server = smtplib.SMTP(cfg["server"], port, timeout=30)
+    with server as s:
+        s.ehlo()
+        if mode == "starttls":
+            s.starttls(context=ctx)
+            s.ehlo()
+        if cfg.get("username"):
+            s.login(cfg["username"], password)
+        s.send_message(msg)
+
+
+def _html(title: str, message: str, severity: str, facts: list[tuple[str, str]], link: str | None) -> str:
+    from ..routers.branding import branding
+    b = branding()
+    color = SEVERITY_COLOR.get(severity, "#64748b")
+    rows = "".join(f'<tr><td style="padding:4px 12px 4px 0;color:#64748b;white-space:nowrap">{html.escape(k)}</td>'
+                   f'<td style="padding:4px 0">{html.escape(v)}</td></tr>' for k, v in facts if v)
+    btn = (f'<p style="margin:20px 0 0"><a href="{html.escape(link)}" style="background:{b["accent"]};color:#fff;'
+           f'padding:9px 16px;border-radius:6px;text-decoration:none;display:inline-block">In {html.escape(b["name"])} öffnen</a></p>'
+           if link else "")
+    return f"""<!doctype html><html><body style="margin:0;background:#f1f5f9;font-family:Segoe UI,Helvetica,Arial,sans-serif;color:#0f172a">
+<table width="100%" cellpadding="0" cellspacing="0"><tr><td align="center" style="padding:24px 12px">
+<table width="600" cellpadding="0" cellspacing="0" style="max-width:600px;background:#fff;border-radius:10px;overflow:hidden;border:1px solid #e2e8f0">
+<tr><td style="background:{b["accent"]};color:#fff;padding:14px 20px;font-weight:600">{html.escape(b["name"])}</td></tr>
+<tr><td style="padding:20px">
+<span style="display:inline-block;background:{color};color:#fff;border-radius:99px;padding:2px 10px;font-size:12px">{SEVERITY_LABEL.get(severity, severity)}</span>
+<h2 style="margin:10px 0 8px;font-size:18px">{html.escape(title)}</h2>
+<p style="margin:0 0 14px;white-space:pre-wrap;line-height:1.5">{html.escape(message)}</p>
+<table cellpadding="0" cellspacing="0" style="font-size:13px">{rows}</table>{btn}
+</td></tr>
+<tr><td style="padding:12px 20px;background:#f8fafc;color:#64748b;font-size:12px">{html.escape(b.get("footer") or "")}
+Automatische Benachrichtigung – Empfängerregeln unter „E-Mail-Benachrichtigungen“.</td></tr>
+</table></td></tr></table></body></html>"""
+
+
+async def send_mail(recipients: list[str], subject: str, text: str, html_body: str | None = None,
+                    route: str | None = None) -> None:
+    cfg, password = smtp_config()
+    status, error = "sent", None
+    try:
+        if not cfg.get("server"):
+            raise MailError("Kein SMTP-Server konfiguriert")
+        if not recipients:
+            raise MailError("Keine Empfänger")
+        from ..routers.branding import branding
+        msg = EmailMessage()
+        msg["Subject"] = subject
+        msg["From"] = formataddr((cfg.get("from_name") or branding()["name"], cfg.get("from_addr") or cfg.get("username")))
+        msg["To"] = ", ".join(recipients)
+        msg["Message-ID"] = make_msgid(domain=(cfg.get("from_addr") or "itm.local").split("@")[-1])
+        msg.set_content(text)
+        if html_body:
+            msg.add_alternative(html_body, subtype="html")
+        await asyncio.to_thread(_send_sync, cfg, password, msg)
+    except Exception as e:  # noqa: BLE001
+        status, error = "error", f"{e.__class__.__name__}: {e}"
+        log.warning("Mail an %s fehlgeschlagen: %s", recipients, error)
+    with session() as db:
+        db.add(NotificationLog(route=route, recipients=", ".join(recipients), subject=subject[:255],
+                               status=status, error=error))
+        db.commit()
+    if error:
+        raise MailError(error)
+
+
+# ------------------------------------------------------------------ routing
+def _scope(key: str | None, host_ids: list[int] | None, cert_id: int | None):
+    """Derive host/cert context from an AlertEvent key like 'host3:/var' or 'cert2:'."""
+    hosts = list(host_ids or [])
+    if key and key.startswith("host"):
+        hosts.append(int(key[4:].split(":", 1)[0]))
+    if key and key.startswith("cert"):
+        cert_id = int(key[4:].split(":", 1)[0])
+    return hosts, cert_id
+
+
+def _matches(route: MailRoute, kind: str, severity: str, hosts: list[Host], cert_id: int | None) -> bool:
+    if not route.enabled or not route.recipients:
+        return False
+    if route.kinds and kind not in route.kinds:
+        return False
+    if severity != "resolved" and SEVERITY_ORDER.get(severity, 1) < SEVERITY_ORDER.get(route.min_severity, 1):
+        return False
+    if route.host_ids or route.tags:
+        if not any(h.id in route.host_ids or set(route.tags) & set(h.tags or []) for h in hosts):
+            return False
+    if route.cert_ids and cert_id not in route.cert_ids:
+        return False
+    return True
+
+
+def _link(path: str | None) -> str | None:
+    base = get_setting("public_url")
+    return base.rstrip("/") + path if base and path else None
+
+
+async def route_event(kind: str, severity: str, title: str, message: str, *, key: str | None = None,
+                      host_ids: list[int] | None = None, cert_id: int | None = None, event_id: int | None = None,
+                      resolved: bool = False, only_route: int | None = None, reminder: bool = False):
+    from .alerts import LABELS
+    hids, cert_id = _scope(key, host_ids, cert_id)
+    with session() as db:
+        hosts = [h for h in (db.get(Host, i) for i in set(hids)) if h]
+        cert = db.get(Certificate, cert_id) if cert_id else None
+        routes = db.scalars(select(MailRoute)).all()
+    sev = "resolved" if resolved else severity
+    targets = [r for r in routes if (only_route is None or r.id == only_route) and _matches(r, kind, sev, hosts, cert_id)
+               and (not resolved or r.send_resolved)]
+    if not targets:
+        return
+    path = f"/hosts/{hosts[0].id}" if len(hosts) == 1 else f"/certificates/{cert.id}" if cert else "/alerts"
+    facts = [("Typ", LABELS.get(kind, kind)), ("Host", ", ".join(h.name for h in hosts)),
+             ("Adresse", ", ".join(h.address for h in hosts)), ("Zertifikat", cert.name if cert else ""),
+             ("Zeitpunkt", datetime.now().strftime("%d.%m.%Y %H:%M:%S"))]
+    prefix = "Erinnerung: " if reminder else "Behoben: " if resolved else ""
+    where = ", ".join(h.name for h in hosts[:3]) + (" …" if len(hosts) > 3 else "")
+    if not where and cert and cert.name not in title:
+        where = cert.name
+    subject = f"[{SEVERITY_LABEL.get(sev, sev)}] {'Erinnerung: ' if reminder else ''}{where + ': ' if where else ''}{title}"
+    text = f"{prefix}{title}\n\n{message}\n\n" + "\n".join(f"{k}: {v}" for k, v in facts if v)
+    if _link(path):
+        text += f"\n\n{_link(path)}"
+    body = _html(prefix + title, message, sev, facts, _link(path))
+    for r in targets:
+        try:
+            await send_mail(r.recipients, subject, text, body, route=r.name)
+        except MailError:
+            continue
+        if event_id and not resolved:
+            with session() as db:
+                st = db.get(NotifyState, (event_id, r.id))
+                if st:
+                    st.last_sent = datetime.now(timezone.utc)
+                else:
+                    db.add(NotifyState(event_id=event_id, route_id=r.id))
+                db.commit()
+
+
+async def send_reminders():
+    """Re-send open alerts to routes with repeat_hours > 0."""
+    now = datetime.now(timezone.utc)
+    with session() as db:
+        routes = [r for r in db.scalars(select(MailRoute).where(MailRoute.enabled, MailRoute.repeat_hours > 0))]
+        if not routes:
+            return
+        events = db.scalars(select(AlertEvent).where(AlertEvent.resolved.is_(None), AlertEvent.acknowledged.is_(False))).all()
+        todo = []
+        for ev in events:
+            rule = db.get(AlertRule, ev.rule_id)
+            for r in routes:
+                st = db.get(NotifyState, (ev.id, r.id))
+                if st and now - st.last_sent >= timedelta(hours=r.repeat_hours):
+                    todo.append((ev, rule, r))
+    for ev, rule, r in todo:
+        await route_event(rule.kind, ev.severity, rule.name, ev.message, key=ev.key, event_id=ev.id,
+                          only_route=r.id, reminder=True)
+
+
+def prune_log(days: int = 90):
+    from sqlalchemy import delete
+    with session() as db:
+        db.execute(delete(NotificationLog).where(NotificationLog.ts < datetime.now(timezone.utc) - timedelta(days=days)))
+        db.commit()

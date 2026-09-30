@@ -1,0 +1,379 @@
+<script setup>
+import { computed, onMounted, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import { del, get, post, put } from '../api'
+import Activity from '../components/Activity.vue'
+import Bar from '../components/Bar.vue'
+import MetricChart from '../components/MetricChart.vue'
+import Modal from '../components/Modal.vue'
+import TagInput from '../components/TagInput.vue'
+import Terminal from '../components/Terminal.vue'
+import { can, showRun, store, toast } from '../store'
+import { ago, bytes, duration, rate } from '../utils'
+
+const props = defineProps({ id: String })
+const route = useRoute()
+const router = useRouter()
+const host = ref(null)
+const tab = ref(route.query.tab || 'overview')
+const metrics = ref([])
+const hours = ref(6)
+const credentials = ref([])
+const busy = ref('')
+const output = ref(null) // { title, text }
+
+async function load() {
+  host.value = await get(`/hosts/${props.id}`)
+}
+async function loadMetrics() { metrics.value = await get(`/hosts/${props.id}/metrics?hours=${hours.value}`) }
+onMounted(async () => {
+  await load()
+  if (tab.value === 'settings') editForm()
+  loadMetrics()
+  if (can('operator')) credentials.value = await get('/credentials')
+})
+watch(tab, t => router.replace({ query: { tab: t } }))
+watch(hours, loadMetrics)
+// live updates: refresh full snapshot when summary changes
+watch(() => store.hosts[props.id]?.last_seen, (n, o) => { if (o && n !== o) load() })
+
+const snap = computed(() => host.value?.snapshot || {})
+const containers = computed(() => snap.value.docker?.containers || [])
+const projects = computed(() => {
+  const g = {}
+  containers.value.forEach(c => (g[c.project || '— ohne Compose —'] ||= []).push(c))
+  return Object.entries(g).sort()
+})
+
+async function act(label, fn) {
+  busy.value = label
+  try { return await fn() } finally { busy.value = '' }
+}
+function show(title, r) { output.value = { title, text: (r.stdout || '') + (r.stderr ? '\n' + r.stderr : '') || '(keine Ausgabe)' } }
+
+async function docker(c, action) {
+  if (['stop', 'rm'].includes(action) && !confirm(`Container ${c.name}: ${action}?`)) return
+  const r = await act(`${c.name}-${action}`, () => post(`/hosts/${props.id}/docker/${c.name}/${action}`))
+  r.exit === 0 ? toast(`${c.name}: ${action} OK`, 'success') : show(`${c.name} ${action}`, r)
+  setTimeout(load, 1500)
+}
+async function logs(c) {
+  const r = await act(`${c.name}-logs`, () => get(`/hosts/${props.id}/docker/${c.name}/logs?tail=500`))
+  show(`Logs: ${c.name}`, r)
+}
+async function compose(p, action) {
+  if (!confirm(`Compose-Projekt ${p}: ${action}?`)) return
+  const r = await post(`/hosts/${props.id}/docker/compose/${p}/${action}`)
+  showRun(r.run_id)
+}
+
+// services
+const services = ref([])
+const svcFilter = ref('')
+const svcFailedOnly = ref(false)
+async function loadServices() { services.value = await act('services', () => get(`/hosts/${props.id}/services`)) }
+const filteredServices = computed(() => services.value
+  .filter(s => !svcFailedOnly.value || s.active === 'failed')
+  .filter(s => !svcFilter.value || s.unit.includes(svcFilter.value)))
+async function svc(s, action) {
+  if (action !== 'status' && !confirm(`${s.unit}: ${action}?`)) return
+  const r = await act(`${s.unit}-${action}`, () => post(`/hosts/${props.id}/services/${s.unit}/${action}`))
+  if (action === 'status' || r.exit !== 0) show(`${s.unit} ${action}`, r)
+  else { toast(`${s.unit}: ${action} OK`, 'success'); loadServices() }
+}
+
+// journal
+const journal = ref({ unit: '', lines: 200, priority: '' })
+const journalOut = ref('')
+async function loadJournal() {
+  const q = new URLSearchParams(journal.value).toString()
+  const r = await act('journal', () => get(`/hosts/${props.id}/journal?${q}`))
+  journalOut.value = r.stdout + r.stderr
+}
+
+// updates
+async function updates(action) {
+  if (!confirm(`${action} auf ${host.value.name} ausführen?`)) return
+  const r = await post(`/hosts/actions/${action}`, { host_ids: [host.value.id] })
+  showRun(r.run_id)
+}
+
+// exec
+const execCmd = ref({ command: '', sudo: false })
+const execOut = ref(null)
+async function exec() {
+  execOut.value = await act('exec', () => post(`/hosts/${props.id}/exec`, execCmd.value))
+}
+
+// settings
+const form = ref(null)
+watch(tab, t => { if (t === 'settings') editForm() })
+function editForm() {
+  const h = host.value
+  form.value = { name: h.name, address: h.address, port: h.port, credential_id: h.credential_id, tags: [...h.tags],
+    description: h.description, monitor_mode: h.monitor_mode }
+}
+async function saveHost() { await put(`/hosts/${props.id}`, form.value); toast('Gespeichert', 'success'); load() }
+async function test() {
+  const r = await act('test', () => post(`/hosts/${props.id}/test`))
+  output.value = { title: 'Verbindungstest', text: `${r.output}\n\nsudo: ${r.sudo ? 'OK' : 'NICHT möglich – ' + (r.sudo_error || '')}` }
+}
+async function installAgent() {
+  const r = await act('agent', () => post(`/hosts/${props.id}/agent/install`))
+  toast(`Agent installiert, meldet an ${r.url}`, 'success')
+  load()
+}
+async function uninstallAgent() {
+  if (!confirm('Agent deinstallieren? Monitoring fällt auf SSH-Polling zurück.')) return
+  await act('agent', () => post(`/hosts/${props.id}/agent/uninstall`))
+  toast('Agent entfernt', 'success')
+  load()
+}
+async function resetKey() {
+  if (!confirm('Gespeicherten Host-Key verwerfen? Beim nächsten Verbinden wird der neue Key vertraut.')) return
+  await post(`/hosts/${props.id}/reset-hostkey`)
+  load()
+}
+const boot = ref(null)
+async function bootstrap() {
+  await act('boot', () => post(`/hosts/${props.id}/bootstrap-key`, boot.value))
+  boot.value = null
+  toast('Schlüssel hinterlegt', 'success')
+}
+async function remove() {
+  if (!confirm(`Host ${host.value.name} löschen?`)) return
+  await del(`/hosts/${props.id}`)
+  router.push('/hosts')
+}
+async function pollNow() { await act('poll', () => post(`/hosts/${props.id}/poll`)); load() }
+
+const tabs = computed(() => [
+  ['overview', 'Übersicht'], ['docker', `Docker (${containers.value.length})`],
+  ...(can('operator') ? [['services', 'Dienste'], ['logs', 'Logs'], ['updates', 'Updates'], ['exec', 'Befehl'], ['terminal', 'Terminal']] : []),
+  ...(can('admin') ? [['settings', 'Einstellungen']] : []),
+])
+</script>
+
+<template>
+  <div v-if="host">
+    <div class="page-head">
+      <router-link to="/hosts" class="muted">Hosts /</router-link>
+      <h1 class="row"><span class="dot" :class="host.status"></span>{{ host.name }}</h1>
+      <span class="muted mono small">{{ host.address }}</span>
+      <span v-for="t in host.tags" :key="t" class="tag">{{ t }}</span>
+      <Activity :host-id="host.id" />
+      <div class="spacer"></div>
+      <span class="muted small">{{ host.monitor_mode === 'agent' ? 'Agent' : host.monitor_mode === 'ssh' ? 'SSH-Polling' : 'kein Monitoring' }} · {{ ago(host.last_seen) }}</span>
+      <button v-if="can('operator') && host.monitor_mode !== 'none'" :disabled="busy === 'poll'" @click="pollNow">↻</button>
+    </div>
+    <div v-if="host.status === 'offline' && host.last_error" class="card mb" style="border-color:var(--crit)">
+      <strong style="color:var(--crit)">Offline:</strong> {{ host.last_error }}
+    </div>
+
+    <div class="tabs"><button v-for="[k, l] in tabs" :key="k" :class="{ active: tab === k }" @click="tab = k">{{ l }}</button></div>
+
+    <!-- OVERVIEW -->
+    <template v-if="tab === 'overview'">
+      <div class="grid g4 mb">
+        <div class="card stat"><div class="label">CPU ({{ snap.cpu_count }} Kerne)</div><div class="value">{{ snap.cpu ?? '–' }}%</div>
+          <div class="sub">Load {{ snap.load?.join(' / ') }}</div></div>
+        <div class="card stat"><div class="label">RAM</div><div class="value">{{ snap.mem?.percent ?? '–' }}%</div>
+          <div class="sub">{{ bytes(snap.mem?.used) }} / {{ bytes(snap.mem?.total) }} · Swap {{ bytes(snap.mem?.swap_used) }}</div></div>
+        <div class="card stat"><div class="label">Netzwerk</div><div class="value" style="font-size:18px">↓ {{ rate(snap.net?.rx) }}</div>
+          <div class="sub">↑ {{ rate(snap.net?.tx) }}</div></div>
+        <div class="card stat"><div class="label">Uptime</div><div class="value" style="font-size:20px">{{ duration(snap.uptime) }}</div>
+          <div class="sub">{{ snap.temp ? `${snap.temp.toFixed(0)} °C` : '' }}</div></div>
+      </div>
+      <div class="grid g2 mb">
+        <div class="card">
+          <h2>System</h2>
+          <table>
+            <tr><td class="muted">Hostname</td><td>{{ snap.hostname }}</td></tr>
+            <tr><td class="muted">Betriebssystem</td><td>{{ snap.os }}</td></tr>
+            <tr><td class="muted">Kernel</td><td>{{ snap.kernel }} ({{ snap.arch }})</td></tr>
+            <tr><td class="muted">CPU</td><td>{{ snap.cpu_model }}</td></tr>
+            <tr><td class="muted">Updates</td><td>
+              <span v-if="snap.updates?.count" class="badge warn">{{ snap.updates.count }} ausstehend</span><span v-else>keine</span>
+              <span v-if="snap.updates?.security" class="badge crit">{{ snap.updates.security }} Security</span>
+              <span v-if="snap.updates?.reboot_required" class="badge crit">Neustart nötig</span></td></tr>
+            <tr><td class="muted">Fehlgeschl. Dienste</td><td>
+              <span v-for="u in snap.failed_units" :key="u" class="badge crit">{{ u }}</span>
+              <span v-if="!snap.failed_units?.length" class="muted">keine</span></td></tr>
+            <tr v-if="host.description"><td class="muted">Beschreibung</td><td>{{ host.description }}</td></tr>
+          </table>
+        </div>
+        <div class="card">
+          <h2>Dateisysteme</h2>
+          <table>
+            <tr v-for="d in snap.disks" :key="d.mount">
+              <td><span class="mono">{{ d.mount }}</span><div class="muted small">{{ d.fs }} · {{ bytes(d.used) }} / {{ bytes(d.total) }}</div></td>
+              <td style="width:45%"><Bar :value="d.percent" :warn="80" /></td>
+            </tr>
+          </table>
+        </div>
+      </div>
+      <div class="card">
+        <div class="row between mb"><h2 style="margin:0">Verlauf</h2>
+          <select v-model.number="hours" style="width:auto"><option :value="1">1 h</option><option :value="6">6 h</option><option :value="24">24 h</option><option :value="168">7 Tage</option><option :value="336">14 Tage</option></select>
+        </div>
+        <div v-if="metrics.length" class="grid g2">
+          <div><h3>CPU / RAM / Disk %</h3><MetricChart :data="metrics" :max="100" :format="v => v == null ? '–' : v.toFixed(0) + '%'"
+            :series="[{ key: 'cpu', label: 'CPU', color: '#3b82f6' }, { key: 'mem', label: 'RAM', color: '#a855f7' }, { key: 'disk', label: 'Disk', color: '#f59e0b' }]" /></div>
+          <div><h3>Netzwerk</h3><MetricChart :data="metrics" :format="rate"
+            :series="[{ key: 'rx', label: '↓ Empfangen', color: '#22c55e' }, { key: 'tx', label: '↑ Gesendet', color: '#38bdf8' }]" /></div>
+        </div>
+        <div v-else class="empty">Noch keine Messwerte</div>
+      </div>
+    </template>
+
+    <!-- DOCKER -->
+    <template v-if="tab === 'docker'">
+      <div v-if="snap.docker?.error" class="card mb" style="border-color:var(--warn)">Docker-API: {{ snap.docker.error }} – Benutzer benötigt Zugriff auf /var/run/docker.sock (root oder Gruppe docker).</div>
+      <div v-if="!snap.docker" class="card empty">Docker nicht gefunden</div>
+      <div v-for="[p, list] in projects" :key="p" class="card">
+        <div class="row between mb">
+          <h2 style="margin:0">{{ p }}</h2>
+          <div v-if="can('operator') && !p.startsWith('—')" class="row">
+            <button class="sm" @click="compose(p, 'update')" title="docker compose pull && up -d">⭳ Update</button>
+            <button class="sm" @click="compose(p, 'restart')">Neustart</button>
+            <button class="sm" @click="compose(p, 'up')">Up</button>
+            <button class="sm danger" @click="compose(p, 'down')">Down</button>
+          </div>
+        </div>
+        <div class="table-wrap"><table>
+          <tr v-for="c in list" :key="c.id">
+            <td style="width:20px"><span class="dot" :class="c.state === 'running' ? (c.health === 'unhealthy' ? 'warn' : 'ok') : 'crit'"></span></td>
+            <td><strong>{{ c.name }}</strong><div class="muted small mono">{{ c.image }}</div></td>
+            <td class="small">{{ c.status }}</td>
+            <td v-if="can('operator')" class="right nowrap">
+              <button class="sm" :disabled="!!busy" @click="logs(c)">Logs</button>
+              <button v-if="c.state !== 'running'" class="sm" :disabled="!!busy" @click="docker(c, 'start')">Start</button>
+              <button v-if="c.state === 'running'" class="sm" :disabled="!!busy" @click="docker(c, 'restart')">Restart</button>
+              <button v-if="c.state === 'running'" class="sm danger" :disabled="!!busy" @click="docker(c, 'stop')">Stop</button>
+            </td>
+          </tr>
+        </table></div>
+      </div>
+    </template>
+
+    <!-- SERVICES -->
+    <template v-if="tab === 'services'">
+      <div class="row mb">
+        <button :disabled="busy === 'services'" @click="loadServices"><span v-if="busy === 'services'" class="spin"></span>Dienste laden</button>
+        <input v-model="svcFilter" placeholder="Filter" style="max-width:220px" />
+        <label class="check"><input v-model="svcFailedOnly" type="checkbox" /> nur fehlgeschlagene</label>
+      </div>
+      <div v-if="services.length" class="card table-wrap"><table>
+        <thead><tr><th>Unit</th><th>Status</th><th>Beschreibung</th><th></th></tr></thead>
+        <tr v-for="s in filteredServices" :key="s.unit">
+          <td class="mono small">{{ s.unit }}</td>
+          <td><span class="badge" :class="s.active === 'active' ? 'ok' : s.active === 'failed' ? 'crit' : ''">{{ s.active }} / {{ s.sub }}</span></td>
+          <td class="small muted">{{ s.description }}</td>
+          <td class="right nowrap">
+            <button class="sm" @click="svc(s, 'status')">Status</button>
+            <button class="sm" @click="svc(s, 'restart')">Restart</button>
+            <button v-if="s.active === 'active'" class="sm danger" @click="svc(s, 'stop')">Stop</button>
+            <button v-else class="sm" @click="svc(s, 'start')">Start</button>
+          </td>
+        </tr>
+      </table></div>
+    </template>
+
+    <!-- LOGS -->
+    <template v-if="tab === 'logs'">
+      <div class="row mb">
+        <input v-model="journal.unit" placeholder="Unit (optional, z.B. nginx)" style="max-width:240px" />
+        <select v-model="journal.priority" style="width:auto"><option value="">Alle Prioritäten</option><option value="3">Fehler+</option><option value="4">Warnungen+</option></select>
+        <select v-model.number="journal.lines" style="width:auto"><option :value="100">100</option><option :value="200">200</option><option :value="1000">1000</option></select>
+        <button class="primary" :disabled="busy === 'journal'" @click="loadJournal"><span v-if="busy === 'journal'" class="spin"></span>Laden</button>
+      </div>
+      <pre v-if="journalOut" style="max-height:70vh">{{ journalOut }}</pre>
+    </template>
+
+    <!-- UPDATES -->
+    <template v-if="tab === 'updates'">
+      <div class="row mb">
+        <button @click="updates('refresh')">Paketlisten aktualisieren</button>
+        <button class="primary" @click="updates('upgrade')">Alle Updates installieren</button>
+        <button @click="updates('security')">Nur Sicherheitsupdates</button>
+        <button v-if="can('admin')" class="danger" @click="updates('reboot')">Neustart (in 1 min)</button>
+      </div>
+      <div class="card">
+        <h2>{{ snap.updates?.count ?? '?' }} ausstehende Pakete <span v-if="snap.updates?.reboot_required" class="badge crit">Neustart erforderlich</span></h2>
+        <p class="hint">Der Agent prüft stündlich. Nach „Paketlisten aktualisieren“ aktualisiert sich die Anzahl mit der nächsten Prüfung.</p>
+        <div class="row"><span v-for="p in snap.updates?.packages" :key="p" class="tag mono">{{ p }}</span></div>
+      </div>
+    </template>
+
+    <!-- EXEC -->
+    <template v-if="tab === 'exec'">
+      <div class="card">
+        <div class="form">
+          <textarea v-model="execCmd.command" class="code" style="min-height:100px" placeholder="z.B. df -h; free -m" @keydown.ctrl.enter="exec"></textarea>
+          <div class="row"><label class="check"><input v-model="execCmd.sudo" type="checkbox" /> sudo</label>
+            <button class="primary" :disabled="busy === 'exec' || !execCmd.command" @click="exec"><span v-if="busy === 'exec'" class="spin"></span>Ausführen (Strg+Enter)</button></div>
+        </div>
+        <div v-if="execOut" class="col mt">
+          <span class="badge" :class="execOut.exit === 0 ? 'ok' : 'crit'">Exit {{ execOut.exit }}</span>
+          <pre v-if="execOut.stdout">{{ execOut.stdout }}</pre>
+          <pre v-if="execOut.stderr" style="color:var(--crit)">{{ execOut.stderr }}</pre>
+        </div>
+      </div>
+    </template>
+
+    <!-- TERMINAL -->
+    <template v-if="tab === 'terminal'"><Terminal :host-id="id" /></template>
+
+    <!-- SETTINGS -->
+    <template v-if="tab === 'settings' && form">
+      <div class="grid g2">
+        <div class="card">
+          <h2>Host</h2>
+          <form class="form two" @submit.prevent="saveHost">
+            <label class="field"><span>Name</span><input v-model="form.name" /></label>
+            <label class="field"><span>Adresse</span><input v-model="form.address" /></label>
+            <label class="field"><span>Port</span><input v-model.number="form.port" type="number" /></label>
+            <label class="field"><span>SSH-Zugang</span><select v-model="form.credential_id"><option :value="null">–</option>
+              <option v-for="c in credentials" :key="c.id" :value="c.id">{{ c.name }} ({{ c.username }})</option></select></label>
+            <label class="field full"><span>Tags</span><TagInput v-model="form.tags" /></label>
+            <label class="field full"><span>Beschreibung</span><input v-model="form.description" /></label>
+            <label class="field full"><span>Monitoring</span><select v-model="form.monitor_mode">
+              <option v-if="host.agent_installed" value="agent">Agent</option><option value="ssh">SSH-Polling</option><option value="none">Keins</option></select></label>
+            <div class="full row"><button class="primary">Speichern</button><button type="button" :disabled="busy === 'test'" @click="test"><span v-if="busy === 'test'" class="spin"></span>Verbindung testen</button></div>
+          </form>
+        </div>
+        <div class="col" style="gap:16px">
+          <div class="card">
+            <h2>Monitoring-Agent</h2>
+            <p class="muted small">Der Agent (Python, ohne Abhängigkeiten) liefert alle 10 s Live-Metriken, Docker- und Dienststatus. Installation per SSH als systemd-Dienst.</p>
+            <p v-if="host.agent_installed" class="small">Installiert · Version {{ host.agent_version || '?' }}</p>
+            <div class="row">
+              <button class="primary" :disabled="busy === 'agent'" @click="installAgent"><span v-if="busy === 'agent'" class="spin"></span>{{ host.agent_installed ? 'Neu installieren / aktualisieren' : 'Agent installieren' }}</button>
+              <button v-if="host.agent_installed" class="danger" :disabled="busy === 'agent'" @click="uninstallAgent">Deinstallieren</button>
+            </div>
+          </div>
+          <div class="card">
+            <h2>SSH</h2>
+            <p class="small">Host-Key: <span class="mono">{{ host.host_key || 'noch nicht bekannt' }}</span></p>
+            <div class="row">
+              <button @click="resetKey">Host-Key zurücksetzen</button>
+              <button @click="boot = { username: 'root', password: '' }">Schlüssel per Passwort hinterlegen</button>
+            </div>
+          </div>
+          <div class="card"><h2>Gefahrenzone</h2><button class="danger" @click="remove">Host löschen</button></div>
+        </div>
+      </div>
+    </template>
+
+    <Modal v-if="output" :title="output.title" size="xwide" @close="output = null"><pre style="max-height:70vh">{{ output.text }}</pre></Modal>
+    <Modal v-if="boot" title="Öffentlichen Schlüssel hinterlegen" @close="boot = null">
+      <p class="muted small">Einmaliger Login mit Passwort, um den Schlüssel des zugewiesenen SSH-Zugangs in <code>authorized_keys</code> einzutragen. Das Passwort wird nicht gespeichert.</p>
+      <div class="form">
+        <label class="field"><span>Benutzer</span><input v-model="boot.username" /></label>
+        <label class="field"><span>Passwort</span><input v-model="boot.password" type="password" /></label>
+      </div>
+      <template #foot><button @click="boot = null">Abbrechen</button><button class="primary" :disabled="busy === 'boot'" @click="bootstrap">Hinterlegen</button></template>
+    </Modal>
+  </div>
+  <div v-else class="empty"><span class="spin"></span></div>
+</template>

@@ -1,0 +1,97 @@
+import asyncio
+import re
+import logging
+import secrets
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI, Request
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+from sqlalchemy import func, select
+
+from . import scheduler
+from .config import ADMIN_PASSWORD, ADMIN_USER, LEGO_DIR, STATIC_DIR
+from .db import Base, engine, session
+from .models import AlertRule, User
+import html
+
+from .routers import agent, alerts, auth, branding, certs, hosts, notifications, scripts, system, users, widget
+from .security import hash_password
+from .ws import hub
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+logging.getLogger("apscheduler").setLevel(logging.WARNING)
+logging.getLogger("asyncssh").setLevel(logging.WARNING)
+log = logging.getLogger("itm")
+
+DEFAULT_RULES = [
+    ("Host offline", "offline", 0), ("Festplatte > 90%", "disk", 90), ("Zertifikat läuft in < 14 Tagen ab", "cert_expiry", 14),
+    ("Zertifikatsfehler", "cert_error", 0), ("Job fehlgeschlagen", "job_failed", 0),
+    ("Fehlgeschlagene Dienste", "service", 0), ("Container gestoppt", "container", 0),
+]
+
+
+def init_db():
+    Base.metadata.create_all(engine)
+    LEGO_DIR.mkdir(parents=True, exist_ok=True)
+    with session() as db:
+        if not db.scalar(select(func.count()).select_from(User)):
+            pw = ADMIN_PASSWORD or secrets.token_urlsafe(14)
+            db.add(User(username=ADMIN_USER, password_hash=hash_password(pw), role="admin"))
+            if not ADMIN_PASSWORD:
+                log.warning("=" * 60)
+                log.warning("Initialer Admin: %s / %s  (bitte nach Login ändern)", ADMIN_USER, pw)
+                log.warning("=" * 60)
+        if not db.scalar(select(func.count()).select_from(AlertRule)):
+            for name, kind, th in DEFAULT_RULES:
+                db.add(AlertRule(name=name, kind=kind, threshold=th))
+        db.commit()
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    init_db()
+    hub.loop = asyncio.get_running_loop()
+    scheduler.start()
+    from .services.runner import resume_orphans
+    await resume_orphans()
+    yield
+    scheduler.scheduler.shutdown(wait=False)
+
+
+app = FastAPI(title="IT-Manager", lifespan=lifespan, docs_url="/api/docs", openapi_url="/api/openapi.json")
+for r in (auth, users, hosts, agent, certs, scripts, alerts, system, branding, notifications, widget):
+    app.include_router(r.router)
+
+
+@app.exception_handler(Exception)
+async def unhandled(request: Request, exc: Exception):
+    log.exception("Unbehandelter Fehler bei %s", request.url.path)
+    return JSONResponse({"detail": f"Interner Fehler: {exc}"}, status_code=500)
+
+
+@app.get("/api/health")
+def health():
+    return {"ok": True}
+
+
+if STATIC_DIR.exists():
+    app.mount("/assets", StaticFiles(directory=STATIC_DIR / "assets"), name="assets")
+
+    @app.get("/{path:path}", include_in_schema=False)
+    def spa(path: str):
+        if path.startswith("api/"):
+            return JSONResponse({"detail": "Not Found"}, status_code=404)
+        f = STATIC_DIR / path
+        if path and f.is_file() and STATIC_DIR in f.resolve().parents:
+            return FileResponse(f)
+        return HTMLResponse(render_index())
+
+    def render_index() -> str:
+        """Inject branding (title, favicon, accent) server-side so the first paint is already branded."""
+        b = branding.public_branding()
+        page = (STATIC_DIR / "index.html").read_text()
+        page = re.sub(r"<title>.*?</title>", f"<title>{html.escape(b['name'])}</title>", page, flags=re.S)
+        if b["urls"].get("favicon"):
+            page = re.sub(r'<link rel="icon" href="[^"]*" />', f'<link rel="icon" href="{b["urls"]["favicon"]}" />', page)
+        return page.replace("</head>", f'<meta name="theme-color" content="{html.escape(b["accent"])}" /></head>')

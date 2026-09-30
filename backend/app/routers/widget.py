@@ -1,0 +1,165 @@
+"""Read-only widget API for dashboards like gethomepage.dev (customapi widget).
+
+Auth: header 'X-API-Key: <token>' (or 'Authorization: Bearer <token>', or ?key=<token>).
+"""
+import hashlib
+import secrets
+from datetime import datetime, timedelta, timezone
+
+from fastapi import APIRouter, Depends, HTTPException, Request
+from pydantic import BaseModel
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from ..db import get_db, session
+from ..models import AlertEvent, ApiToken, Certificate, Host, JobRun
+from ..security import audit, require
+from ..services.lego import cert_dict
+from ..services.monitor import host_summary
+
+router = APIRouter(tags=["widget"])
+_last_touch: dict[int, datetime] = {}
+
+
+def _hash(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def api_key(request: Request) -> ApiToken:
+    token = request.headers.get("x-api-key") or request.query_params.get("key") or ""
+    auth = request.headers.get("authorization", "")
+    if not token and auth.lower().startswith("bearer "):
+        token = auth[7:]
+    if not token:
+        raise HTTPException(401, "API-Key fehlt (Header X-API-Key)")
+    with session() as db:
+        t = db.scalar(select(ApiToken).where(ApiToken.token_hash == _hash(token.strip())))
+        if not t:
+            raise HTTPException(401, "Ungültiger API-Key")
+        now = datetime.now(timezone.utc)
+        # widgets poll often: only persist last_used once a minute
+        if now - _last_touch.get(t.id, datetime.min.replace(tzinfo=timezone.utc)) > timedelta(minutes=1):
+            _last_touch[t.id] = now
+            t.last_used = now
+            t.last_ip = request.client.host if request.client else None
+            db.commit()
+        return t
+
+
+# ------------------------------------------------------------------ token management (admin UI)
+class TokenIn(BaseModel):
+    name: str
+
+
+def token_dict(t: ApiToken) -> dict:
+    return {"id": t.id, "name": t.name, "prefix": t.prefix, "created_by": t.created_by, "created": t.created,
+            "last_used": t.last_used, "last_ip": t.last_ip}
+
+
+@router.get("/api/tokens")
+def list_tokens(db: Session = Depends(get_db), _=Depends(require("admin"))):
+    return [token_dict(t) for t in db.scalars(select(ApiToken).order_by(ApiToken.id))]
+
+
+@router.post("/api/tokens")
+def create_token(data: TokenIn, db: Session = Depends(get_db), user=Depends(require("admin"))):
+    if not data.name.strip():
+        raise HTTPException(400, "Name fehlt")
+    token = "itm_" + secrets.token_urlsafe(32)
+    t = ApiToken(name=data.name.strip(), prefix=token[:10], token_hash=_hash(token), created_by=user.username)
+    db.add(t)
+    db.commit()
+    audit(user, "api_token_created", t.name)
+    return {**token_dict(t), "token": token}
+
+
+@router.delete("/api/tokens/{tid}")
+def delete_token(tid: int, db: Session = Depends(get_db), user=Depends(require("admin"))):
+    t = db.get(ApiToken, tid)
+    if t:
+        db.delete(t)
+        db.commit()
+        audit(user, "api_token_deleted", t.name)
+    return {"ok": True}
+
+
+# ------------------------------------------------------------------ widget endpoints (flat JSON, easy to map)
+def _host_widget(h: Host) -> dict:
+    s = host_summary(h)
+    return {
+        "name": h.name, "status": h.status, "online": h.status == "online",
+        "cpu": s["cpu"], "mem": s["mem"], "disk": s["disk"], "load": s["load"],
+        "uptime_days": round(s["uptime"] / 86400, 1) if s["uptime"] else None,
+        "containers": f'{s["containers_running"]}/{s["containers_total"]}' if s["containers_total"] else "–",
+        "containers_running": s["containers_running"], "containers_total": s["containers_total"],
+        "updates": s["updates"] or 0, "reboot_required": bool(s["reboot_required"]),
+        "failed_services": s["failed_units"], "net_rx": (s["net"] or {}).get("rx"), "net_tx": (s["net"] or {}).get("tx"),
+        "os": s["os"], "last_seen": h.last_seen,
+    }
+
+
+@router.get("/api/widget/summary")
+def widget_summary(db: Session = Depends(get_db), _=Depends(api_key)):
+    hosts = [host_summary(h) for h in db.scalars(select(Host))]
+    certs = [cert_dict(c) for c in db.scalars(select(Certificate))]
+    days = [c["days_left"] for c in certs if c["days_left"] is not None]
+    open_alerts = db.scalars(select(AlertEvent).where(AlertEvent.resolved.is_(None))).all()
+    since = datetime.now(timezone.utc) - timedelta(hours=24)
+    online = sum(1 for h in hosts if h["status"] == "online")
+    return {
+        "hosts_online": online, "hosts_total": len(hosts), "hosts_offline": len(hosts) - online,
+        "hosts": f"{online}/{len(hosts)}",
+        "containers_running": sum(h["containers_running"] for h in hosts),
+        "containers_total": sum(h["containers_total"] for h in hosts),
+        "containers": f'{sum(h["containers_running"] for h in hosts)}/{sum(h["containers_total"] for h in hosts)}',
+        "updates": sum(h["updates"] or 0 for h in hosts),
+        "hosts_with_updates": sum(1 for h in hosts if h["updates"]),
+        "reboot_required": sum(1 for h in hosts if h["reboot_required"]),
+        "alerts": len(open_alerts),
+        "alerts_critical": sum(1 for e in open_alerts if e.severity == "critical"),
+        "alerts_unacknowledged": sum(1 for e in open_alerts if not e.acknowledged),
+        "certs_total": len(certs),
+        "certs_expiring": sum(1 for d in days if d < 21),
+        "certs_error": sum(1 for c in certs if c["status"] == "error"),
+        "cert_min_days": min(days) if days else None,
+        "jobs_running": db.scalar(select(func.count()).select_from(JobRun).where(JobRun.status == "running")),
+        "jobs_failed_24h": db.scalar(select(func.count()).select_from(JobRun).where(
+            JobRun.started >= since, JobRun.status.in_(["failed", "partial"]))),
+    }
+
+
+@router.get("/api/widget/hosts")
+def widget_hosts(db: Session = Depends(get_db), _=Depends(api_key)):
+    items = []
+    for h in db.scalars(select(Host).order_by(Host.name)):
+        w = _host_widget(h)
+        w["summary"] = ("offline" if not w["online"] else
+                        f'CPU {round(w["cpu"] or 0)}% · RAM {round(w["mem"] or 0)}%' + (f' · {w["updates"]} Upd.' if w["updates"] else ""))
+        items.append(w)
+    return {"count": len(items), "online": sum(1 for i in items if i["online"]), "items": items}
+
+
+@router.get("/api/widget/hosts/{ident}")
+def widget_host(ident: str, db: Session = Depends(get_db), _=Depends(api_key)):
+    h = db.get(Host, int(ident)) if ident.isdigit() else None
+    h = h or db.scalar(select(Host).where(func.lower(Host.name) == ident.lower()))
+    if not h:
+        raise HTTPException(404, "Host nicht gefunden")
+    return _host_widget(h)
+
+
+@router.get("/api/widget/certificates")
+def widget_certs(db: Session = Depends(get_db), _=Depends(api_key)):
+    items = [{"name": c["name"], "domains": ", ".join(c["domains"]), "status": c["status"], "days_left": c["days_left"],
+              "expires": c["not_after"], "issuer": c["issuer"],
+              "summary": "Fehler" if c["status"] == "error" else f'{c["days_left"]} Tage' if c["days_left"] is not None else "–"}
+             for c in sorted((cert_dict(c) for c in db.scalars(select(Certificate))),
+                             key=lambda c: c["days_left"] if c["days_left"] is not None else 9999)]
+    return {"count": len(items), "items": items}
+
+
+@router.get("/api/widget/alerts")
+def widget_alerts(db: Session = Depends(get_db), _=Depends(api_key)):
+    items = [{"message": e.message, "severity": e.severity, "since": e.started, "acknowledged": e.acknowledged}
+             for e in db.scalars(select(AlertEvent).where(AlertEvent.resolved.is_(None)).order_by(AlertEvent.id.desc()))]
+    return {"count": len(items), "items": items}

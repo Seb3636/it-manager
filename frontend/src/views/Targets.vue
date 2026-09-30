@@ -1,0 +1,103 @@
+<script setup>
+import { onMounted, ref } from 'vue'
+import { del, get, post, put } from '../api'
+import Modal from '../components/Modal.vue'
+import { can, toast } from '../store'
+
+const items = ref([])
+const hosts = ref([])
+const edit = ref(null)
+const TYPES = {
+  sftp: 'Linux (SFTP/SSH)', sophos: 'Sophos Firewall (XGS/XG)', proxmox: 'Proxmox VE', webhook: 'Webhook',
+}
+const DEFAULTS = {
+  sftp: { directory: '/etc/ssl/itm', cert_mode: '644', key_mode: '600', owner: 'root:root', sudo: true, post_command: 'systemctl reload nginx' },
+  sophos: { url: 'https://firewall.example.local:4444', username: 'api-user', verify_tls: false },
+  proxmox: { url: 'https://pve.example.local:8006', node: 'pve', token_id: 'root@pam!itm', verify_tls: false },
+  webhook: { url: '', verify_tls: true, include_key: true },
+}
+const SECRETS = { sophos: ['password'], proxmox: ['token_secret'], webhook: ['auth_header'], sftp: [] }
+
+async function load() { items.value = await get('/targets'); hosts.value = await get('/hosts') }
+onMounted(load)
+
+function open(t) {
+  edit.value = t ? { ...t, config: { ...t.config }, secrets: {} } : { name: '', type: 'sftp', host_id: null, config: { ...DEFAULTS.sftp }, secrets: {} }
+}
+function changeType() { edit.value.config = { ...DEFAULTS[edit.value.type] } }
+async function save() {
+  const d = edit.value
+  d.id ? await put(`/targets/${d.id}`, d) : await post('/targets', d)
+  edit.value = null
+  toast('Gespeichert', 'success')
+  load()
+}
+async function remove(t) {
+  if (!confirm(`Ziel ${t.name} löschen? Zugehörige Zertifikats-Verteilungen werden entfernt.`)) return
+  await del(`/targets/${t.id}`)
+  load()
+}
+const hostName = id => hosts.value.find(h => h.id === id)?.name
+</script>
+
+<template>
+  <div class="page-head"><h1>Verteilziele</h1><div class="spacer"></div>
+    <button v-if="can('admin')" class="primary" @click="open()">+ Ziel</button></div>
+  <p class="muted">Systeme, auf die Zertifikate automatisch nach Ausstellung/Erneuerung verteilt werden. Die Zuordnung erfolgt am Zertifikat.</p>
+  <div class="card table-wrap">
+    <table>
+      <thead><tr><th>Name</th><th>Typ</th><th>Ziel</th><th></th></tr></thead>
+      <tr v-for="t in items" :key="t.id">
+        <td><strong>{{ t.name }}</strong></td>
+        <td><span class="badge">{{ TYPES[t.type] }}</span></td>
+        <td class="small mono">{{ t.type === 'sftp' ? `${hostName(t.host_id) || '?'}:${t.config.directory || ''}` : t.config.url }}</td>
+        <td class="right nowrap" v-if="can('admin')"><button class="sm" @click="open(t)">Bearbeiten</button> <button class="sm danger" @click="remove(t)">Löschen</button></td>
+      </tr>
+      <tr v-if="!items.length"><td colspan="4" class="empty">Noch keine Ziele</td></tr>
+    </table>
+  </div>
+
+  <Modal v-if="edit" :title="edit.id ? 'Ziel bearbeiten' : 'Neues Verteilziel'" size="wide" @close="edit = null">
+    <form class="form two" @submit.prevent="save">
+      <label class="field"><span>Name</span><input v-model="edit.name" required /></label>
+      <label class="field"><span>Typ</span><select v-model="edit.type" @change="changeType"><option v-for="(l, k) in TYPES" :key="k" :value="k">{{ l }}</option></select></label>
+
+      <template v-if="edit.type === 'sftp'">
+        <label class="field full"><span>Host (verwendet dessen SSH-Zugang)</span>
+          <select v-model="edit.host_id" required><option v-for="h in hosts" :key="h.id" :value="h.id">{{ h.name }} ({{ h.address }})</option></select></label>
+        <label class="field full"><span>Standard-Verzeichnis</span><input v-model="edit.config.directory" class="mono" />
+          <span class="hint">Dateien: &lt;domain&gt;.crt, .key, .chain.pem, .fullchain.pem — pro Zertifikat einzeln überschreibbar</span></label>
+        <label class="field"><span>Besitzer (user:group)</span><input v-model="edit.config.owner" class="mono" /></label>
+        <label class="check" style="align-self:end"><input v-model="edit.config.sudo" type="checkbox" /> per sudo schreiben</label>
+        <label class="field"><span>Rechte Zertifikat</span><input v-model="edit.config.cert_mode" class="mono" /></label>
+        <label class="field"><span>Rechte Schlüssel</span><input v-model="edit.config.key_mode" class="mono" /></label>
+        <label class="field full"><span>Befehl nach Deployment (optional)</span><input v-model="edit.config.post_command" class="mono" placeholder="systemctl reload nginx" /></label>
+      </template>
+
+      <template v-if="edit.type === 'sophos'">
+        <label class="field full"><span>URL Webadmin (inkl. Port)</span><input v-model="edit.config.url" class="mono" /></label>
+        <label class="field"><span>API-Benutzer</span><input v-model="edit.config.username" /></label>
+        <label class="field"><span>Passwort{{ edit.secret_keys?.includes('password') ? ' (gesetzt)' : '' }}</span><input v-model="edit.secrets.password" type="password" /></label>
+        <label class="check full"><input v-model="edit.config.verify_tls" type="checkbox" /> TLS-Zertifikat der Firewall prüfen</label>
+        <p class="hint full">Auf der Sophos: <em>Administration → Backup &amp; firmware → API</em> aktivieren und die IP dieses Servers erlauben. Das Zertifikat erscheint unter <em>Certificates</em> und kann dann in WAF-Regeln, SSL-VPN, Admin-Konsole usw. ausgewählt werden. Bei Erneuerung wird es unter gleichem Namen aktualisiert.</p>
+      </template>
+
+      <template v-if="edit.type === 'proxmox'">
+        <label class="field full"><span>URL</span><input v-model="edit.config.url" class="mono" /></label>
+        <label class="field"><span>Node(s), kommagetrennt</span><input v-model="edit.config.node" /></label>
+        <label class="field"><span>API-Token-ID</span><input v-model="edit.config.token_id" class="mono" placeholder="root@pam!itm" /></label>
+        <label class="field full"><span>Token-Secret{{ edit.secret_keys?.includes('token_secret') ? ' (gesetzt)' : '' }}</span><input v-model="edit.secrets.token_secret" type="password" /></label>
+        <label class="check full"><input v-model="edit.config.verify_tls" type="checkbox" /> TLS prüfen</label>
+        <p class="hint full">Token benötigt die Berechtigung <code>Sys.Modify</code> auf /nodes/&lt;node&gt;. pveproxy wird automatisch neu gestartet.</p>
+      </template>
+
+      <template v-if="edit.type === 'webhook'">
+        <label class="field full"><span>URL (POST, JSON)</span><input v-model="edit.config.url" class="mono" /></label>
+        <label class="field full"><span>Authorization-Header{{ edit.secret_keys?.includes('auth_header') ? ' (gesetzt)' : '' }}</span><input v-model="edit.secrets.auth_header" type="password" placeholder="Bearer …" /></label>
+        <label class="check"><input v-model="edit.config.include_key" type="checkbox" /> privaten Schlüssel mitsenden</label>
+        <label class="check"><input v-model="edit.config.verify_tls" type="checkbox" /> TLS prüfen</label>
+      </template>
+    </form>
+    <template #foot><button @click="edit = null">Abbrechen</button><button class="primary" @click="save">Speichern</button></template>
+  </Modal>
+</template>

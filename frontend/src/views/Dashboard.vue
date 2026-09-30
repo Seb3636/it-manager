@@ -1,0 +1,124 @@
+<script setup>
+import { computed, onMounted, ref } from 'vue'
+import { get, post } from '../api'
+import { branding } from '../branding'
+import Activity from '../components/Activity.vue'
+import Bar from '../components/Bar.vue'
+import Status from '../components/Status.vue'
+import { can, showRun, store } from '../store'
+import { ago, dt, duration, rate } from '../utils'
+
+const data = ref(null)
+async function load() {
+  data.value = await get('/dashboard')
+  data.value.hosts.forEach(h => (store.hosts[h.id] = h))
+  data.value.certs.forEach(c => (store.certs[c.id] = c))
+}
+onMounted(load)
+
+const hosts = computed(() => Object.values(store.hosts).sort((a, b) => a.name.localeCompare(b.name)))
+const certs = computed(() => Object.values(store.certs).sort((a, b) => (a.days_left ?? 9999) - (b.days_left ?? 9999)))
+const stats = computed(() => {
+  const h = hosts.value
+  return {
+    online: h.filter(x => x.status === 'online').length, total: h.length,
+    containers: h.reduce((s, x) => s + x.containers_total, 0),
+    running: h.reduce((s, x) => s + x.containers_running, 0),
+    updates: h.reduce((s, x) => s + (x.updates || 0), 0),
+    reboot: h.filter(x => x.reboot_required).length,
+  }
+})
+const hidden = m => (branding.hidden_modules || []).includes(m)
+async function ack(a) { await post(`/events/${a.id}/ack`); a.acknowledged = true }
+</script>
+
+<template>
+  <div class="page-head"><h1>Dashboard</h1><div class="spacer"></div><button @click="load">↻</button></div>
+  <div v-if="data">
+    <div class="grid g4 mb">
+      <router-link to="/hosts" class="card stat" style="color:inherit;text-decoration:none">
+        <div class="label">Hosts online</div>
+        <div class="value">{{ stats.online }}<span class="muted" style="font-size:16px"> / {{ stats.total }}</span></div>
+        <div class="sub" :style="{ color: stats.total - stats.online ? 'var(--crit)' : '' }">{{ stats.total - stats.online }} offline</div>
+      </router-link>
+      <div class="card stat">
+        <div class="label">Container</div>
+        <div class="value">{{ stats.running }}<span class="muted" style="font-size:16px"> / {{ stats.containers }}</span></div>
+        <div class="sub">laufend</div>
+      </div>
+      <div class="card stat">
+        <div class="label">Ausstehende Updates</div>
+        <div class="value" :style="{ color: stats.updates ? 'var(--warn)' : '' }">{{ stats.updates }}</div>
+        <div class="sub">{{ stats.reboot }} Host(s) brauchen Neustart</div>
+      </div>
+      <router-link v-if="!hidden('certificates')" to="/certificates" class="card stat" style="color:inherit;text-decoration:none">
+        <div class="label">Zertifikate</div>
+        <div class="value">{{ certs.length }}</div>
+        <div class="sub" :style="{ color: data.stats.certs_expiring ? 'var(--warn)' : '' }">{{ data.stats.certs_expiring }} laufen in &lt; 21 Tagen ab</div>
+      </router-link>
+    </div>
+
+    <div v-if="data.alerts.length" class="card mb" style="border-color:color-mix(in srgb,var(--crit) 50%,transparent)">
+      <h2>Aktive Alarme ({{ data.alerts.length }})</h2>
+      <table>
+        <tr v-for="a in data.alerts" :key="a.id" :style="{ opacity: a.acknowledged ? .55 : 1 }">
+          <td style="width:90px"><span class="badge" :class="a.severity">{{ a.severity }}</span></td>
+          <td>{{ a.message }}</td>
+          <td class="muted small nowrap">{{ ago(a.started) }}</td>
+          <td class="right"><button v-if="!a.acknowledged && can('operator')" class="sm" @click="ack(a)">Bestätigen</button></td>
+        </tr>
+      </table>
+    </div>
+
+    <div class="card mb">
+      <h2>Hosts</h2>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th></th><th>Name</th><th style="width:140px">CPU</th><th style="width:140px">RAM</th><th style="width:140px">Disk</th><th>Netz ↓/↑</th><th>Container</th><th>Updates</th><th>Uptime</th></tr></thead>
+          <tbody>
+            <tr v-for="h in hosts" :key="h.id" class="click" @click="$router.push(`/hosts/${h.id}`)">
+              <td><span class="dot" :class="h.status" :title="h.status"></span></td>
+              <td><strong>{{ h.name }}</strong> <Activity :host-id="h.id" /><div class="muted small">{{ h.os || h.address }}</div></td>
+              <td><Bar :value="h.cpu" /></td>
+              <td><Bar :value="h.mem" /></td>
+              <td><Bar :value="h.disk" :warn="80" :crit="90" /></td>
+              <td class="small mono nowrap">{{ rate(h.net?.rx) }}<br />{{ rate(h.net?.tx) }}</td>
+              <td class="nowrap">{{ h.containers_total ? `${h.containers_running}/${h.containers_total}` : '–' }}</td>
+              <td><span v-if="h.updates" class="badge warn">{{ h.updates }}</span><span v-else class="muted">–</span>
+                <span v-if="h.reboot_required" class="badge crit" title="Neustart erforderlich">↻</span></td>
+              <td class="small nowrap">{{ duration(h.uptime) }}</td>
+            </tr>
+            <tr v-if="!hosts.length"><td colspan="9" class="empty">Noch keine Hosts. <router-link to="/hosts">Host hinzufügen →</router-link></td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="grid g2">
+      <div v-if="!hidden('certificates')" class="card">
+        <h2>Zertifikate</h2>
+        <table>
+          <tr v-for="c in certs.slice(0, 8)" :key="c.id" class="click" @click="$router.push(`/certificates/${c.id}`)">
+            <td><strong>{{ c.name }}</strong><div class="muted small">{{ c.domains.join(', ') }}</div></td>
+            <td><Status :value="c.status" /></td>
+            <td class="right nowrap" :style="{ color: c.days_left < 14 ? 'var(--crit)' : c.days_left < 30 ? 'var(--warn)' : '' }">
+              {{ c.days_left != null ? `${c.days_left} Tage` : '–' }}</td>
+          </tr>
+          <tr v-if="!certs.length"><td class="empty">Keine Zertifikate</td></tr>
+        </table>
+      </div>
+      <div v-if="!hidden('automation')" class="card">
+        <h2>Letzte Ausführungen</h2>
+        <table>
+          <tr v-for="r in data.runs" :key="r.id" class="click" @click="showRun(r.id)">
+            <td>{{ r.title }}<div class="muted small">{{ r.triggered_by }}</div></td>
+            <td><Status :value="r.status" /></td>
+            <td class="right muted small nowrap">{{ dt(r.started) }}</td>
+          </tr>
+          <tr v-if="!data.runs.length"><td class="empty">Noch keine Ausführungen</td></tr>
+        </table>
+      </div>
+    </div>
+  </div>
+  <div v-else class="empty"><span class="spin"></span></div>
+</template>

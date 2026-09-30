@@ -1,0 +1,240 @@
+<script setup>
+import { computed, onMounted, ref } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import { del, get, post, put } from '../api'
+import HostSelect from '../components/HostSelect.vue'
+import Modal from '../components/Modal.vue'
+import { can, toast } from '../store'
+import { dt } from '../utils'
+
+const route = useRoute()
+const router = useRouter()
+const tab = ref(route.query.tab || 'routes')
+const routes = ref([])
+const kinds = ref({})
+const hosts = ref([])
+const certs = ref([])
+const smtp = ref(null)
+const logRows = ref([])
+const edit = ref(null)
+const testTo = ref('')
+const busy = ref('')
+const recipientsText = ref('')
+
+const SEV = { info: 'Info und höher', warning: 'Warnung und höher', critical: 'Nur kritisch' }
+const HOST_KINDS = ['cpu', 'mem', 'disk', 'load', 'offline', 'service', 'container', 'updates', 'reboot', 'job_failed']
+const CERT_KINDS = ['cert_expiry', 'cert_error']
+const GROUPS = [
+  ['Hosts & Systeme', ['offline', 'cpu', 'mem', 'disk', 'load', 'service', 'container', 'updates', 'reboot']],
+  ['Zertifikate', ['cert_expiry', 'cert_error']],
+  ['Automatisierung', ['job_failed']],
+]
+
+async function load() {
+  ;[routes.value, kinds.value, hosts.value, certs.value] = await Promise.all([
+    get('/mail/routes'), get('/alert-kinds'), get('/hosts'), get('/certificates')])
+  if (can('admin')) smtp.value = { ...(await get('/mail/smtp')), password: null }
+  if (can('operator')) logRows.value = await get('/mail/log')
+}
+onMounted(load)
+async function reloadLog() { logRows.value = await get('/mail/log') }
+function setTab(t) { tab.value = t; router.replace({ query: { tab: t } }) }
+
+// ---------------------------------------------------------------- routes
+function open(r) {
+  edit.value = r ? JSON.parse(JSON.stringify(r)) : { name: '', recipients: [], kinds: [], host_ids: [], tags: [], cert_ids: [],
+    min_severity: 'warning', send_resolved: true, repeat_hours: 0, enabled: true }
+  recipientsText.value = edit.value.recipients.join('\n')
+}
+const allKinds = computed(() => !edit.value?.kinds.length)
+const showHostScope = computed(() => allKinds.value || edit.value.kinds.some(k => HOST_KINDS.includes(k)))
+const showCertScope = computed(() => allKinds.value || edit.value.kinds.some(k => CERT_KINDS.includes(k)))
+function toggleKind(k) {
+  const s = new Set(edit.value.kinds)
+  s.has(k) ? s.delete(k) : s.add(k)
+  edit.value.kinds = [...s]
+}
+function toggleCert(id) {
+  const s = new Set(edit.value.cert_ids)
+  s.has(id) ? s.delete(id) : s.add(id)
+  edit.value.cert_ids = [...s]
+}
+async function save() {
+  edit.value.recipients = recipientsText.value.split(/[\s,;]+/).filter(Boolean)
+  const r = edit.value
+  r.id ? await put(`/mail/routes/${r.id}`, r) : await post('/mail/routes', r)
+  edit.value = null
+  toast('Regel gespeichert', 'success')
+  routes.value = await get('/mail/routes')
+}
+async function remove(r) {
+  if (!confirm(`Regel „${r.name}“ löschen?`)) return
+  await del(`/mail/routes/${r.id}`)
+  routes.value = await get('/mail/routes')
+}
+async function toggle(r) {
+  await put(`/mail/routes/${r.id}`, { ...r, enabled: !r.enabled })
+  routes.value = await get('/mail/routes')
+}
+async function testRoute(r) {
+  busy.value = `t${r.id}`
+  try { await post(`/mail/routes/${r.id}/test`); toast(`Test-Mail an ${r.recipients.join(', ')} gesendet`, 'success') }
+  finally { busy.value = ''; logRows.value = await get('/mail/log') }
+}
+const kindText = r => (r.kinds.length ? r.kinds.map(k => kinds.value[k] || k).join(', ') : 'Alle Meldungen')
+const scopeText = r => {
+  const parts = [...r.tags.map(t => `#${t}`), ...r.host_ids.map(id => hosts.value.find(h => h.id === id)?.name),
+    ...r.cert_ids.map(id => certs.value.find(c => c.id === id)?.name)].filter(Boolean)
+  return parts.length ? parts.join(', ') : 'alle'
+}
+
+// ---------------------------------------------------------------- smtp
+async function saveSmtp() {
+  smtp.value = { ...(await put('/mail/smtp', smtp.value)), password: null }
+  toast('SMTP gespeichert', 'success')
+}
+async function testSmtp() {
+  busy.value = 'smtp'
+  try { await post('/mail/smtp/test', { to: testTo.value }); toast(`Test-Mail an ${testTo.value} gesendet`, 'success') }
+  finally { busy.value = ''; logRows.value = await get('/mail/log') }
+}
+function preset(p) {
+  const P = {
+    m365: { server: 'smtp.office365.com', port: 587, security: 'starttls' },
+    gmail: { server: 'smtp.gmail.com', port: 587, security: 'starttls' },
+    ionos: { server: 'smtp.ionos.de', port: 587, security: 'starttls' },
+    strato: { server: 'smtp.strato.de', port: 465, security: 'ssl' },
+    local: { server: '', port: 25, security: 'none' },
+  }
+  Object.assign(smtp.value, P[p])
+}
+</script>
+
+<template>
+  <div class="page-head"><h1>E-Mail-Benachrichtigungen</h1><div class="spacer"></div>
+    <button v-if="tab === 'routes' && can('admin')" class="primary" @click="open()">+ Empfängerregel</button></div>
+
+  <div class="tabs">
+    <button :class="{ active: tab === 'routes' }" @click="setTab('routes')">Empfängerregeln ({{ routes.length }})</button>
+    <button v-if="can('admin')" :class="{ active: tab === 'smtp' }" @click="setTab('smtp')">SMTP-Server
+      <span v-if="smtp && !smtp.server" class="badge warn" style="margin-left:4px">fehlt</span></button>
+    <button v-if="can('operator')" :class="{ active: tab === 'log' }" @click="setTab('log')">Versandprotokoll</button>
+  </div>
+
+  <!-- ROUTES -->
+  <template v-if="tab === 'routes'">
+    <p class="muted">Jede Regel legt fest, <strong>welche Meldungen</strong> (Typ, Hosts, Zertifikate, Schwere) an <strong>welche Adressen</strong> gehen.
+      Eine Meldung kann mehrere Regeln treffen. Die Erkennung selbst (Schwellwerte) stellst du unter <router-link to="/alerts">Alarme → Regeln</router-link> ein.</p>
+    <div v-if="smtp && !smtp.server" class="card mb" style="border-color:var(--warn)">Noch kein SMTP-Server eingerichtet – <a href="#" @click.prevent="setTab('smtp')">jetzt einrichten →</a></div>
+    <div class="card table-wrap">
+      <table>
+        <thead><tr><th>Regel</th><th>Empfänger</th><th>Meldungen</th><th>Gilt für</th><th>Schwere</th><th>Optionen</th><th></th></tr></thead>
+        <tr v-for="r in routes" :key="r.id" :style="{ opacity: r.enabled ? 1 : .5 }">
+          <td><strong>{{ r.name }}</strong></td>
+          <td class="small"><div v-for="m in r.recipients" :key="m" class="mono">{{ m }}</div></td>
+          <td class="small" style="max-width:280px">{{ kindText(r) }}</td>
+          <td class="small">{{ scopeText(r) }}</td>
+          <td class="small nowrap">{{ SEV[r.min_severity] }}</td>
+          <td class="small">
+            <span v-if="r.send_resolved" class="tag">+ Behoben</span>
+            <span v-if="r.repeat_hours" class="tag">Erinnerung alle {{ r.repeat_hours }} h</span>
+          </td>
+          <td class="right nowrap" v-if="can('admin')">
+            <button class="sm" :disabled="busy === `t${r.id}`" @click="testRoute(r)"><span v-if="busy === `t${r.id}`" class="spin"></span>Test</button>
+            <button class="sm" @click="toggle(r)">{{ r.enabled ? 'Aus' : 'An' }}</button>
+            <button class="sm" @click="open(r)">Bearbeiten</button>
+            <button class="sm danger" @click="remove(r)">✕</button>
+          </td>
+        </tr>
+        <tr v-if="!routes.length"><td colspan="7" class="empty">Noch keine Regeln. Beispiel: „Zertifikate → cert@firma.de“, „Server offline → bereitschaft@firma.de“.</td></tr>
+      </table>
+    </div>
+  </template>
+
+  <!-- SMTP -->
+  <template v-if="tab === 'smtp' && smtp">
+    <div class="grid g2">
+      <div class="card">
+        <h2>SMTP-Server</h2>
+        <div class="row mb small"><span class="muted">Vorlage:</span>
+          <button class="sm" @click="preset('m365')">Microsoft 365</button><button class="sm" @click="preset('gmail')">Gmail</button>
+          <button class="sm" @click="preset('ionos')">IONOS</button><button class="sm" @click="preset('strato')">Strato</button>
+          <button class="sm" @click="preset('local')">Lokales Relay</button></div>
+        <form class="form two" @submit.prevent="saveSmtp">
+          <label class="field full"><span>Server</span><input v-model="smtp.server" placeholder="smtp.example.com" /></label>
+          <label class="field"><span>Port</span><input v-model.number="smtp.port" type="number" /></label>
+          <label class="field"><span>Verschlüsselung</span><select v-model="smtp.security">
+            <option value="starttls">STARTTLS (587)</option><option value="ssl">SSL/TLS (465)</option><option value="none">keine (25, internes Relay)</option></select></label>
+          <label class="field"><span>Benutzer (leer = ohne Anmeldung)</span><input v-model="smtp.username" autocomplete="off" /></label>
+          <label class="field"><span>Passwort {{ smtp.password_set ? '(gesetzt)' : '' }}</span>
+            <input v-model="smtp.password" type="password" autocomplete="new-password" :placeholder="smtp.password_set ? 'unverändert' : ''" /></label>
+          <label class="field"><span>Absenderadresse</span><input v-model="smtp.from_addr" placeholder="monitoring@firma.de" /></label>
+          <label class="field"><span>Absendername (leer = Anwendungsname)</span><input v-model="smtp.from_name" /></label>
+          <label class="check full"><input v-model="smtp.insecure" type="checkbox" /> TLS-Zertifikat des Servers nicht prüfen (nur für interne Relays)</label>
+          <div class="full"><button class="primary">Speichern</button></div>
+        </form>
+      </div>
+      <div class="card">
+        <h2>Test-E-Mail</h2>
+        <p class="muted small">Erst speichern, dann testen.</p>
+        <div class="row" style="flex-wrap:nowrap"><input v-model="testTo" type="email" placeholder="empfaenger@firma.de" />
+          <button :disabled="!testTo || busy === 'smtp'" @click="testSmtp"><span v-if="busy === 'smtp'" class="spin"></span>Senden</button></div>
+        <p class="hint mt">Microsoft 365: SMTP AUTH muss für das Postfach aktiviert sein. Gmail: App-Passwort verwenden.
+          Links in den Mails zeigen auf die unter <router-link to="/settings">Einstellungen → Öffentliche URL</router-link> hinterlegte Adresse.</p>
+      </div>
+    </div>
+  </template>
+
+  <!-- LOG -->
+  <template v-if="tab === 'log'">
+    <div class="row mb"><button @click="reloadLog">↻</button></div>
+    <div class="card table-wrap"><table>
+      <thead><tr><th>Zeit</th><th>Regel</th><th>Empfänger</th><th>Betreff</th><th>Status</th></tr></thead>
+      <tr v-for="l in logRows" :key="l.id">
+        <td class="small nowrap">{{ dt(l.ts) }}</td><td class="small">{{ l.route }}</td>
+        <td class="small mono">{{ l.recipients }}</td><td class="small">{{ l.subject }}</td>
+        <td><span class="badge" :class="l.status === 'sent' ? 'ok' : 'crit'" :title="l.error">{{ l.status === 'sent' ? 'gesendet' : 'Fehler' }}</span>
+          <div v-if="l.error" class="small" style="color:var(--crit);max-width:360px">{{ l.error }}</div></td>
+      </tr>
+      <tr v-if="!logRows.length"><td colspan="5" class="empty">Noch nichts versendet</td></tr>
+    </table></div>
+  </template>
+
+  <Modal v-if="edit" :title="edit.id ? 'Empfängerregel bearbeiten' : 'Neue Empfängerregel'" size="wide" @close="edit = null">
+    <form class="form" @submit.prevent="save">
+      <div class="form two">
+        <label class="field"><span>Name</span><input v-model="edit.name" placeholder="z.B. Zertifikate an Technik" required /></label>
+        <label class="field"><span>Empfänger (eine Adresse pro Zeile)</span>
+          <textarea v-model="recipientsText" class="mono" style="min-height:62px" placeholder="technik@firma.de"></textarea></label>
+      </div>
+
+      <div class="field"><span>Welche Meldungen?</span>
+        <label class="check"><input type="checkbox" :checked="allKinds" @change="edit.kinds = []" /> <strong>Alle Meldungen</strong></label>
+        <div v-for="[group, list] in GROUPS" :key="group" style="margin-top:6px">
+          <div class="hint" style="margin-bottom:3px">{{ group }}</div>
+          <div class="row">
+            <label v-for="k in list" :key="k" class="check badge"><input type="checkbox" :checked="edit.kinds.includes(k)" @change="toggleKind(k)" /> {{ kinds[k] || k }}</label>
+          </div>
+        </div>
+      </div>
+
+      <div v-if="showHostScope" class="field"><span>Nur für bestimmte Hosts? (leer = alle)</span>
+        <HostSelect v-model:host-ids="edit.host_ids" v-model:tags="edit.tags" :hosts="hosts" /></div>
+
+      <div v-if="showCertScope && certs.length" class="field"><span>Nur für bestimmte Zertifikate? (leer = alle)</span>
+        <div class="row"><label v-for="c in certs" :key="c.id" class="check badge">
+          <input type="checkbox" :checked="edit.cert_ids.includes(c.id)" @change="toggleCert(c.id)" /> {{ c.name }}</label></div></div>
+
+      <div class="form two">
+        <label class="field"><span>Mindest-Schwere</span><select v-model="edit.min_severity">
+          <option v-for="(l, k) in SEV" :key="k" :value="k">{{ l }}</option></select>
+          <span class="hint">Kritisch: Host offline, Disk, Zertifikate. Warnung: alles andere.</span></label>
+        <label class="field"><span>Erinnerung, solange offen (Stunden, 0 = aus)</span><input v-model.number="edit.repeat_hours" type="number" min="0" max="168" />
+          <span class="hint">Stoppt, sobald der Alarm bestätigt oder behoben ist.</span></label>
+      </div>
+      <label class="check"><input v-model="edit.send_resolved" type="checkbox" /> Auch „Behoben“-Mail senden</label>
+      <label class="check"><input v-model="edit.enabled" type="checkbox" /> aktiv</label>
+    </form>
+    <template #foot><button @click="edit = null">Abbrechen</button><button class="primary" @click="save">Speichern</button></template>
+  </Modal>
+</template>

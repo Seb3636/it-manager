@@ -1,0 +1,9 @@
+# Laufzeitdaten: Datenbank, ACME-Konten/Zertifikate, Schlüssel – niemals committen
+data/
+.env
+
+# Build/Abhängigkeiten
+frontend/node_modules/
+frontend/dist/
+__pycache__/
+*.pyc

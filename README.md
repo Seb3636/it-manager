@@ -1,0 +1,62 @@
+# IT-Manager
+
+Selbst gehostetes Management-Tool für Linux-Server, Docker und Zertifikate – ein Container, SQLite, Web-UI.
+
+## Start
+
+```bash
+cp .env.example .env        # optional: ITM_ADMIN_PASSWORD setzen
+docker compose up -d --build
+docker compose logs | grep "Initialer Admin"   # falls kein Passwort gesetzt
+```
+
+UI: `http://<host>:8095` – danach unter **Profil** Passwort ändern und 2FA aktivieren.
+
+Für den Betrieb hinter einem Reverse Proxy mit HTTPS: `ITM_COOKIE_SECURE=true` und unter **Einstellungen** die öffentliche URL eintragen.
+
+## Funktionen
+
+| Bereich | Inhalt |
+|---|---|
+| **Monitoring** | Agentless per SSH (alle 30 s) oder eigener Agent (alle 10 s, per Klick via SSH installiert, Python-stdlib). CPU, RAM, Disks, Netz, Load, Temperatur, Docker-Container, fehlgeschlagene systemd-Units, ausstehende Updates, Reboot-Bedarf. Verlauf 14 Tage. Live-Updates per WebSocket. |
+| **Management** | Web-Terminal (xterm.js), Befehle/Skripte auf mehreren Hosts parallel, Docker-Container (Start/Stop/Restart/Logs), Compose-Projekte (Update = pull + up -d), systemd-Dienste, Journal, apt/dnf-Updates, Neustart. |
+| **Automatisierung** | Skript-Bibliothek (bash/sh/python3/perl, optional sudo) mit Vorlagen, Cron-Zeitpläne pro Host oder Tag, Ausführungsverlauf mit Ausgabe pro Host. |
+| **Zertifikate** | ACME DNS-01 via [lego](https://go-acme.github.io/lego/) (Cloudflare, Hetzner, INWX, IONOS, Netcup, Technitium, … >180 Provider), Let's Encrypt/ZeroSSL/Google, Wildcards, automatische Erneuerung (03:17 und 15:17). |
+| **Verteilung** | Linux via SFTP (Pfade, Rechte, Besitzer, Kombi-PEM, Reload-Befehl), Sophos Firewall (XML-API, optional Upload der Aussteller-CA), Proxmox VE (API), Webhook. Automatisch nach Erneuerung, Download als ZIP/PEM/PFX. |
+| **Alarme** | Regeln für Offline, CPU, RAM, Disk, Load, Dienste, Container, Updates, Reboot, Zertifikatsablauf/-fehler, Job-Fehler. Kanäle: E-Mail, ntfy, Gotify, Telegram, Webhook. |
+| **E-Mail-Benachrichtigungen** | Zentraler SMTP-Server, Empfängerregeln (welche Meldung an welche Adresse – nach Typ, Host/Tag, Zertifikat, Schwere), Behoben-Mails, Erinnerungen, Versandprotokoll, HTML-Mails im eigenen Branding. |
+| **Live-Ausführung** | Updates/Skripte laufen losgelöst auf dem Host (überleben Verbindungsabbrüche und Neustarts, automatische Wiederanbindung), Live-Ausgabe, Fortschrittsbalken mit Restzeit für apt/dnf, Sperre gegen doppelte Paket-Updates. |
+| **Branding** | Name, Logos (hell/dunkel), Favicon, Akzent-/Sidebar-Farben, Schrift, Login-Seite, Fußzeile, Support-Link, ausblendbare Module, eigenes CSS – mit Live-Vorschau. |
+| **Widget-API** | Lesende API-Tokens und Endpunkte (`/api/widget/*`) für Homepage (customapi), Home Assistant, Grafana – inkl. YAML-Generator für Homepage. |
+| **Sicherheit** | Lokale Benutzer mit TOTP-2FA, OIDC/SSO (Authentik, Keycloak, …) mit Gruppen→Rollen-Mapping, Rollen viewer/operator/admin, Audit-Log, alle Secrets verschlüsselt (Fernet), SSH-Host-Key-Pinning (TOFU). |
+| **Backup** | Einstellungen → Backup: DB + ACME-Daten + Schlüssel als tar.gz. |
+
+## Host einbinden
+
+1. **SSH-Zugänge** → neuer Zugang → „Ed25519-Schlüsselpaar generieren“ → Public Key auf dem Server in `authorized_keys` eintragen
+   (oder am Host: *Einstellungen → Schlüssel per Passwort hinterlegen*).
+2. Für Nicht-root-Benutzer: sudo-Passwort am Zugang hinterlegen oder `NOPASSWD` in sudoers.
+3. **Hosts** → „+ Host“ → optional „Agent direkt installieren“.
+
+Der Agent aktualisiert sich selbst, sobald der Server eine neuere Version mitbringt. Er meldet sich an die unter *Einstellungen* eingetragene URL (Standard: die URL, über die du die UI aufrufst). Erreichen die Server den IT-Manager nur über eine interne IP, dort z.B. `http://192.168.250.30:8095` setzen.
+
+## Sophos XGS
+
+*Administration → Backup & firmware → API*: API-Konfiguration aktivieren und die IP des IT-Manager-Hosts erlauben. Dann ein Verteilziel vom Typ „Sophos Firewall“ mit `https://<fw>:4444` anlegen. Das Zertifikat wird unter dem gewählten Namen angelegt bzw. bei Erneuerung aktualisiert und kann in WAF-Regeln, VPN usw. verwendet werden. Die Let's-Encrypt-CAs bringt die Sophos bereits mit, ein CA-Upload ist dafür nicht nötig.
+
+## Homepage-Widget
+
+*Verwaltung → API & Widgets*: Token erzeugen, Widget im Generator zusammenklicken, YAML in `services.yaml` einfügen.
+Läuft Homepage in einem Container mit **Macvlan**-Netz auf demselben Host wie ein Reverse Proxy, kann es dessen LAN-IP
+nicht erreichen – dann im Widget die direkte Adresse (`http://<ip>:8095`) verwenden.
+
+## Struktur
+
+```
+backend/app/            FastAPI (routers/, services/: lego, deploy, monitor, alerts, notify, runner)
+backend/agent/          itm-agent.py (Monitoring-Agent, auch für SSH-Polling genutzt)
+frontend/               Vue 3 + Vite
+data/                   Datenbank, ACME-Konten/Zertifikate, .secret_key  ← sichern!
+```
+
+API-Doku: `/api/docs`

@@ -1,0 +1,156 @@
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from ..crypto import decrypt_json, encrypt_json
+from ..db import get_db
+from ..models import AlertEvent, AlertRule, NotifyChannel
+from ..security import audit, current_user, require
+from ..services import notify
+from ..services.alerts import LABELS
+from .branding import branding
+
+router = APIRouter(prefix="/api", tags=["alerts"])
+
+
+def _get(db, model, id_):
+    obj = db.get(model, id_)
+    if not obj:
+        raise HTTPException(404)
+    return obj
+
+
+class ChannelIn(BaseModel):
+    name: str
+    type: str
+    config: dict = {}
+    secrets: dict[str, str] = {}
+    enabled: bool = True
+
+
+def channel_dict(c: NotifyChannel) -> dict:
+    return {"id": c.id, "name": c.name, "type": c.type, "config": c.config, "enabled": c.enabled,
+            "secret_keys": sorted(decrypt_json(c.secrets).keys())}
+
+
+def _apply_channel(c: NotifyChannel, data: ChannelIn):
+    if data.type not in ("webhook", "ntfy", "gotify", "telegram", "smtp"):
+        raise HTTPException(400, "Unbekannter Typ")
+    sec = decrypt_json(c.secrets)
+    sec.update({k: v for k, v in data.secrets.items() if v})
+    c.name, c.type, c.config, c.enabled, c.secrets = data.name, data.type, data.config, data.enabled, encrypt_json(sec)
+
+
+@router.get("/channels")
+def list_channels(db: Session = Depends(get_db), _=Depends(current_user)):
+    return [channel_dict(c) for c in db.scalars(select(NotifyChannel).order_by(NotifyChannel.name))]
+
+
+@router.post("/channels")
+def create_channel(data: ChannelIn, db: Session = Depends(get_db), user=Depends(require("admin"))):
+    c = NotifyChannel()
+    _apply_channel(c, data)
+    db.add(c)
+    db.commit()
+    audit(user, "channel_created", c.name)
+    return channel_dict(c)
+
+
+@router.put("/channels/{cid}")
+def update_channel(cid: int, data: ChannelIn, db: Session = Depends(get_db), user=Depends(require("admin"))):
+    c = _get(db, NotifyChannel, cid)
+    _apply_channel(c, data)
+    db.commit()
+    return channel_dict(c)
+
+
+@router.delete("/channels/{cid}")
+def delete_channel(cid: int, db: Session = Depends(get_db), user=Depends(require("admin"))):
+    db.delete(_get(db, NotifyChannel, cid))
+    db.commit()
+    return {"ok": True}
+
+
+@router.post("/channels/{cid}/test")
+async def test_channel(cid: int, db: Session = Depends(get_db), _=Depends(require("admin"))):
+    c = _get(db, NotifyChannel, cid)
+    try:
+        await notify.send(c, f"{branding()['name']}: Test", "Dies ist eine Testbenachrichtigung.", "info")
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(400, f"Fehlgeschlagen: {e}")
+    return {"ok": True}
+
+
+class RuleIn(BaseModel):
+    name: str
+    kind: str
+    threshold: float = 90
+    host_ids: list[int] = []
+    tags: list[str] = []
+    channel_ids: list[int] = []
+    enabled: bool = True
+
+
+def rule_dict(r: AlertRule) -> dict:
+    return {"id": r.id, "name": r.name, "kind": r.kind, "kind_label": LABELS.get(r.kind, r.kind),
+            "threshold": r.threshold, "host_ids": r.host_ids, "tags": r.tags, "channel_ids": r.channel_ids,
+            "enabled": r.enabled}
+
+
+@router.get("/alert-kinds")
+def kinds(_=Depends(current_user)):
+    return LABELS
+
+
+@router.get("/rules")
+def list_rules(db: Session = Depends(get_db), _=Depends(current_user)):
+    return [rule_dict(r) for r in db.scalars(select(AlertRule).order_by(AlertRule.name))]
+
+
+@router.post("/rules")
+def create_rule(data: RuleIn, db: Session = Depends(get_db), user=Depends(require("admin"))):
+    if data.kind not in LABELS:
+        raise HTTPException(400, "Unbekannter Typ")
+    r = AlertRule(**data.model_dump())
+    db.add(r)
+    db.commit()
+    audit(user, "rule_created", r.name)
+    return rule_dict(r)
+
+
+@router.put("/rules/{rid}")
+def update_rule(rid: int, data: RuleIn, db: Session = Depends(get_db), user=Depends(require("admin"))):
+    r = _get(db, AlertRule, rid)
+    for k, v in data.model_dump().items():
+        setattr(r, k, v)
+    db.commit()
+    return rule_dict(r)
+
+
+@router.delete("/rules/{rid}")
+def delete_rule(rid: int, db: Session = Depends(get_db), user=Depends(require("admin"))):
+    db.delete(_get(db, AlertRule, rid))
+    db.commit()
+    return {"ok": True}
+
+
+def event_dict(e: AlertEvent) -> dict:
+    return {"id": e.id, "rule_id": e.rule_id, "key": e.key, "severity": e.severity, "message": e.message,
+            "started": e.started, "resolved": e.resolved, "acknowledged": e.acknowledged}
+
+
+@router.get("/events")
+def list_events(open_only: bool = False, limit: int = 200, db: Session = Depends(get_db), _=Depends(current_user)):
+    q = select(AlertEvent).order_by(AlertEvent.id.desc()).limit(min(limit, 1000))
+    if open_only:
+        q = q.where(AlertEvent.resolved.is_(None))
+    return [event_dict(e) for e in db.scalars(q)]
+
+
+@router.post("/events/{eid}/ack")
+def ack_event(eid: int, db: Session = Depends(get_db), user=Depends(require("operator"))):
+    e = _get(db, AlertEvent, eid)
+    e.acknowledged = True
+    db.commit()
+    return event_dict(e)

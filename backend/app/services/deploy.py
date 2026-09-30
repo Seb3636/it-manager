@@ -1,0 +1,248 @@
+"""Certificate deployment to targets: SFTP/SSH, Sophos XGS, Proxmox VE, webhook."""
+import logging
+import re
+import secrets
+import shlex
+from datetime import datetime, timezone
+from xml.sax.saxutils import escape
+
+import httpx
+from cryptography import x509
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.serialization import pkcs12
+
+from ..crypto import decrypt_json
+from ..db import session
+from ..models import CertDeployment, Certificate, DeployTarget, Host
+from ..sshutil import _sudo_prefix, connect, put_file
+from ..ws import hub
+from .lego import cert_dict, load_material
+
+log = logging.getLogger("itm.deploy")
+
+
+class DeployError(Exception):
+    pass
+
+
+def _safe_name(s: str) -> str:
+    return re.sub(r"[^A-Za-z0-9._-]", "_", s)
+
+
+# ---------------------------------------------------------------- SFTP / SSH
+async def deploy_sftp(target: DeployTarget, cert: Certificate, mat: dict, opts: dict) -> str:
+    cfg = target.config or {}
+    with session() as db:
+        host = db.get(Host, target.host_id) if target.host_id else None
+    if not host:
+        raise DeployError("Ziel hat keinen Host")
+    base = (opts.get("directory") or cfg.get("directory") or "").rstrip("/")
+    name = _safe_name(opts.get("filename") or cert.domains[0].replace("*", "wildcard"))
+    files = {
+        "cert": (opts.get("cert_path") or (f"{base}/{name}.crt" if base else ""), mat["cert"], "cert"),
+        "chain": (opts.get("chain_path") or (f"{base}/{name}.chain.pem" if base else ""), mat["chain"], "cert"),
+        "fullchain": (opts.get("fullchain_path") or (f"{base}/{name}.fullchain.pem" if base else ""), mat["fullchain"], "cert"),
+        "key": (opts.get("key_path") or (f"{base}/{name}.key" if base else ""), mat["key"], "key"),
+        "pem": (opts.get("pem_path") or "", mat["key"] + mat["fullchain"], "key"),
+    }
+    files = {k: v for k, v in files.items() if v[0]}
+    if not files:
+        raise DeployError("Keine Zielpfade definiert (Verzeichnis oder einzelne Pfade)")
+    cert_mode = opts.get("cert_mode") or cfg.get("cert_mode") or "644"
+    key_mode = opts.get("key_mode") or cfg.get("key_mode") or "600"
+    owner = opts.get("owner") or cfg.get("owner") or ""
+    use_sudo = bool(cfg.get("sudo", True))
+    post = opts.get("post_command") if opts.get("post_command") is not None else cfg.get("post_command")
+
+    conn = await connect(host)
+    log_lines = []
+    try:
+        tmpdir = f"/tmp/.itm-deploy-{secrets.token_hex(6)}"
+        await conn.run(f"mkdir -m 700 {tmpdir}", check=True)
+        cmds = []
+        for kind, (dest, content, ftype) in files.items():
+            tmp = f"{tmpdir}/{kind}"
+            await put_file(conn, tmp, content.encode(), 0o600)
+            mode = key_mode if ftype == "key" else cert_mode
+            own = ""
+            if owner:
+                u, _, g = owner.partition(":")
+                own = f"-o {shlex.quote(u)} " + (f"-g {shlex.quote(g)} " if g else "")
+            cmds.append(f"install -D -m {shlex.quote(mode)} {own}{tmp} {shlex.quote(dest)}")
+            log_lines.append(f"{kind} → {dest}")
+        script = " && ".join(cmds)
+        stdin = None
+        if use_sudo:
+            prefix, stdin = _sudo_prefix(host.credential)
+            script = f"{prefix}sh -c {shlex.quote(script)}"
+        r = await conn.run(script, input=stdin, check=False)
+        await conn.run(f"rm -rf {tmpdir}", check=False)
+        if r.exit_status != 0:
+            raise DeployError(f"Kopieren fehlgeschlagen: {r.stderr or r.stdout}")
+        if post:
+            cmd = post
+            if use_sudo:
+                prefix, stdin = _sudo_prefix(host.credential)
+                cmd = f"{prefix}sh -c {shlex.quote(post)}"
+            r = await conn.run(cmd, input=stdin if use_sudo else None, check=False)
+            log_lines.append(f"$ {post}\n{r.stdout}{r.stderr}".strip())
+            if r.exit_status != 0:
+                raise DeployError("Dateien kopiert, aber Post-Befehl fehlgeschlagen:\n" + "\n".join(log_lines))
+    finally:
+        conn.close()
+    return "\n".join(log_lines)
+
+
+# ---------------------------------------------------------------- Sophos XGS
+def _sophos_status(xml: str) -> tuple[str | None, str]:
+    m = re.search(r'<Status code="(\d+)">([^<]*)</Status>', xml)
+    return (m.group(1), m.group(2)) if m else (None, xml[:500])
+
+
+async def _sophos_call(client: httpx.AsyncClient, url: str, login: str, body: str, files: dict | None = None) -> str:
+    req = f"<Request APIVersion=\"1905.1\">{login}{body}</Request>"
+    multipart = {"reqxml": (None, req)}
+    for fname, content in (files or {}).items():
+        multipart[fname] = (fname, content.encode(), "application/octet-stream")
+    r = await client.post(url, files=multipart)
+    r.raise_for_status()
+    text = r.text
+    if re.search(r"<status>\s*Authentication Failure", text, re.I):
+        raise DeployError("Sophos: Authentifizierung fehlgeschlagen")
+    if "API operations are not allowed" in text or "not allowed from the requester IP" in text:
+        raise DeployError("Sophos: API-Zugriff für diese IP nicht erlaubt (Backup & firmware → API)")
+    return text
+
+
+async def _sophos_upload_ca(client, url: str, login: str, pem: str, idx: int) -> str:
+    ca = x509.load_pem_x509_certificate(pem.encode())
+    cn = ca.subject.get_attributes_for_oid(x509.NameOID.COMMON_NAME)
+    ca_name = _safe_name(f"ACME_{cn[0].value if cn else idx}")[:60]
+    body = (f"<Set operation=\"add\"><CertificateAuthority><Name>{escape(ca_name)}</Name><Format>PEM</Format>"
+            f"<CACertFile>{ca_name}.pem</CACertFile><CAPrivateKeyFile></CAPrivateKeyFile><Password></Password>"
+            f"</CertificateAuthority></Set>")
+    code, m = _sophos_status(await _sophos_call(client, url, login, body, {f"{ca_name}.pem": pem}))
+    return f"CA {ca_name}: {code} {m}"
+
+
+async def deploy_sophos(target: DeployTarget, cert: Certificate, mat: dict, opts: dict) -> str:
+    cfg, sec = target.config or {}, decrypt_json(target.secrets)
+    url = cfg["url"].rstrip("/") + "/webconsole/APIController"
+    name = opts.get("cert_name") or _safe_name(cert.domains[0].replace("*", "wildcard"))
+    login = (f"<Login><Username>{escape(cfg.get('username', ''))}</Username>"
+             f"<Password>{escape(sec.get('password', ''))}</Password></Login>")
+    fname = _safe_name(name)
+    msgs = []
+    async with httpx.AsyncClient(verify=bool(cfg.get("verify_tls", False)), timeout=60) as c:
+        # optional: upload issuing CA(s). Sophos already ships the Let's Encrypt roots/intermediates,
+        # so this is only needed for other CAs (or staging, whose fake roots are untrusted anyway).
+        if opts.get("upload_ca") and mat["chain"]:
+            for i, block in enumerate(re.findall(r"-----BEGIN CERTIFICATE-----.+?-----END CERTIFICATE-----",
+                                                 mat["chain"], re.S)):
+                msgs.append(await _sophos_upload_ca(c, url, login, block + "\n", i))
+
+        get = (f"<Get><Certificate><Filter><key name=\"Name\" criteria=\"=\">{escape(name)}</key>"
+               f"</Filter></Certificate></Get>")
+        exists = f"<Name>{escape(name)}</Name>" in await _sophos_call(c, url, login, get)
+        op = "update" if exists else "add"
+        body = (f"<Set operation=\"{op}\"><Certificate><Action>UploadCertificate</Action>"
+                f"<Name>{escape(name)}</Name><CertificateFormat>pem</CertificateFormat>"
+                f"<CertificateFile>{fname}.pem</CertificateFile><PrivateKeyFile>{fname}.key</PrivateKeyFile>"
+                f"<Passphrase></Passphrase></Certificate></Set>")
+        text = await _sophos_call(c, url, login, body, {f"{fname}.pem": mat["cert"], f"{fname}.key": mat["key"]})
+        code, m = _sophos_status(text)
+        msgs.append(f"Zertifikat {name} ({op}): {code} {m}")
+        if code not in ("200", "202"):
+            raise DeployError("Sophos: " + "\n".join(msgs))
+    return "\n".join(msgs)
+
+
+# ---------------------------------------------------------------- Proxmox VE
+async def deploy_proxmox(target: DeployTarget, cert: Certificate, mat: dict, opts: dict) -> str:
+    cfg, sec = target.config or {}, decrypt_json(target.secrets)
+    headers = {"Authorization": f"PVEAPIToken={cfg.get('token_id')}={sec.get('token_secret')}"}
+    nodes = [n.strip() for n in (opts.get("node") or cfg.get("node") or "").split(",") if n.strip()]
+    if not nodes:
+        raise DeployError("Kein Proxmox-Node angegeben")
+    out = []
+    async with httpx.AsyncClient(verify=bool(cfg.get("verify_tls", False)), timeout=60, headers=headers) as c:
+        for node in nodes:
+            r = await c.post(f"{cfg['url'].rstrip('/')}/api2/json/nodes/{node}/certificates/custom",
+                             data={"certificates": mat["fullchain"], "key": mat["key"], "force": 1, "restart": 1})
+            if r.status_code >= 400:
+                raise DeployError(f"Proxmox {node}: HTTP {r.status_code} {r.text[:300]}")
+            out.append(f"{node}: OK")
+    return "\n".join(out)
+
+
+# ---------------------------------------------------------------- Webhook
+async def deploy_webhook(target: DeployTarget, cert: Certificate, mat: dict, opts: dict) -> str:
+    cfg, sec = target.config or {}, decrypt_json(target.secrets)
+    headers = {"Authorization": sec["auth_header"]} if sec.get("auth_header") else {}
+    payload = {"name": cert.name, "domains": cert.domains, "cert": mat["cert"], "chain": mat["chain"],
+               "fullchain": mat["fullchain"], "not_after": str(cert.not_after)}
+    if cfg.get("include_key", True):
+        payload["key"] = mat["key"]
+    async with httpx.AsyncClient(verify=bool(cfg.get("verify_tls", True)), timeout=60) as c:
+        r = await c.post(cfg["url"], json=payload, headers=headers)
+    if r.status_code >= 400:
+        raise DeployError(f"Webhook HTTP {r.status_code}: {r.text[:300]}")
+    return f"HTTP {r.status_code}"
+
+
+HANDLERS = {"sftp": deploy_sftp, "sophos": deploy_sophos, "proxmox": deploy_proxmox, "webhook": deploy_webhook}
+
+
+def make_pfx(mat: dict, password: str, name: str) -> bytes:
+    key = serialization.load_pem_private_key(mat["key"].encode(), None)
+    cert = x509.load_pem_x509_certificate(mat["cert"].encode())
+    cas = [x509.load_pem_x509_certificate(b.encode()) for b in
+           re.findall(r"-----BEGIN CERTIFICATE-----.+?-----END CERTIFICATE-----", mat["chain"], re.S)]
+    enc = serialization.BestAvailableEncryption(password.encode()) if password else serialization.NoEncryption()
+    return pkcs12.serialize_key_and_certificates(name.encode(), key, cert, cas or None, enc)
+
+
+async def run_deployment(dep_id: int) -> tuple[bool, str]:
+    with session() as db:
+        dep = db.get(CertDeployment, dep_id)
+        cert, target = dep.certificate, dep.target
+    mat = load_material(cert)
+    try:
+        if not mat:
+            raise DeployError("Zertifikat noch nicht ausgestellt")
+        handler = HANDLERS.get(target.type)
+        if not handler:
+            raise DeployError(f"Unbekannter Zieltyp {target.type}")
+        msg = await handler(target, cert, mat, dep.options or {})
+        ok = True
+    except httpx.ConnectError as e:
+        ok, msg = False, f"Keine Verbindung zu {(target.config or {}).get('url')}: {e} – IP/Port korrekt und Admin-/API-Zugriff aus diesem Netz erlaubt?"
+        log.warning("Deployment %s fehlgeschlagen: %s", dep_id, msg)
+    except Exception as e:  # noqa: BLE001
+        ok, msg = False, str(e) or e.__class__.__name__
+        log.warning("Deployment %s fehlgeschlagen: %s", dep_id, msg)
+    with session() as db:
+        dep = db.get(CertDeployment, dep_id)
+        dep.last_status = "ok" if ok else "error"
+        dep.last_run = datetime.now(timezone.utc)
+        dep.last_message = msg[-5000:]
+        if ok:
+            dep.deployed_serial = cert.serial
+        db.commit()
+        hub.publish("cert", cert_dict(db.get(Certificate, cert.id)))
+    if not ok:
+        from .alerts import notify_event
+        await notify_event("cert_error", f"Deployment fehlgeschlagen: {cert.name}", f"{target.name}: {msg}", "critical",
+                           cert_id=cert.id, host_ids=[target.host_id] if target.host_id else None)
+    return ok, msg
+
+
+async def deploy_certificate(cert_id: int, only_outdated: bool = False):
+    with session() as db:
+        cert = db.get(Certificate, cert_id)
+        deps = [d.id for d in cert.deployments if d.enabled and
+                (not only_outdated or (cert.serial and d.deployed_serial != cert.serial))]
+    results = []
+    for d in deps:
+        results.append(await run_deployment(d))
+    return results

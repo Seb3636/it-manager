@@ -1,0 +1,14 @@
+fastapi==0.118.*
+uvicorn[standard]==0.37.*
+sqlalchemy==2.0.*
+asyncssh==2.21.*
+apscheduler==3.11.*
+pyjwt==2.10.*
+bcrypt==4.3.*
+pyotp==2.9.*
+segno==1.6.*
+authlib==1.6.*
+httpx==0.28.*
+cryptography>=44
+python-multipart==0.0.*
+pydantic==2.*
