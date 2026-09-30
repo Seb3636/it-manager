@@ -51,28 +51,94 @@ def _send_sync(cfg: dict, password: str, msg: EmailMessage):
         s.send_message(msg)
 
 
+LOGO_CID = "itm-logo"
+
+
+def _logo() -> tuple[bytes, str, int, int] | None:
+    """Brand logo for e-mails: (data, subtype, width, height). Light variant first (mail body is white).
+    SVG is skipped – most mail clients do not render it."""
+    from ..routers.branding import BRANDING_DIR, branding
+    files = branding()["files"]
+    for kind in ("logo", "logo_dark"):
+        name = files.get(kind)
+        if not name:
+            continue
+        ext = name.rsplit(".", 1)[-1].lower()
+        if ext not in ("png", "jpg", "gif"):
+            continue
+        path = BRANDING_DIR / name
+        if not path.is_file():
+            continue
+        data = path.read_bytes()
+        w = h = 0
+        if ext == "png" and data[12:16] == b"IHDR":
+            w, h = int.from_bytes(data[16:20], "big"), int.from_bytes(data[20:24], "big")
+        elif ext == "gif":
+            w, h = int.from_bytes(data[6:8], "little"), int.from_bytes(data[8:10], "little")
+        return data, {"jpg": "jpeg"}.get(ext, ext), w, h
+    return None
+
+
 def _html(title: str, message: str, severity: str, facts: list[tuple[str, str]], link: str | None) -> str:
     from ..routers.branding import branding
     b = branding()
+    accent = b["accent"] or "#3b82f6"
+    esc = html.escape
     color = SEVERITY_COLOR.get(severity, "#64748b")
-    rows = "".join(f'<tr><td style="padding:4px 12px 4px 0;color:#64748b;white-space:nowrap">{html.escape(k)}</td>'
-                   f'<td style="padding:4px 0">{html.escape(v)}</td></tr>' for k, v in facts if v)
-    btn = (f'<p style="margin:20px 0 0"><a href="{html.escape(link)}" style="background:{b["accent"]};color:#fff;'
-           f'padding:9px 16px;border-radius:6px;text-decoration:none;display:inline-block">In {html.escape(b["name"])} öffnen</a></p>'
-           if link else "")
-    return f"""<!doctype html><html><body style="margin:0;background:#f1f5f9;font-family:Segoe UI,Helvetica,Arial,sans-serif;color:#0f172a">
-<table width="100%" cellpadding="0" cellspacing="0"><tr><td align="center" style="padding:24px 12px">
-<table width="600" cellpadding="0" cellspacing="0" style="max-width:600px;background:#fff;border-radius:10px;overflow:hidden;border:1px solid #e2e8f0">
-<tr><td style="background:{b["accent"]};color:#fff;padding:14px 20px;font-weight:600">{html.escape(b["name"])}</td></tr>
-<tr><td style="padding:20px">
-<span style="display:inline-block;background:{color};color:#fff;border-radius:99px;padding:2px 10px;font-size:12px">{SEVERITY_LABEL.get(severity, severity)}</span>
-<h2 style="margin:10px 0 8px;font-size:18px">{html.escape(title)}</h2>
-<p style="margin:0 0 14px;white-space:pre-wrap;line-height:1.5">{html.escape(message)}</p>
-<table cellpadding="0" cellspacing="0" style="font-size:13px">{rows}</table>{btn}
+    rows = "".join(f'<tr><td style="padding:5px 14px 5px 0;color:#64748b;white-space:nowrap;vertical-align:top">{esc(k)}</td>'
+                   f'<td style="padding:5px 0;color:#0f172a">{esc(v)}</td></tr>' for k, v in facts if v)
+    btn = (f'<table cellpadding="0" cellspacing="0" style="margin-top:22px"><tr><td style="background:{accent};border-radius:6px">'
+           f'<a href="{esc(link)}" style="display:inline-block;padding:10px 18px;color:#ffffff;text-decoration:none;font-weight:600">'
+           f'In {esc(b["name"])} öffnen →</a></td></tr></table>' if link else "")
+    logo = _logo()
+    if logo:
+        _, _, w, h = logo
+        disp_h = 40
+        disp_w = round(w * disp_h / h) if w and h else None
+        if disp_w and disp_w > 260:  # very wide logos: limit width instead
+            disp_w, disp_h = 260, round(h * 260 / w)
+        size = f' width="{disp_w}" height="{disp_h}"' if disp_w else f' height="{disp_h}"'
+        brand = (f'<img src="cid:{LOGO_CID}" alt="{esc(b["name"])}"{size} style="display:block;border:0;outline:none">')
+        if b.get("show_name", True):
+            brand = (f'<table cellpadding="0" cellspacing="0"><tr><td style="padding-right:12px">{brand}</td>'
+                     f'<td style="font-size:17px;font-weight:600;color:#0f172a">{esc(b["name"])}'
+                     + (f'<div style="font-size:12px;font-weight:400;color:#64748b">{esc(b["tagline"])}</div>' if b.get("tagline") else "")
+                     + '</td></tr></table>')
+    else:
+        brand = (f'<div style="font-size:18px;font-weight:600;color:#0f172a">{esc(b["name"])}</div>'
+                 + (f'<div style="font-size:12px;color:#64748b">{esc(b["tagline"])}</div>' if b.get("tagline") else ""))
+    support = ""
+    if b.get("support_url"):
+        support = (f' · <a href="{esc(b["support_url"])}" style="color:{accent};text-decoration:none">'
+                   f'{esc(b.get("support_label") or "Support")}</a>')
+    return f"""<!doctype html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<meta name="color-scheme" content="light"><title>{esc(title)}</title></head>
+<body style="margin:0;padding:0;background:#f1f5f9;font-family:'Segoe UI',Helvetica,Arial,sans-serif;color:#0f172a">
+<div style="display:none;max-height:0;overflow:hidden">{esc(message[:120])}</div>
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f1f5f9"><tr><td align="center" style="padding:28px 12px">
+<table role="presentation" width="600" cellpadding="0" cellspacing="0" style="width:100%;max-width:600px;background:#ffffff;border-radius:12px;overflow:hidden;border:1px solid #e2e8f0">
+<tr><td style="padding:18px 24px;border-bottom:4px solid {accent}">{brand}</td></tr>
+<tr><td style="padding:24px">
+<span style="display:inline-block;background:{color};color:#ffffff;border-radius:99px;padding:3px 12px;font-size:12px;font-weight:600">{SEVERITY_LABEL.get(severity, severity)}</span>
+<h1 style="margin:12px 0 10px;font-size:20px;line-height:1.3;color:#0f172a">{esc(title)}</h1>
+<p style="margin:0 0 16px;white-space:pre-wrap;line-height:1.55;font-size:15px">{esc(message)}</p>
+<table role="presentation" cellpadding="0" cellspacing="0" style="font-size:13px;border-top:1px solid #e2e8f0;padding-top:10px;width:100%">{rows}</table>
+{btn}
 </td></tr>
-<tr><td style="padding:12px 20px;background:#f8fafc;color:#64748b;font-size:12px">{html.escape(b.get("footer") or "")}
-Automatische Benachrichtigung – Empfängerregeln unter „E-Mail-Benachrichtigungen“.</td></tr>
+<tr><td style="padding:14px 24px;background:#f8fafc;color:#64748b;font-size:12px;line-height:1.5;border-top:1px solid #e2e8f0">
+{esc(b.get("footer") or b["name"])}{support}<br>
+Automatische Benachrichtigung von {esc(b["name"])} – Empfänger verwaltest du unter „E-Mail-Benachrichtigungen“.
+</td></tr>
 </table></td></tr></table></body></html>"""
+
+
+def _text_footer() -> str:
+    from ..routers.branding import branding
+    b = branding()
+    parts = [b.get("footer") or b["name"]]
+    if b.get("support_url"):
+        parts.append(f'{b.get("support_label") or "Support"}: {b["support_url"].removeprefix("mailto:")}')
+    return "\n\n-- \n" + " · ".join(parts)
 
 
 async def send_mail(recipients: list[str], subject: str, text: str, html_body: str | None = None,
@@ -90,9 +156,15 @@ async def send_mail(recipients: list[str], subject: str, text: str, html_body: s
         msg["From"] = formataddr((cfg.get("from_name") or branding()["name"], cfg.get("from_addr") or cfg.get("username")))
         msg["To"] = ", ".join(recipients)
         msg["Message-ID"] = make_msgid(domain=(cfg.get("from_addr") or "itm.local").split("@")[-1])
-        msg.set_content(text)
+        msg.set_content(text + _text_footer())
         if html_body:
             msg.add_alternative(html_body, subtype="html")
+            logo = _logo() if f"cid:{LOGO_CID}" in html_body else None
+            if logo:
+                # embed the logo (multipart/related) – remote images are blocked by most mail clients
+                data, subtype, _, _ = logo
+                msg.get_payload()[1].add_related(data, "image", subtype, cid=f"<{LOGO_CID}>", disposition="inline",
+                                                 filename=f"logo.{subtype.replace('jpeg', 'jpg')}")
         await asyncio.to_thread(_send_sync, cfg, password, msg)
     except Exception as e:  # noqa: BLE001
         status, error = "error", f"{e.__class__.__name__}: {e}"
