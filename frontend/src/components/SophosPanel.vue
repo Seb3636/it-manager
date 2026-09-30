@@ -115,7 +115,7 @@ const uptime = computed(() => props.dev.snapshot?.system?.uptime)
           <table v-if="licenses.length" class="small">
             <tr v-for="l in licenses" :key="l.name">
               <td>{{ l.name }}</td><td><span class="badge" :class="licClass(l)">{{ l.status }}</span></td>
-              <td class="nowrap">{{ l.expires_raw || '–' }}</td>
+              <td class="nowrap">{{ l.unlimited ? 'unbegrenzt' : (l.expires_raw || '–') }}</td>
               <td class="nowrap" :style="{ color: licClass(l) === 'crit' ? 'var(--crit)' : licClass(l) === 'warn' ? 'var(--warn)' : '' }">{{ l.days != null ? (l.days < 0 ? 'abgelaufen' : `${l.days} Tage`) : '' }}</td>
             </tr>
           </table>

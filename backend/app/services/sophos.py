@@ -161,8 +161,9 @@ SFOS_SERVICES = {1: "POP3", 2: "IMAP4", 3: "SMTP", 4: "FTP", 5: "HTTP", 6: "Anti
                  9: "HA", 10: "IPS", 11: "Apache", 12: "NTP", 13: "Tomcat", 14: "SSL-VPN", 15: "IPsec-VPN",
                  16: "Datenbank", 17: "Netzwerk", 18: "Garner (Logging)", 19: "Dynamic Routing", 20: "SSHd",
                  21: "DGD (Gateway-Überwachung)"}
-SERVICE_STATE = {1: "untouched", 2: "stopped", 3: "initializing", 4: "running", 5: "exiting", 6: "dead",
-                 7: "frozen", 8: "unregistered"}
+# SFOS-FIREWALL-MIB ServiceStatus is 0-based (verified against SFOS 22.0)
+SERVICE_STATE = {0: "untouched", 1: "stopped", 2: "initializing", 3: "running", 4: "exiting", 5: "dead",
+                 6: "frozen", 7: "unregistered"}
 LICENSES = {1: "Base Firewall", 2: "Network Protection", 3: "Web Protection", 4: "Email Protection",
             5: "Webserver Protection", 6: "Zero-Day Protection (Sandstorm)", 7: "Enhanced Support",
             8: "Enhanced Plus Support", 9: "Central Orchestration"}
@@ -202,8 +203,11 @@ async def collect_snmp(sess: snmp.Session) -> dict:
         if st is None and exp is None:
             continue
         exp_raw = snmp._str(exp) if exp is not None else ""
+        expires = _date(exp_raw)
+        unlimited = bool(expires and expires >= "2999-01-01")  # Home Edition / perpetual licences
         out["licenses"].append({"name": name, "status": LICENSE_STATE.get(snmp._int(st), snmp._str(st)),
-                                "expires_raw": exp_raw, "expires": _date(exp_raw)})
+                                "expires_raw": "" if exp_raw.lower() == "fail" else exp_raw,
+                                "expires": None if unlimited else expires, "unlimited": unlimited})
     cpu = await sess.walk(HR_CPU)
     loads = [snmp._int(v) for v in cpu.values() if snmp._int(v) is not None]
     out["cpu_percent"] = round(sum(loads) / len(loads), 1) if loads else None
