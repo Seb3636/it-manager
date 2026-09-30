@@ -22,6 +22,7 @@ from .ws import hub
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 logging.getLogger("apscheduler").setLevel(logging.WARNING)
 logging.getLogger("asyncssh").setLevel(logging.WARNING)
+logging.getLogger("httpx").setLevel(logging.WARNING)
 log = logging.getLogger("itm")
 
 DEFAULT_RULES = [
@@ -32,7 +33,9 @@ DEFAULT_RULES = [
 
 
 NEW_RULES = [("Netzwerkgerät nicht erreichbar", "switch_offline", 0), ("Überwachter Port down", "port_down", 0),
-             ("Paketverlust > 20 %", "packet_loss", 20)]
+             ("Paketverlust > 20 %", "packet_loss", 20), ("Firewall-Dienst ausgefallen", "fw_service", 0),
+             ("Firewall-Lizenz läuft in < 30 Tagen ab", "fw_license", 30), ("VPN-Tunnel down", "fw_vpn", 0),
+             ("Firewall-Auslastung > 90 %", "fw_resource", 90), ("Firewall-HA gestört", "fw_ha", 0)]
 
 
 def init_db():

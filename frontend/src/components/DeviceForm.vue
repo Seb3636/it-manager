@@ -13,7 +13,9 @@ const kinds = ref({})
 const creds = ref([])
 const form = ref(d ? { name: d.name, address: d.address, kind: d.kind, method: d.method, port: d.port, credential_id: d.credential_id,
   version: d.version, community: '', v3_user: d.v3_user, v3_auth: d.v3_auth || 'SHA', v3_priv: d.v3_priv || 'AES',
-  auth_password: '', priv_password: '', tags: [...d.tags], description: d.description, interval: d.interval }
+  auth_password: '', priv_password: '', tags: [...d.tags], description: d.description, interval: d.interval,
+  integration: d.integration || '', sophos_url: d.integration_config?.url || '', sophos_user: d.integration_config?.username || '',
+  api_password: '', sophos_verify_tls: !!d.integration_config?.verify_tls, sophos_from_target: null }
   : { name: '', address: '', kind: 'switch', method: 'snmp', port: 161, credential_id: null, version: '2c', community: '',
     v3_user: '', v3_auth: 'SHA', v3_priv: 'AES', auth_password: '', priv_password: '', tags: [], description: '', interval: 60 })
 const testResult = ref(null)
@@ -25,7 +27,13 @@ onMounted(async () => {
   kinds.value = (await get('/network/meta')).kinds
   if (can('operator')) creds.value = await get('/network/credentials')
   if (!d && creds.value.length) form.value.credential_id = creds.value[0].id
+  if (can('admin')) sophosTargets.value = await get('/network/sophos-targets', { silent: true }).catch(() => [])
 })
+function useTarget(id) {
+  const t = sophosTargets.value.find(x => x.id === id)
+  form.value.sophos_from_target = id || null
+  if (t) { form.value.sophos_url = t.url; form.value.sophos_user = t.username }
+}
 // sensible default: infrastructure via SNMP, end devices via ping
 watch(() => form.value.kind, k => {
   if (d) return
@@ -85,6 +93,24 @@ async function save() {
         <label v-else class="field"><span>Port (UDP)</span><input v-model.number="form.port" type="number" /></label>
       </template>
 
+      <template v-if="form.kind === 'firewall'">
+        <label class="field full"><span>Hersteller-Integration</span>
+          <select v-model="form.integration"><option value="">keine</option><option value="sophos">Sophos Firewall (SFOS / XGS) – XML-API</option></select></label>
+        <template v-if="form.integration === 'sophos'">
+          <label v-if="sophosTargets.length" class="field full"><span>API-Zugang übernehmen aus Verteilziel</span>
+            <select :value="form.sophos_from_target" @change="useTarget(+$event.target.value)">
+              <option :value="0">– manuell eingeben –</option>
+              <option v-for="t in sophosTargets" :key="t.id" :value="t.id">{{ t.name }} ({{ t.url }}, {{ t.username }})</option></select></label>
+          <template v-if="!form.sophos_from_target">
+            <label class="field full"><span>Webadmin-URL (inkl. Port)</span><input v-model="form.sophos_url" class="mono" placeholder="https://192.168.250.254:4444" /></label>
+            <label class="field"><span>API-Benutzer</span><input v-model="form.sophos_user" autocomplete="off" /></label>
+            <label class="field"><span>Passwort{{ has('api_password') ? ' (gesetzt)' : '' }}</span><input v-model="form.api_password" type="password" autocomplete="new-password" /></label>
+            <label class="check full"><input v-model="form.sophos_verify_tls" type="checkbox" /> TLS-Zertifikat prüfen</label>
+          </template>
+          <p class="hint full">Die XML-API liefert Links, Dienste, VPN und Konfiguration. <strong>CPU/RAM/Disk, Firmware, Lizenzen, HA und Traffic</strong> kommen per SNMP (Sophos-MIB) –
+            dafür oben „SNMP“ wählen (v3 empfohlen). Ohne SNMP „Ping“ wählen, dann wird nur die Erreichbarkeit zusätzlich geprüft.</p>
+        </template>
+      </template>
       <label class="field"><span>Abfrageintervall (Sekunden, min. {{ form.method === 'ping' ? 15 : 30 }})</span><input v-model.number="form.interval" type="number" /></label>
       <label class="field"><span>Tags</span><TagInput v-model="form.tags" /></label>
       <label class="field full"><span>Beschreibung / Standort</span><input v-model="form.description" /></label>

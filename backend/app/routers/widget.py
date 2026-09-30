@@ -158,6 +158,15 @@ def _device_widget(d) -> dict:
             f' · {s["watched_down"]} überwacht down' if s["watched_down"] else "")
     s["online"] = s["status"] == "online"
     s["ports"] = f'{s["ports_up"]}/{s["ports_total"]}' if s["ports_total"] else "–"
+    so = s.pop("sophos", None)
+    if so:  # flat fields for dashboards (Homepage mappings cannot address nested lists well)
+        s.update({"cpu": so["cpu"], "mem": so["mem"], "disk": so["disk"], "firmware": so["firmware"],
+                  "live_users": so["live_users"], "license_min_days": so["license_min_days"],
+                  "services_down": len(so["services_down"]), "links": f'{so["links_up"]}/{so["links_total"]}',
+                  "vpn_down": len(so["vpn_down"]), "ha": so["ha"]})
+        if s["status"] == "online":
+            s["summary"] = (f'CPU {so["cpu"]}% · RAM {so["mem"]}%' if so["cpu"] is not None else f'{so["links_up"]}/{so["links_total"]} Links') + (
+                f' · {len(so["services_down"])} Dienst(e) aus' if so["services_down"] else "")
     return s
 
 

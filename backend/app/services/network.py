@@ -10,7 +10,7 @@ from ..crypto import decrypt_json
 from ..db import session
 from ..models import NetMetric, NetworkDevice, SnmpCredential
 from ..ws import hub
-from . import ping, snmp
+from . import ping, snmp, sophos
 
 log = logging.getLogger("itm.network")
 _polling: set[int] = set()
@@ -41,7 +41,7 @@ def device_summary(d: NetworkDevice) -> dict:
     ports = [p for p in s.get("ports", []) if p.get("physical")]
     watched = set(d.watched_ports or [])
     pg = s.get("ping") or {}
-    return {
+    summary = {
         "id": d.id, "name": d.name, "address": d.address, "status": d.status, "tags": d.tags or [],
         "kind": d.kind or "switch", "kind_label": KINDS.get(d.kind or "switch", d.kind), "method": d.method or "snmp",
         "last_seen": d.last_seen, "last_error": d.last_error, "version": d.version,
@@ -56,7 +56,75 @@ def device_summary(d: NetworkDevice) -> dict:
         "in_rate": sum(p.get("in_rate") or 0 for p in ports) if ports else None,
         "out_rate": sum(p.get("out_rate") or 0 for p in ports) if ports else None,
         "rtt": pg.get("rtt_avg"), "loss": pg.get("loss"),
+        "integration": d.integration, **({"sophos": sophos_summary(d)} if d.integration == "sophos" else {}),
     }
+    if d.integration == "sophos":
+        summary["watched_down"] += len(summary["sophos"]["watched_down"])
+    return summary
+
+
+def license_days(lic: dict) -> int | None:
+    if not lic.get("expires"):
+        return None
+    from datetime import date
+    return (date.fromisoformat(lic["expires"]) - date.today()).days
+
+
+def sophos_summary(d: NetworkDevice) -> dict:
+    so = (d.snapshot or {}).get("sophos") or {}
+    api, fw = so.get("api") or {}, so.get("snmp") or {}
+    watched = set(d.watched_names or [])
+    subscribed = [lic for lic in fw.get("licenses", []) if lic["status"] in ("abonniert", "Evaluierung", "abgelaufen")]
+    days = [x for x in (license_days(lic) for lic in subscribed) if x is not None]
+    svc_bad = [s["name"] for s in api.get("services", []) if s["status"] not in ("RUNNING", "UNREGISTERED")]
+    svc_bad += [s["name"] for s in fw.get("services", []) if s["state"] in ("dead", "frozen")]
+    return {
+        "firmware": fw.get("firmware"), "model": fw.get("device_type"), "hostname": api.get("hostname"),
+        "cpu": fw.get("cpu_percent"), "mem": fw.get("mem_percent"), "disk": fw.get("disk_percent"),
+        "swap": fw.get("swap_percent"), "live_users": fw.get("live_users"), "ha": fw.get("ha_state_txt"),
+        "services_down": sorted(set(svc_bad)),
+        "links_up": sum(1 for i in api.get("interfaces", []) if i["connected"]),
+        "links_total": len(api.get("interfaces", [])),
+        "watched_down": sorted(i["name"] for i in api.get("interfaces", []) if i["name"] in watched and not i["connected"]),
+        "vpn_total": len(api.get("vpn", [])) or len(fw.get("ipsec", [])),
+        "vpn_down": [t["name"] for t in fw.get("ipsec", []) if t["status"] == "inaktiv"],
+        "license_min_days": min(days) if days else None,
+        "api_ok": bool(api) and not so.get("api_error"), "api_error": so.get("api_error"),
+        "snmp_ok": bool(fw), "snmp_error": so.get("snmp_error"),
+    }
+
+
+SOPHOS_API_INTERVAL = 110  # seconds; configuration-type data does not need to be fetched every poll
+
+
+def sophos_api(d: NetworkDevice) -> sophos.Api | None:
+    cfg = d.integration_config or {}
+    if d.integration != "sophos" or not cfg.get("url"):
+        return None
+    return sophos.Api(cfg["url"], cfg.get("username", ""), decrypt_json(d.secrets).get("api_password", ""),
+                      bool(cfg.get("verify_tls", False)))
+
+
+async def _collect_sophos(d: NetworkDevice, prev: dict, base: dict) -> dict:
+    """Vendor data on top of SNMP/ping. Errors here never make the device 'offline'."""
+    old = prev.get("sophos") or {}
+    out = {"api": old.get("api"), "api_error": old.get("api_error"), "snmp": None, "snmp_error": None}
+    api = sophos_api(d)
+    if api and (not old.get("api") or base["ts"] - (old["api"] or {}).get("ts", 0) >= SOPHOS_API_INTERVAL
+                or old.get("api_error")):
+        try:
+            out["api"], out["api_error"] = await asyncio.wait_for(sophos.collect_api(api), 90), None
+        except Exception as e:  # noqa: BLE001
+            out["api_error"] = str(e) or e.__class__.__name__
+    if (d.method or "snmp") == "snmp":
+        sess = make_session(d)
+        try:
+            out["snmp"] = await asyncio.wait_for(sophos.collect_snmp(sess), 60)
+        except Exception as e:  # noqa: BLE001
+            out["snmp_error"] = str(e) or e.__class__.__name__
+        finally:
+            sess.close()
+    return out
 
 
 async def _collect(d: NetworkDevice, prev: dict) -> dict:
@@ -64,26 +132,33 @@ async def _collect(d: NetworkDevice, prev: dict) -> dict:
         result = await ping.ping(d.address, count=4, timeout=1.5)
         if not result["received"]:
             raise OSError(f"Keine Antwort auf Ping ({result['address']})")
-        return {"ts": datetime.now(timezone.utc).timestamp(), "ping": result}
-    sess = make_session(d)
-    try:
-        return await snmp.collect(sess, prev)
-    finally:
-        sess.close()
+        snap = {"ts": datetime.now(timezone.utc).timestamp(), "ping": result}
+    else:
+        sess = make_session(d)
+        try:
+            snap = await snmp.collect(sess, prev)
+        finally:
+            sess.close()
+    if d.integration == "sophos":
+        snap["sophos"] = await _collect_sophos(d, prev, snap)
+    return snap
 
 
 def _store_metrics(d: NetworkDevice, snap: dict, now: datetime, db):
+    fw = ((snap.get("sophos") or {}).get("snmp")) or {}
     if "ping" in snap:
         p = snap["ping"]
-        db.add(NetMetric(device_id=d.id, ts=now, rtt=p.get("rtt_avg"), loss=p.get("loss")))
+        db.add(NetMetric(device_id=d.id, ts=now, rtt=p.get("rtt_avg"), loss=p.get("loss"),
+                         cpu=fw.get("cpu_percent"), mem=fw.get("mem_percent")))
         return
     ports = [p for p in snap.get("ports", []) if p.get("physical")]
-    if not any(p.get("in_rate") is not None for p in ports):
+    if not any(p.get("in_rate") is not None for p in ports) and not fw:
         return  # first poll: no rates yet
     db.add(NetMetric(device_id=d.id, ts=now, in_rate=sum(p.get("in_rate") or 0 for p in ports),
                      out_rate=sum(p.get("out_rate") or 0 for p in ports),
                      ports_up=sum(1 for p in ports if p["oper"] == "up"),
-                     errors=sum(p.get("err_delta") or 0 for p in ports)))
+                     errors=sum(p.get("err_delta") or 0 for p in ports),
+                     cpu=fw.get("cpu_percent"), mem=fw.get("mem_percent")))
     watched = set(d.watched_ports or [])
     for p in snap.get("ports", []):
         if p["index"] in watched:

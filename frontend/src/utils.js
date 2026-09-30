@@ -43,3 +43,7 @@ export function speed(mbps) {
 }
 export const DEVICE_ICONS = { switch: '⇄', router: '⇆', firewall: '⛨', ap: '📶', printer: '🖶', camera: '◉', ups: '⚡', iot: '⌂', server: '▤', other: '●' }
 export function ms(v) { return v == null ? '–' : `${v < 10 ? v.toFixed(1) : Math.round(v)} ms` }
+export function daysUntil(iso) {
+  if (!iso) return null
+  return Math.round((new Date(iso + 'T00:00:00') - new Date(new Date().toDateString())) / 86400000)
+}

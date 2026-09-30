@@ -120,6 +120,14 @@ async function ack(a) { await post(`/events/${a.id}/ack`); a.acknowledged = true
           <td class="small nowrap">{{ DEVICE_ICONS[d.kind] }} {{ d.kind_label }}</td>
           <td class="small">
             <span v-if="d.status === 'offline'" class="badge crit">nicht erreichbar</span>
+            <template v-else-if="d.sophos">
+              <span v-if="d.sophos.cpu != null">CPU {{ d.sophos.cpu }}% · RAM {{ d.sophos.mem }}%</span>
+              <span v-else>{{ d.sophos.links_up }}/{{ d.sophos.links_total }} Links</span>
+              <span v-if="d.sophos.services_down.length" class="badge crit">{{ d.sophos.services_down.length }} Dienst(e) aus</span>
+              <span v-if="d.sophos.watched_down.length" class="badge crit">{{ d.sophos.watched_down.join(', ') }} ohne Link</span>
+              <span v-if="d.sophos.license_min_days != null && d.sophos.license_min_days < 30" class="badge warn">Lizenz: {{ d.sophos.license_min_days }} T</span>
+              <span v-if="d.sophos.api_error" class="badge warn" :title="d.sophos.api_error">API-Fehler</span>
+            </template>
             <template v-else-if="d.method === 'snmp'">{{ d.ports_up }}/{{ d.ports_total }} Ports
               <span v-if="d.watched_down" class="badge crit">{{ d.watched_down }} überwacht down</span>
               <span v-if="d.ports_errors" class="badge warn">{{ d.ports_errors }} mit Fehlern</span></template>

@@ -28,6 +28,8 @@ const FIELDS = {
   device: [
     ['status', 'Status', ''], ['ports', 'Ports aktiv', ''], ['watched_down', 'Überwacht down', 'number'], ['in_rate', 'Traffic ↓', 'bytes', '/s'],
     ['out_rate', 'Traffic ↑', 'bytes', '/s'], ['vlans', 'VLANs', 'number'], ['rtt', 'Ping', 'float', ' ms'], ['loss', 'Verlust', 'percent'],
+    ['cpu', 'CPU (Firewall)', 'percent'], ['mem', 'RAM (Firewall)', 'percent'], ['disk', 'Disk (Firewall)', 'percent'], ['links', 'Links (Firewall)', ''],
+    ['services_down', 'Dienste aus', 'number'], ['license_min_days', 'Lizenz (Tage)', 'number'], ['live_users', 'Live-User', 'number'], ['firmware', 'Firmware', ''],
   ],
   host: [
     ['status', 'Status', ''], ['cpu', 'CPU', 'percent'], ['mem', 'RAM', 'percent'], ['disk', 'Disk', 'percent'],

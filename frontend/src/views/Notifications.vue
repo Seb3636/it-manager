@@ -25,10 +25,11 @@ const recipientsText = ref('')
 const SEV = { info: 'Info und höher', warning: 'Warnung und höher', critical: 'Nur kritisch' }
 const HOST_KINDS = ['cpu', 'mem', 'disk', 'load', 'offline', 'service', 'container', 'updates', 'reboot', 'job_failed']
 const CERT_KINDS = ['cert_expiry', 'cert_error']
-const DEVICE_KINDS = ['switch_offline', 'port_down', 'port_errors', 'ping_latency', 'packet_loss']
+const DEVICE_KINDS = ['switch_offline', 'port_down', 'port_errors', 'ping_latency', 'packet_loss', 'fw_service', 'fw_license', 'fw_vpn', 'fw_resource', 'fw_ha']
 const GROUPS = [
   ['Hosts & Systeme', ['offline', 'cpu', 'mem', 'disk', 'load', 'service', 'container', 'updates', 'reboot']],
   ['Netzwerkgeräte', ['switch_offline', 'port_down', 'port_errors', 'ping_latency', 'packet_loss']],
+  ['Firewall (Sophos)', ['fw_service', 'fw_license', 'fw_vpn', 'fw_resource', 'fw_ha']],
   ['Zertifikate', ['cert_expiry', 'cert_error']],
   ['Automatisierung', ['job_failed']],
 ]

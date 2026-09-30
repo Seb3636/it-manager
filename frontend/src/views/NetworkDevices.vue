@@ -69,10 +69,17 @@ async function findMac() {
         <td><strong>{{ d.name }}</strong><div class="muted small">{{ d.sys_name || '' }}</div>
           <span v-for="t in d.tags" :key="t" class="tag">{{ t }}</span></td>
         <td class="nowrap"><span :title="d.kind_label">{{ DEVICE_ICONS[d.kind] }}</span> {{ d.kind_label }}
-          <span class="badge small" style="margin-left:4px">{{ d.method === 'ping' ? 'Ping' : 'SNMP' }}</span></td>
+          <span class="badge small" style="margin-left:4px">{{ d.method === 'ping' ? 'Ping' : 'SNMP' }}</span>
+          <span v-if="d.integration === 'sophos'" class="badge small">Sophos-API</span></td>
         <td class="mono small">{{ d.address }}</td>
         <td class="small">
-          <template v-if="d.method === 'snmp'">
+          <template v-if="d.sophos">
+            <span v-if="d.sophos.cpu != null">CPU {{ d.sophos.cpu }}% · RAM {{ d.sophos.mem }}% · </span>{{ d.sophos.links_up }}/{{ d.sophos.links_total }} Links
+            <span v-if="d.sophos.services_down.length" class="badge crit">{{ d.sophos.services_down.length }} Dienst(e) aus</span>
+            <span v-if="d.sophos.watched_down.length" class="badge crit">{{ d.sophos.watched_down.length }} überwacht down</span>
+            <span v-if="d.sophos.license_min_days != null && d.sophos.license_min_days < 30" class="badge warn">Lizenz {{ d.sophos.license_min_days }} T</span>
+          </template>
+          <template v-else-if="d.method === 'snmp'">
             {{ d.ports_total ? `${d.ports_up}/${d.ports_total} Ports aktiv` : '–' }}
             <span v-if="d.watched_down" class="badge crit">{{ d.watched_down }} überwacht down</span>
             <span v-if="d.ports_errors" class="badge warn">{{ d.ports_errors }} mit Fehlern</span>

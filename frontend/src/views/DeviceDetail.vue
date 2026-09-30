@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { del, get, post, put } from '../api'
 import Modal from '../components/Modal.vue'
 import DeviceForm from '../components/DeviceForm.vue'
+import SophosPanel from '../components/SophosPanel.vue'
 import MetricChart from '../components/MetricChart.vue'
 import { can, store, toast } from '../store'
 import { ago, DEVICE_ICONS, duration, ms, rate, speed } from '../utils'
@@ -141,6 +142,7 @@ const macs = computed(() => (snap.value.macs || []).filter(m => !macFilter.value
       <button v-if="can('operator')" :disabled="busy === 'poll'" @click="pollNow"><span v-if="busy === 'poll'" class="spin"></span>↻</button>
     </div>
     <div v-if="dev.status === 'offline'" class="card mb" style="border-color:var(--crit)"><strong style="color:var(--crit)">Nicht erreichbar:</strong> {{ dev.last_error }}</div>
+    <SophosPanel v-if="dev.integration === 'sophos'" :dev="dev" @changed="load" />
 
     <!-- PING DEVICE -->
     <template v-if="isPing">

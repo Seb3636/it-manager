@@ -308,6 +308,9 @@ class NetworkDevice(Base):
     name: Mapped[str] = mapped_column(String(128))
     kind: Mapped[str] = mapped_column(String(16), default="switch")  # switch|router|firewall|ap|printer|camera|ups|iot|server|other
     method: Mapped[str] = mapped_column(String(8), default="snmp")  # snmp | ping
+    integration: Mapped[str | None] = mapped_column(String(16))  # e.g. "sophos" (vendor API in addition to SNMP/ping)
+    integration_config: Mapped[dict] = mapped_column(JSON, default=dict)  # non-secret settings; secrets live in .secrets
+    watched_names: Mapped[list] = mapped_column(JSON, default=list)  # watched interfaces by name (vendor API)
     credential_id: Mapped[int | None] = mapped_column(ForeignKey("snmp_credentials.id", ondelete="SET NULL"))
     address: Mapped[str] = mapped_column(String(255))
     port: Mapped[int] = mapped_column(Integer, default=161)
@@ -340,4 +343,6 @@ class NetMetric(Base):
     ports_up: Mapped[int | None] = mapped_column(Integer)
     errors: Mapped[int | None] = mapped_column(Integer)
     rtt: Mapped[float | None] = mapped_column(Float)  # ms (ping devices)
+    cpu: Mapped[float | None] = mapped_column(Float)  # percent (firewalls via vendor MIB)
+    mem: Mapped[float | None] = mapped_column(Float)
     loss: Mapped[float | None] = mapped_column(Float)  # percent

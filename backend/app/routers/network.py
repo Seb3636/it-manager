@@ -8,9 +8,9 @@ from sqlalchemy.orm import Session
 
 from ..crypto import decrypt_json, encrypt_json
 from ..db import get_db, session
-from ..models import NetMetric, NetworkDevice, SnmpCredential
+from ..models import DeployTarget, NetMetric, NetworkDevice, SnmpCredential
 from ..security import audit, current_user, require
-from ..services import network, ping, snmp
+from ..services import network, ping, snmp, sophos
 
 router = APIRouter(prefix="/api/network", tags=["network"])
 
@@ -29,7 +29,7 @@ def _check_v3(auth, priv):
 
 def _merge_secrets(current: str | None, data) -> str | None:
     sec = decrypt_json(current)
-    for k in ("community", "auth_password", "priv_password"):
+    for k in ("community", "auth_password", "priv_password", "api_password"):
         v = getattr(data, k, None)
         if v:  # empty = keep
             sec[k] = v
@@ -115,6 +115,12 @@ class DeviceIn(BaseModel):
     tags: list[str] = []
     description: str | None = None
     interval: int = 60
+    integration: str | None = None
+    sophos_url: str | None = None
+    sophos_user: str | None = None
+    api_password: str | None = None
+    sophos_verify_tls: bool = False
+    sophos_from_target: int | None = None
 
 
 def _apply(d: NetworkDevice, data: DeviceIn):
@@ -130,6 +136,25 @@ def _apply(d: NetworkDevice, data: DeviceIn):
     d.version, d.v3_user, d.v3_auth, d.v3_priv = data.version, data.v3_user, data.v3_auth, data.v3_priv
     d.tags, d.description = data.tags, data.description
     d.interval = max(15 if data.method == "ping" else 30, min(data.interval, 3600))
+    if data.integration not in (None, "", "sophos"):
+        raise HTTPException(400, "Unbekannte Integration")
+    d.integration = data.integration or None
+    if data.integration == "sophos" and data.sophos_from_target:
+        # take URL/user/password from the existing Sophos deploy target
+        with session() as db:
+            t = db.get(DeployTarget, data.sophos_from_target)
+        if not t or t.type != "sophos":
+            raise HTTPException(400, "Verteilziel nicht gefunden")
+        data.sophos_url, data.sophos_user = t.config.get("url"), t.config.get("username")
+        data.sophos_verify_tls = bool(t.config.get("verify_tls", False))
+        data.api_password = decrypt_json(t.secrets).get("password")
+    if data.integration == "sophos":
+        if not data.sophos_url or not data.sophos_url.startswith("https://"):
+            raise HTTPException(400, "Sophos-URL muss mit https:// beginnen, z.B. https://192.168.250.254:4444")
+        d.integration_config = {"url": data.sophos_url.rstrip("/"), "username": data.sophos_user or "",
+                                "verify_tls": data.sophos_verify_tls}
+    else:
+        d.integration_config = {}
     d.secrets = _merge_secrets(d.secrets, data)
 
 
@@ -157,6 +182,25 @@ async def create_device(data: DeviceIn, db: Session = Depends(get_db), user=Depe
 @router.post("/test")
 async def test_device(data: DeviceIn, device_id: int | None = None, _=Depends(require("admin"))):
     """Test before saving (stored secrets are used when fields are left empty)."""
+    if data.integration == "sophos":
+        d = NetworkDevice(secrets=None)
+        if device_id:
+            with session() as db:
+                d.secrets = _get(db, NetworkDevice, device_id).secrets
+        _apply(d, data)
+        api = network.sophos_api(d)
+        try:
+            info = await asyncio.wait_for(sophos.collect_api(api), 90)
+        except Exception as e:  # noqa: BLE001
+            raise HTTPException(400, f"Sophos-API: {e}")
+        base = ""
+        try:
+            base = (await test_device(data.model_copy(update={"integration": None}), device_id, None))["descr"]
+        except HTTPException as e:
+            base = f"⚠ {data.method.upper()}: {e.detail}"
+        return {"name": info.get("hostname") or "Sophos", "descr": f"API {info.get('api_version')}: "
+                f"{len(info['interfaces'])} Interfaces, {len(info['services'])} Dienste, "
+                f"{info['counts']['firewall_rules']} Regeln · {base}"}
     if data.method == "ping":
         try:
             r = await ping.ping(data.address, count=3, timeout=1.5)
@@ -187,6 +231,7 @@ def get_device(did: int, db: Session = Depends(get_db), _=Depends(current_user))
     snap = {k: v for k, v in (d.snapshot or {}).items() if k != "counters"}
     return {**network.device_summary(d), "port": d.port, "description": d.description, "interval": d.interval,
             "credential_id": d.credential_id, "v3_user": d.v3_user, "v3_auth": d.v3_auth, "v3_priv": d.v3_priv,
+            "integration_config": d.integration_config or {}, "watched_names": d.watched_names or [],
             "secret_keys": sorted(decrypt_json(d.secrets).keys()), "watched_ports": d.watched_ports or [],
             "last_poll": d.last_poll, "snapshot": snap}
 
@@ -237,6 +282,28 @@ def device_metrics(did: int, hours: float = 6, port: int | None = None, db: Sess
                     "ports_up": avg("ports_up", min), "errors": avg("errors", sum), "rtt": avg("rtt"),
                     "loss": avg("loss", max)})
     return out
+
+
+@router.get("/sophos-targets")
+def sophos_targets(db: Session = Depends(get_db), _=Depends(require("admin"))):
+    """Sophos deploy targets whose API access can be reused for monitoring."""
+    return [{"id": t.id, "name": t.name, "url": t.config.get("url"), "username": t.config.get("username")}
+            for t in db.scalars(select(DeployTarget).where(DeployTarget.type == "sophos"))]
+
+
+class WatchNamesIn(BaseModel):
+    names: list[str]
+
+
+@router.put("/devices/{did}/watch-names")
+async def set_watch_names(did: int, data: WatchNamesIn, db: Session = Depends(get_db), user=Depends(require("operator"))):
+    d = _get(db, NetworkDevice, did)
+    d.watched_names = sorted(set(data.names))
+    db.commit()
+    audit(user, "netdev_watch", d.name, ", ".join(d.watched_names))
+    from ..services.alerts import evaluate_device
+    await evaluate_device(did)
+    return {"watched_names": d.watched_names}
 
 
 class WatchIn(BaseModel):

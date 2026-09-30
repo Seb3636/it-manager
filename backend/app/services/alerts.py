@@ -21,6 +21,8 @@ LABELS = {
     "switch_offline": "Netzwerkgerät nicht erreichbar", "port_down": "Überwachter Port down",
     "port_errors": "Port-Fehler (pro Abfrage)", "ping_latency": "Ping-Antwortzeit hoch",
     "packet_loss": "Paketverlust",
+    "fw_service": "Firewall-Dienst ausgefallen", "fw_license": "Firewall-Lizenz läuft ab",
+    "fw_vpn": "VPN-Tunnel down", "fw_resource": "Firewall-Auslastung (CPU/RAM/Disk)", "fw_ha": "Firewall-HA gestört",
 }
 
 
@@ -154,7 +156,8 @@ async def notify_event(kind: str, title: str, message: str, severity="warning", 
     await route_event(kind, severity, title, message, host_ids=host_ids, cert_id=cert_id)
 
 
-SWITCH_KINDS = {"switch_offline", "port_down", "port_errors", "ping_latency", "packet_loss"}
+SWITCH_KINDS = {"switch_offline", "port_down", "port_errors", "ping_latency", "packet_loss",
+                "fw_service", "fw_license", "fw_vpn", "fw_resource", "fw_ha"}
 DEVICE_KINDS = SWITCH_KINDS
 
 
@@ -196,9 +199,17 @@ async def evaluate_device(device_id: int):
                 # 100 % loss is covered by "nicht erreichbar"
                 results = [("", f"Paketverlust zu {d.name}: {v} % (Schwelle {rule.threshold:g} %)"
                             if v is not None and rule.threshold <= v < 100 else None)]
+            elif rule.kind.startswith("fw_"):
+                if d.integration != "sophos" or d.status != "online":
+                    continue
+                results = _firewall_checks(rule, d, s)
+            elif is_ping and rule.kind == "port_down" and d.integration == "sophos" and d.status == "online":
+                results = _watched_iface_checks(d, s)
             elif is_ping and rule.kind in ("port_down", "port_errors"):
                 continue
             elif d.status == "online" and rule.kind == "port_down":
+                if d.integration == "sophos":
+                    results += _watched_iface_checks(d, s)
                 for p in s.get("ports", []):
                     if p["index"] in watched:
                         down = p["oper"] != "up"
@@ -216,10 +227,54 @@ async def evaluate_device(device_id: int):
             present = {f"sw{d.id}:{k}" for k, _ in results}
             if d.status == "online" or rule.kind == "switch_offline":
                 results += [(k.split(":", 1)[1], None) for k in open_keys if k not in present]
-            sev = "critical" if rule.kind in ("switch_offline", "port_down") else "warning"
+            sev = "critical" if rule.kind in ("switch_offline", "port_down", "fw_service", "fw_vpn", "fw_ha") else "warning"
             if not results:
                 continue
             try:
                 await _apply(db, rule, results, f"sw{d.id}", sev)
             except Exception:
                 log.exception("Switch-Alarm-Auswertung fehlgeschlagen")
+
+
+def _watched_iface_checks(d, s) -> list[tuple[str, str | None]]:
+    api = ((s.get("sophos") or {}).get("api")) or {}
+    watched = set(d.watched_names or [])
+    return [(f"if:{i['name']}", f"Interface {i['name']} auf {d.name} ohne Link" if not i["connected"] else None)
+            for i in api.get("interfaces", []) if i["name"] in watched]
+
+
+def _firewall_checks(rule, d, s) -> list[tuple[str, str | None]]:
+    from .network import license_days
+    so = s.get("sophos") or {}
+    api, fw = so.get("api") or {}, so.get("snmp") or {}
+    t = rule.threshold
+    out: list[tuple[str, str | None]] = []
+    if rule.kind == "fw_service":
+        for svc in api.get("services", []):
+            bad = svc["status"] not in ("RUNNING", "UNREGISTERED")
+            out.append((f"svc:{svc['name']}", f"Dienst {svc['name']} auf {d.name}: {svc['status']}" if bad else None))
+        for svc in fw.get("services", []):
+            bad = svc["state"] in ("dead", "frozen")
+            out.append((f"snmpsvc:{svc['name']}", f"Dienst {svc['name']} auf {d.name}: {svc['state']}" if bad else None))
+    elif rule.kind == "fw_license":
+        for lic in fw.get("licenses", []):
+            if lic["status"] not in ("abonniert", "Evaluierung", "abgelaufen"):
+                continue
+            days = license_days(lic)
+            bad = lic["status"] == "abgelaufen" or (days is not None and days <= t)
+            txt = "abgelaufen" if lic["status"] == "abgelaufen" or (days is not None and days < 0) else f"läuft in {days} Tagen ab"
+            out.append((f"lic:{lic['name']}", f"{d.name}: Lizenz {lic['name']} {txt} ({lic['expires_raw']})" if bad else None))
+    elif rule.kind == "fw_vpn":
+        for tun in fw.get("ipsec", []):
+            out.append((f"vpn:{tun['name']}", f"VPN {tun['name']} auf {d.name} ist {tun['status']}"
+                        if tun["status"] == "inaktiv" else None))
+    elif rule.kind == "fw_resource":
+        for key, label in (("cpu_percent", "CPU"), ("mem_percent", "RAM"), ("disk_percent", "Festplatte"), ("swap_percent", "Swap")):
+            v = fw.get(key)
+            if v is not None:
+                out.append((f"res:{key}", f"{label} auf {d.name} bei {v}% (Schwelle {t:g}%)" if v >= t else None))
+    elif rule.kind == "fw_ha":
+        if fw.get("ha_enabled") == 1:
+            bad = fw.get("ha_state") == 4 or fw.get("ha_peer_state") in (0, 4)
+            out.append(("ha", f"HA auf {d.name}: lokal {fw.get('ha_state_txt')}, Peer {fw.get('ha_peer_state_txt')}" if bad else None))
+    return out

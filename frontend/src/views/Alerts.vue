@@ -24,8 +24,8 @@ async function load() {
 onMounted(load)
 
 const devices = ref([])
-const THRESH = { cpu: '%', mem: '%', disk: '%', load: '', updates: 'Anzahl', cert_expiry: 'Tage', port_errors: 'Fehler pro Abfrage', ping_latency: 'ms', packet_loss: '%' }
-const DEVICE_KINDS = ['switch_offline', 'port_down', 'port_errors', 'ping_latency', 'packet_loss']
+const THRESH = { cpu: '%', mem: '%', disk: '%', load: '', updates: 'Anzahl', cert_expiry: 'Tage', port_errors: 'Fehler pro Abfrage', ping_latency: 'ms', packet_loss: '%', fw_license: 'Tage vorher', fw_resource: '%' }
+const DEVICE_KINDS = ['switch_offline', 'port_down', 'port_errors', 'ping_latency', 'packet_loss', 'fw_service', 'fw_license', 'fw_vpn', 'fw_resource', 'fw_ha']
 const NO_SCOPE = ['cert_expiry', 'cert_error', 'job_failed']
 const ruleName = id => rules.value.find(r => r.id === id)?.name
 
