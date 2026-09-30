@@ -70,7 +70,7 @@ async def collect_api(api: Api) -> dict:
         entities = ["Interface", "VLAN", "LAG", "Alias", "Zone", "SystemServices", "VPNIPSecConnection",
                     "SSLTunnelAccessSettings", "FirewallRule", "NATRule", "IPHost", "DHCPServer", "GatewayConfiguration",
                     "SDWANProfile", "ATP", "AdminSettings", "WirelessAccessPoint", "REDDevice", "User",
-                    "SNMPAgentConfiguration", "HAConfigure", "WebFilterPolicy", "IPSPolicy"]
+                    "SNMPAgentConfiguration", "HAConfigure", "WebFilterPolicy", "IPSPolicy", "PatternDownload", "Hotfix"]
         # SFOS does not cope well with many parallel API logins -> small concurrency, one retry
         sem = asyncio.Semaphore(2)
 
@@ -124,6 +124,8 @@ async def collect_api(api: Api) -> dict:
     admin = data["AdminSettings"][0] if data["AdminSettings"] else None
     atp = data["ATP"][0] if data["ATP"] else None
     snmp_cfg = data["SNMPAgentConfiguration"][0] if data["SNMPAgentConfiguration"] else None
+    pattern = data["PatternDownload"][0] if data["PatternDownload"] else None
+    hotfix = data["Hotfix"][0] if data["Hotfix"] else None
     return {
         "ts": time.time(), "api_version": api_version, "errors": errors,
         "hostname": _t(admin, "HostnameSettings/HostName") if admin is not None else None,
@@ -136,6 +138,9 @@ async def collect_api(api: Api) -> dict:
                   "enabled": _t(e, "Status") in ("1", "Enable")} for e in data["DHCPServer"]],
         "atp": {"enabled": _t(atp, "ThreatProtectionStatus") == "Enable", "policy": _t(atp, "Policy")} if atp is not None else None,
         "snmp_agent": _t(snmp_cfg, "Configuration") == "true" if snmp_cfg is not None else None,
+        "auto_updates": {"pattern_auto": _t(pattern, "AutoUpdate") == "On" if pattern is not None else None,
+                         "pattern_interval": _t(pattern, "Interval") if pattern is not None else None,
+                         "hotfix_auto": _t(hotfix, "AllowAutoInstallOfHotFixes") == "Enable" if hotfix is not None else None},
         "counts": {
             "firewall_rules": len(rules), "firewall_rules_enabled": sum(1 for r in rules if _t(r, "Status") == "Enable"),
             "nat_rules": len(data["NATRule"]), "zones": len(data["Zone"]), "ip_hosts": len(data["IPHost"]),

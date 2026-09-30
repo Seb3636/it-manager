@@ -23,6 +23,7 @@ LABELS = {
     "packet_loss": "Paketverlust",
     "fw_service": "Firewall-Dienst ausgefallen", "fw_license": "Firewall-Lizenz läuft ab",
     "fw_vpn": "VPN-Tunnel down", "fw_resource": "Firewall-Auslastung (CPU/RAM/Disk)", "fw_ha": "Firewall-HA gestört",
+    "fw_update": "Firewall-Firmware-Update verfügbar",
 }
 
 
@@ -157,7 +158,7 @@ async def notify_event(kind: str, title: str, message: str, severity="warning", 
 
 
 SWITCH_KINDS = {"switch_offline", "port_down", "port_errors", "ping_latency", "packet_loss",
-                "fw_service", "fw_license", "fw_vpn", "fw_resource", "fw_ha"}
+                "fw_service", "fw_license", "fw_vpn", "fw_resource", "fw_ha", "fw_update"}
 DEVICE_KINDS = SWITCH_KINDS
 
 
@@ -273,6 +274,13 @@ def _firewall_checks(rule, d, s) -> list[tuple[str, str | None]]:
             v = fw.get(key)
             if v is not None:
                 out.append((f"res:{key}", f"{label} auf {d.name} bei {v}% (Schwelle {t:g}%)" if v >= t else None))
+    elif rule.kind == "fw_update":
+        upd = so.get("updates") or {}
+        new = upd.get("newest") or {}
+        if upd.get("source_ok"):
+            out.append(("fw", f"{d.name}: SFOS {new.get('version')} (Build {new.get('build')}, {new.get('released')}) verfügbar – "
+                              f"installiert {upd.get('installed')} (Build {upd.get('installed_build')})"
+                              + (" · neue Hauptversion" if upd.get("new_major") else "") if upd.get("update_available") else None))
     elif rule.kind == "fw_ha":
         if fw.get("ha_enabled") == 1:
             bad = fw.get("ha_state") == 4 or fw.get("ha_peer_state") in (0, 4)

@@ -163,7 +163,8 @@ def _device_widget(d) -> dict:
         s.update({"cpu": so["cpu"], "mem": so["mem"], "disk": so["disk"], "firmware": so["firmware"],
                   "live_users": so["live_users"], "license_min_days": so["license_min_days"],
                   "services_down": len(so["services_down"]), "links": f'{so["links_up"]}/{so["links_total"]}',
-                  "vpn_down": len(so["vpn_down"]), "ha": so["ha"]})
+                  "vpn_down": len(so["vpn_down"]), "ha": so["ha"],
+                  "update_available": so["update_available"], "update_version": so["update_version"] or "aktuell"})
         if s["status"] == "online":
             s["summary"] = (f'CPU {so["cpu"]}% · RAM {so["mem"]}%' if so["cpu"] is not None else f'{so["links_up"]}/{so["links_total"]} Links') + (
                 f' · {len(so["services_down"])} Dienst(e) aus' if so["services_down"] else "")

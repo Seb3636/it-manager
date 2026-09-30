@@ -10,7 +10,7 @@ from ..crypto import decrypt_json
 from ..db import session
 from ..models import NetMetric, NetworkDevice, SnmpCredential
 from ..ws import hub
-from . import ping, snmp, sophos
+from . import ping, snmp, sophos, sophos_updates
 
 log = logging.getLogger("itm.network")
 _polling: set[int] = set()
@@ -89,6 +89,8 @@ def sophos_summary(d: NetworkDevice) -> dict:
         "vpn_total": len(api.get("vpn", [])) or len(fw.get("ipsec", [])),
         "vpn_down": [t["name"] for t in fw.get("ipsec", []) if t["status"] == "inaktiv"],
         "license_min_days": min(days) if days else None,
+        "update_available": bool((so.get("updates") or {}).get("update_available")),
+        "update_version": ((so.get("updates") or {}).get("newest") or {}).get("version"),
         "api_ok": bool(api) and not so.get("api_error"), "api_error": so.get("api_error"),
         "snmp_ok": bool(fw), "snmp_error": so.get("snmp_error"),
     }
@@ -108,7 +110,8 @@ def sophos_api(d: NetworkDevice) -> sophos.Api | None:
 async def _collect_sophos(d: NetworkDevice, prev: dict, base: dict) -> dict:
     """Vendor data on top of SNMP/ping. Errors here never make the device 'offline'."""
     old = prev.get("sophos") or {}
-    out = {"api": old.get("api"), "api_error": old.get("api_error"), "snmp": None, "snmp_error": None}
+    out = {"api": old.get("api"), "api_error": old.get("api_error"), "snmp": None, "snmp_error": None,
+           "updates": old.get("updates")}
     api = sophos_api(d)
     if api and (not old.get("api") or base["ts"] - (old["api"] or {}).get("ts", 0) >= SOPHOS_API_INTERVAL
                 or old.get("api_error")):
@@ -124,6 +127,16 @@ async def _collect_sophos(d: NetworkDevice, prev: dict, base: dict) -> dict:
             out["snmp_error"] = str(e) or e.__class__.__name__
         finally:
             sess.close()
+    firmware = (out["snmp"] or {}).get("firmware") or ((old.get("snmp") or {}).get("firmware"))
+    upd = out["updates"] or {}
+    # release notes are cached for 6 h inside sophos_updates; re-evaluate when firmware changed (after an upgrade)
+    if firmware and (not upd or base["ts"] - upd.get("checked", 0) > 3600 or upd.get("firmware") != firmware):
+        try:
+            res = await asyncio.wait_for(sophos_updates.check(firmware), 60)
+            if res:
+                out["updates"] = {**res, "firmware": firmware}
+        except Exception as e:  # noqa: BLE001
+            log.info("Sophos-Update-Check fehlgeschlagen: %s", e)
     return out
 
 
