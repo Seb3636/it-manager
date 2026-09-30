@@ -9,7 +9,7 @@ export const FONTS = {
 }
 
 export const MODULES = {
-  alerts: 'Monitoring (Alarme & E-Mail-Benachrichtigungen)', hosts: 'Hosts', certificates: 'Zertifikate (inkl. DNS & Verteilziele)',
+  alerts: 'Monitoring (Alarme & E-Mail-Benachrichtigungen)', hosts: 'Hosts', network: 'Netzwerk (Switches)', certificates: 'Zertifikate (inkl. DNS & Verteilziele)',
   automation: 'Automatisierung (Skripte, Zeitpläne, Ausführungen)', audit: 'Audit-Log',
 }
 

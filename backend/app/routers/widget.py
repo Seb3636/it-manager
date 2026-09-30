@@ -122,10 +122,34 @@ def widget_summary(db: Session = Depends(get_db), _=Depends(api_key)):
         "certs_expiring": sum(1 for d in days if d < 21),
         "certs_error": sum(1 for c in certs if c["status"] == "error"),
         "cert_min_days": min(days) if days else None,
+        **_network_summary(db),
         "jobs_running": db.scalar(select(func.count()).select_from(JobRun).where(JobRun.status == "running")),
         "jobs_failed_24h": db.scalar(select(func.count()).select_from(JobRun).where(
             JobRun.started >= since, JobRun.status.in_(["failed", "partial"]))),
     }
+
+
+def _network_summary(db) -> dict:
+    from ..models import NetworkDevice
+    from ..services.network import device_summary
+    devs = [device_summary(d) for d in db.scalars(select(NetworkDevice))]
+    on = sum(1 for d in devs if d["status"] == "online")
+    return {"switches_online": on, "switches_total": len(devs), "switches": f"{on}/{len(devs)}",
+            "switch_ports_up": sum(d["ports_up"] for d in devs), "switch_ports_total": sum(d["ports_total"] for d in devs),
+            "switch_watched_down": sum(d["watched_down"] for d in devs)}
+
+
+@router.get("/api/widget/switches")
+def widget_switches(db: Session = Depends(get_db), _=Depends(api_key)):
+    from ..models import NetworkDevice
+    from ..services.network import device_summary
+    items = []
+    for d in db.scalars(select(NetworkDevice).order_by(NetworkDevice.name)):
+        s = device_summary(d)
+        s["summary"] = "offline" if s["status"] != "online" else f'{s["ports_up"]}/{s["ports_total"]} Ports aktiv' + (
+            f' · {s["watched_down"]} überwacht down' if s["watched_down"] else "")
+        items.append(s)
+    return {"count": len(items), "items": items}
 
 
 @router.get("/api/widget/hosts")

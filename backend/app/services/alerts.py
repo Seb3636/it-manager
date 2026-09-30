@@ -18,6 +18,8 @@ LABELS = {
     "offline": "Host offline", "service": "Fehlgeschlagene Dienste", "container": "Container gestoppt/unhealthy",
     "updates": "Ausstehende Updates", "reboot": "Neustart erforderlich", "cert_expiry": "Zertifikat läuft ab",
     "cert_error": "Zertifikats-/Verteilungsfehler", "job_failed": "Job fehlgeschlagen",
+    "switch_offline": "Switch nicht erreichbar", "port_down": "Überwachter Port down",
+    "port_errors": "Port-Fehler (pro Abfrage)",
 }
 
 
@@ -147,3 +149,54 @@ async def notify_event(kind: str, title: str, message: str, severity="warning", 
         channels = db.scalars(select(NotifyChannel).where(NotifyChannel.id.in_(ids))).all() if ids else []
     await send_many(channels, title, message, severity)
     await route_event(kind, severity, title, message, host_ids=host_ids, cert_id=cert_id)
+
+
+SWITCH_KINDS = {"switch_offline", "port_down", "port_errors"}
+
+
+def _port_label(p: dict) -> str:
+    return p["name"] + (f" ({p['alias']})" if p.get("alias") else "")
+
+
+async def evaluate_device(device_id: int):
+    from ..models import NetworkDevice
+    with session() as db:
+        d = db.get(NetworkDevice, device_id)
+        if not d:
+            return
+        rules = db.scalars(select(AlertRule).where(AlertRule.enabled, AlertRule.kind.in_(SWITCH_KINDS))).all()
+        s = d.snapshot or {}
+        watched = set(d.watched_ports or [])
+        for rule in rules:
+            # host-specific rules do not apply to switches; tag rules match switch tags
+            if rule.host_ids and not rule.tags:
+                continue
+            if rule.tags and not set(rule.tags) & set(d.tags or []):
+                continue
+            results: list[tuple[str, str | None]] = []
+            if rule.kind == "switch_offline":
+                results = [("", f"Switch {d.name} ({d.address}) nicht erreichbar: {d.last_error}"
+                            if d.status == "offline" else None)]
+            elif d.status == "online" and rule.kind == "port_down":
+                for p in s.get("ports", []):
+                    if p["index"] in watched:
+                        down = p["oper"] != "up"
+                        results.append((str(p["index"]), f"Port {_port_label(p)} auf {d.name} ist {p['oper']}"
+                                        f"{' (admin down)' if p['admin'] == 'down' else ''}" if down else None))
+            elif d.status == "online" and rule.kind == "port_errors":
+                for p in s.get("ports", []):
+                    if p.get("physical") and p.get("err_delta") is not None:
+                        bad = p["err_delta"] >= max(rule.threshold, 1)
+                        results.append((str(p["index"]), f"Port {_port_label(p)} auf {d.name}: {p['err_delta']} "
+                                        f"Fehler seit letzter Abfrage" if bad else None))
+            open_keys = db.scalars(select(AlertEvent.key).where(
+                AlertEvent.rule_id == rule.id, AlertEvent.resolved.is_(None),
+                AlertEvent.key.like(f"sw{d.id}:%"))).all()
+            present = {f"sw{d.id}:{k}" for k, _ in results}
+            if d.status == "online" or rule.kind == "switch_offline":
+                results += [(k.split(":", 1)[1], None) for k in open_keys if k not in present]
+            sev = "critical" if rule.kind in ("switch_offline", "port_down") else "warning"
+            try:
+                await _apply(db, rule, results, f"sw{d.id}", sev)
+            except Exception:
+                log.exception("Switch-Alarm-Auswertung fehlgeschlagen")

@@ -116,7 +116,8 @@ def _scope(key: str | None, host_ids: list[int] | None, cert_id: int | None):
     return hosts, cert_id
 
 
-def _matches(route: MailRoute, kind: str, severity: str, hosts: list[Host], cert_id: int | None) -> bool:
+def _matches(route: MailRoute, kind: str, severity: str, hosts: list[Host], cert_id: int | None,
+             device=None) -> bool:
     if not route.enabled or not route.recipients:
         return False
     if route.kinds and kind not in route.kinds:
@@ -124,7 +125,10 @@ def _matches(route: MailRoute, kind: str, severity: str, hosts: list[Host], cert
     if severity != "resolved" and SEVERITY_ORDER.get(severity, 1) < SEVERITY_ORDER.get(route.min_severity, 1):
         return False
     if route.host_ids or route.tags:
-        if not any(h.id in route.host_ids or set(route.tags) & set(h.tags or []) for h in hosts):
+        hit = any(h.id in route.host_ids or set(route.tags) & set(h.tags or []) for h in hosts)
+        if device is not None and set(route.tags) & set(device.tags or []):
+            hit = True
+        if not hit:
             return False
     if route.cert_ids and cert_id not in route.cert_ids:
         return False
@@ -141,21 +145,27 @@ async def route_event(kind: str, severity: str, title: str, message: str, *, key
                       resolved: bool = False, only_route: int | None = None, reminder: bool = False):
     from .alerts import LABELS
     hids, cert_id = _scope(key, host_ids, cert_id)
+    from ..models import NetworkDevice
     with session() as db:
+        device = db.get(NetworkDevice, int(key[2:].split(":", 1)[0])) if key and key.startswith("sw") else None
         hosts = [h for h in (db.get(Host, i) for i in set(hids)) if h]
         cert = db.get(Certificate, cert_id) if cert_id else None
         routes = db.scalars(select(MailRoute)).all()
     sev = "resolved" if resolved else severity
-    targets = [r for r in routes if (only_route is None or r.id == only_route) and _matches(r, kind, sev, hosts, cert_id)
+    targets = [r for r in routes if (only_route is None or r.id == only_route) and _matches(r, kind, sev, hosts, cert_id, device)
                and (not resolved or r.send_resolved)]
     if not targets:
         return
-    path = f"/hosts/{hosts[0].id}" if len(hosts) == 1 else f"/certificates/{cert.id}" if cert else "/alerts"
+    path = (f"/hosts/{hosts[0].id}" if len(hosts) == 1 else f"/certificates/{cert.id}" if cert
+            else f"/switches/{device.id}" if device else "/alerts")
     facts = [("Typ", LABELS.get(kind, kind)), ("Host", ", ".join(h.name for h in hosts)),
              ("Adresse", ", ".join(h.address for h in hosts)), ("Zertifikat", cert.name if cert else ""),
+             ("Switch", f"{device.name} ({device.address})" if device else ""),
              ("Zeitpunkt", datetime.now().strftime("%d.%m.%Y %H:%M:%S"))]
     prefix = "Erinnerung: " if reminder else "Behoben: " if resolved else ""
     where = ", ".join(h.name for h in hosts[:3]) + (" …" if len(hosts) > 3 else "")
+    if not where and device:
+        where = device.name
     if not where and cert and cert.name not in title:
         where = cert.name
     subject = f"[{SEVERITY_LABEL.get(sev, sev)}] {'Erinnerung: ' if reminder else ''}{where + ': ' if where else ''}{title}"

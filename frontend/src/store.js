@@ -7,6 +7,7 @@ export const store = reactive({
   activity: {}, // host_id -> { run_id, title, progress }
   authChecked: false,
   hosts: {},
+  netdevs: {},
   certs: {},
   toasts: [],
   wsConnected: false,
@@ -57,6 +58,7 @@ export function connectWs() {
   ws.onmessage = e => {
     const { event, data } = JSON.parse(e.data)
     if (event === 'host') store.hosts[data.id] = data
+    if (event === 'netdev') store.netdevs[data.id] = data
     if (event === 'jobrun_output') store.activity[data.host_id] = { ...(store.activity[data.host_id] || {}), run_id: data.id, progress: data.progress }
     if (event === 'jobrun_host') delete store.activity[data.host_id]
     if (event === 'jobrun' && data.status === 'running') loadActivity()

@@ -62,6 +62,8 @@ const NAV = [
   { section: 'Systeme', module: 'hosts' },
   { to: '/hosts', label: 'Hosts', ico: '▤', module: 'hosts' },
   { to: '/credentials', label: 'SSH-Zugänge', ico: '⚿', role: 'operator', module: 'hosts' },
+  { section: 'Netzwerk', module: 'network' },
+  { to: '/switches', label: 'Switches', ico: '⇄', module: 'network' },
   { section: 'Zertifikate', module: 'certificates' },
   { to: '/certificates', label: 'Zertifikate', ico: '⛨', module: 'certificates' },
   { to: '/dns', label: 'DNS-Provider', ico: '◎', module: 'certificates' },

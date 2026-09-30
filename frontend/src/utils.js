@@ -37,3 +37,7 @@ export function download(url) {
   a.href = '/api' + url
   a.click()
 }
+export function speed(mbps) {
+  if (!mbps) return '–'
+  return mbps >= 1000 ? `${+(mbps / 1000).toFixed(1)}G` : `${mbps}M`
+}

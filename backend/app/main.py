@@ -15,7 +15,7 @@ from .db import Base, engine, session
 from .models import AlertRule, User
 import html
 
-from .routers import agent, alerts, auth, branding, certs, hosts, notifications, scripts, system, users, widget
+from .routers import agent, alerts, auth, branding, certs, hosts, network, notifications, scripts, system, users, widget
 from .security import hash_password
 from .ws import hub
 
@@ -29,6 +29,9 @@ DEFAULT_RULES = [
     ("Zertifikatsfehler", "cert_error", 0), ("Job fehlgeschlagen", "job_failed", 0),
     ("Fehlgeschlagene Dienste", "service", 0), ("Container gestoppt", "container", 0),
 ]
+
+
+NEW_RULES = [("Switch nicht erreichbar", "switch_offline", 0), ("Überwachter Port down", "port_down", 0)]
 
 
 def init_db():
@@ -45,6 +48,11 @@ def init_db():
         if not db.scalar(select(func.count()).select_from(AlertRule)):
             for name, kind, th in DEFAULT_RULES:
                 db.add(AlertRule(name=name, kind=kind, threshold=th))
+        # rules added in later versions
+        existing = set(db.scalars(select(AlertRule.kind)))
+        for name, kind, th in NEW_RULES:
+            if kind not in existing:
+                db.add(AlertRule(name=name, kind=kind, threshold=th))
         db.commit()
 
 
@@ -60,7 +68,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="IT-Manager", lifespan=lifespan, docs_url="/api/docs", openapi_url="/api/openapi.json")
-for r in (auth, users, hosts, agent, certs, scripts, alerts, system, branding, notifications, widget):
+for r in (auth, users, hosts, agent, certs, scripts, alerts, system, branding, notifications, widget, network):
     app.include_router(r.router)
 
 

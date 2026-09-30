@@ -9,13 +9,19 @@ import { can, showRun, store } from '../store'
 import { ago, dt, duration, rate } from '../utils'
 
 const data = ref(null)
+const hidden = m => (branding.hidden_modules || []).includes(m)
 async function load() {
   data.value = await get('/dashboard')
   data.value.hosts.forEach(h => (store.hosts[h.id] = h))
   data.value.certs.forEach(c => (store.certs[c.id] = c))
+  if (!hidden('network')) (await get('/network/devices', { silent: true }).catch(() => [])).forEach(d => (store.netdevs[d.id] = d))
 }
 onMounted(load)
 
+const netdevs = computed(() => Object.values(store.netdevs))
+const net = computed(() => ({ total: netdevs.value.length, online: netdevs.value.filter(d => d.status === 'online').length,
+  up: netdevs.value.reduce((s, d) => s + d.ports_up, 0), ports: netdevs.value.reduce((s, d) => s + d.ports_total, 0),
+  watchedDown: netdevs.value.reduce((s, d) => s + d.watched_down, 0) }))
 const hosts = computed(() => Object.values(store.hosts).sort((a, b) => a.name.localeCompare(b.name)))
 const certs = computed(() => Object.values(store.certs).sort((a, b) => (a.days_left ?? 9999) - (b.days_left ?? 9999)))
 const stats = computed(() => {
@@ -28,7 +34,6 @@ const stats = computed(() => {
     reboot: h.filter(x => x.reboot_required).length,
   }
 })
-const hidden = m => (branding.hidden_modules || []).includes(m)
 async function ack(a) { await post(`/events/${a.id}/ack`); a.acknowledged = true }
 </script>
 
@@ -51,6 +56,11 @@ async function ack(a) { await post(`/events/${a.id}/ack`); a.acknowledged = true
         <div class="value" :style="{ color: stats.updates ? 'var(--warn)' : '' }">{{ stats.updates }}</div>
         <div class="sub">{{ stats.reboot }} Host(s) brauchen Neustart</div>
       </div>
+      <router-link v-if="net.total && !hidden('network')" to="/switches" class="card stat" style="color:inherit;text-decoration:none">
+        <div class="label">Switches online</div>
+        <div class="value">{{ net.online }}<span class="muted" style="font-size:16px"> / {{ net.total }}</span></div>
+        <div class="sub" :style="{ color: net.watchedDown ? 'var(--crit)' : '' }">{{ net.up }}/{{ net.ports }} Ports aktiv{{ net.watchedDown ? ` · ${net.watchedDown} überwacht down` : '' }}</div>
+      </router-link>
       <router-link v-if="!hidden('certificates')" to="/certificates" class="card stat" style="color:inherit;text-decoration:none">
         <div class="label">Zertifikate</div>
         <div class="value">{{ certs.length }}</div>

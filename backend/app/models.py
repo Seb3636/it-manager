@@ -285,3 +285,27 @@ class ApiToken(Base):
     created: Mapped[datetime] = mapped_column(TS(), default=utcnow)
     last_used: Mapped[datetime | None] = mapped_column(TS())
     last_ip: Mapped[str | None] = mapped_column(String(64))
+
+
+class NetworkDevice(Base):
+    """SNMP-managed network device (switch, router, AP)."""
+    __tablename__ = "network_devices"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(128))
+    address: Mapped[str] = mapped_column(String(255))
+    port: Mapped[int] = mapped_column(Integer, default=161)
+    version: Mapped[str] = mapped_column(String(4), default="2c")  # 2c | 3
+    secrets: Mapped[str | None] = mapped_column(Text)  # encrypted: community or v3 credentials
+    v3_user: Mapped[str | None] = mapped_column(String(128))
+    v3_auth: Mapped[str | None] = mapped_column(String(16))
+    v3_priv: Mapped[str | None] = mapped_column(String(16))
+    tags: Mapped[list] = mapped_column(JSON, default=list)
+    description: Mapped[str | None] = mapped_column(Text)
+    interval: Mapped[int] = mapped_column(Integer, default=60)
+    watched_ports: Mapped[list] = mapped_column(JSON, default=list)  # ifIndex list -> alert when down
+    status: Mapped[str] = mapped_column(String(16), default="unknown")
+    last_seen: Mapped[datetime | None] = mapped_column(TS())
+    last_poll: Mapped[datetime | None] = mapped_column(TS())
+    last_error: Mapped[str | None] = mapped_column(Text)
+    snapshot: Mapped[dict] = mapped_column(JSON, default=dict)
+    created: Mapped[datetime] = mapped_column(TS(), default=utcnow)
