@@ -47,9 +47,12 @@ class SettingsIn(BaseModel):
 
 @router.put("/settings")
 def put_settings(data: SettingsIn, user=Depends(require("admin"))):
+    sent = data.model_fields_set  # only touch what the page sent (sub-pages send parts)
     for k in PUBLIC_SETTINGS:
-        set_setting(k, getattr(data, k))
-    set_setting("oidc", data.oidc)
+        if k in sent:
+            set_setting(k, getattr(data, k))
+    if "oidc" in sent:
+        set_setting("oidc", data.oidc)
     if data.oidc_client_secret:
         set_setting("oidc_secret", encrypt_json({"client_secret": data.oidc_client_secret}))
     eab = get_setting("acme_eab") or {}

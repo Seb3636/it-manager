@@ -57,7 +57,7 @@ function daysColor(d) { return d == null ? '' : d < 14 ? 'var(--crit)' : d < 30 
   </div>
 
   <Modal v-if="edit" title="Neues Zertifikat" size="wide" @close="edit = null">
-    <div v-if="!dns.length" class="card">Zuerst einen <router-link to="/integrations/dns">DNS-Provider</router-link> anlegen.</div>
+    <div v-if="!dns.length" class="card">Zuerst einen <router-link to="/certificates?tab=dns">DNS-Provider</router-link> anlegen.</div>
     <form v-else class="form two" @submit.prevent="save">
       <label class="field full"><span>Domains (eine pro Zeile oder kommagetrennt, Wildcards erlaubt)</span>
         <textarea v-model="edit.domainsText" placeholder="example.com&#10;*.example.com" style="min-height:90px" class="mono"></textarea></label>

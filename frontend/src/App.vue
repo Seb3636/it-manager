@@ -57,33 +57,35 @@ async function logout() {
 // monochrome line icons for symbols without a plain text glyph (emoji would render in colour)
 const SVG = { bell: 'M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9M13.73 21a2 2 0 0 1-3.46 0' }
 
+// grouped by task: what runs (infrastructure), how it is watched, what is automated, how the tool itself is set up
 const NAV = [
   { section: 'Übersicht' },
   { to: '/', label: 'Dashboard', ico: '◧' },
-  { section: 'Monitoring', module: 'alerts' },
-  { to: '/alerts', label: 'Alarme', ico: '⚠', module: 'alerts' },
-  { to: '/notifications', label: 'Benachrichtigungen', svg: 'bell', module: 'alerts' },
-  { to: '/checks', label: 'Checks', ico: '✓', module: 'alerts' },
-  { section: 'Systeme', module: 'hosts' },
+  { section: 'Infrastruktur' },
   { to: '/hosts', label: 'Hosts', ico: '▤', module: 'hosts' },
-  { section: 'Netzwerk', module: 'network' },
   { to: '/network', label: 'Netzwerkgeräte', ico: '⇄', module: 'network' },
-  { to: '/discovery', label: 'Netzwerk-Scan', ico: '⌕', module: 'network', role: 'admin' },
-  { section: 'Zertifikate', module: 'certificates' },
   { to: '/certificates', label: 'Zertifikate', ico: '⛨', module: 'certificates' },
-  { section: 'Automatisierung', module: 'automation' },
+  { to: '/discovery', label: 'Netzwerk-Scan', ico: '⌕', role: 'admin' },
+  { section: 'Überwachung' },
+  { to: '/alerts', label: 'Alarme', ico: '⚠', module: 'alerts' },
+  { to: '/checks', label: 'Checks', ico: '✓', module: 'alerts' },
+  { to: '/notifications', label: 'Benachrichtigungen', svg: 'bell', module: 'alerts' },
+  { section: 'Automatisierung' },
   { to: '/scripts', label: 'Skripte', ico: '❯_', module: 'automation' },
   { to: '/jobs', label: 'Zeitpläne', ico: '◷', module: 'automation' },
   { to: '/runs', label: 'Ausführungen', ico: '☰', module: 'automation' },
-  { section: 'Verwaltung', role: 'operator' },
-  { to: '/integrations', label: 'Integrationen', ico: '⚙', role: 'operator' },
   { to: '/backups', label: 'Backups', ico: '⛁', role: 'operator', module: 'backup' },
+  { section: 'System' },
+  { to: '/integrations', label: 'Integrationen', ico: '⚙', role: 'operator' },
   { to: '/users', label: 'Benutzer', ico: '☺', role: 'admin' },
   { to: '/settings', label: 'Einstellungen', ico: '☷', role: 'admin' },
-  { to: '/branding', label: 'Erscheinungsbild', ico: '◐', role: 'admin' },
   { to: '/audit', label: 'Audit-Log', ico: '✎', role: 'admin', module: 'audit' },
 ]
-const nav = computed(() => NAV.filter(n => !n.module || !(branding.hidden_modules || []).includes(n.module)))
+// hidden modules and missing roles remove items; a section without visible items disappears too
+const nav = computed(() => {
+  const items = NAV.filter(n => n.section || ((!n.module || !(branding.hidden_modules || []).includes(n.module)) && (!n.role || can(n.role))))
+  return items.filter((n, i) => !n.section || (items[i + 1] && !items[i + 1].section))
+})
 </script>
 
 <template>

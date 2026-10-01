@@ -149,6 +149,8 @@ const isConfigFile = f => /\.tar\.gz(\.enc)?$/.test(f.name)
         <button class="primary" @click="openJob(null, 'itm')">+ IT-Manager-Konfiguration</button>
       </template>
       <button v-if="can('admin') && tab === 'targets'" class="primary" @click="openTarget()">+ Ziel</button>
+      <a v-if="can('admin')" class="btn" href="/api/backup"
+        title="Sofortige, unverschlüsselte Kopie der IT-Manager-Konfiguration – enthält Zugangsdaten, sicher aufbewahren!">⭳ Sofort-Export</a>
     </div>
     <div class="tabs">
       <button :class="{ active: tab === 'jobs' }" @click="setTab('jobs')">Jobs ({{ jobs.length }})</button>
