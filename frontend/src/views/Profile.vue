@@ -11,7 +11,8 @@ async function changePw() {
   if (pw.value.new !== pw.value.repeat) return toast('Passwörter stimmen nicht überein', 'error')
   await post('/auth/password', pw.value)
   pw.value = { current: '', new: '', repeat: '' }
-  toast('Passwort geändert', 'success')
+  store.user.has_password = true
+  toast('Passwort geändert – alle anderen Sitzungen wurden abgemeldet', 'success')
 }
 async function startTotp() { setup.value = await post('/auth/totp/setup'); code.value = '' }
 async function enableTotp() {
@@ -35,7 +36,7 @@ async function disableTotp() {
     <div class="card">
       <h2>Passwort ändern</h2>
       <form class="form" @submit.prevent="changePw">
-        <label v-if="store.user.local" class="field"><span>Aktuelles Passwort</span><input v-model="pw.current" type="password" autocomplete="current-password" /></label>
+        <label v-if="store.user.has_password" class="field"><span>Aktuelles Passwort</span><input v-model="pw.current" type="password" autocomplete="current-password" /></label>
         <label class="field"><span>Neues Passwort (min. 10 Zeichen)</span><input v-model="pw.new" type="password" autocomplete="new-password" /></label>
         <label class="field"><span>Wiederholen</span><input v-model="pw.repeat" type="password" autocomplete="new-password" /></label>
         <div><button class="primary">Ändern</button></div>

@@ -40,6 +40,7 @@ class User(Base):
     active: Mapped[bool] = mapped_column(Boolean, default=True)
     created: Mapped[datetime] = mapped_column(TS(), default=utcnow)
     last_login: Mapped[datetime | None] = mapped_column(TS())
+    pw_changed: Mapped[datetime | None] = mapped_column(TS())  # sessions issued before are invalid
 
 
 class Credential(Base):

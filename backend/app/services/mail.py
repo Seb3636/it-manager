@@ -79,7 +79,8 @@ def _logo() -> tuple[bytes, str, int, int] | None:
     return None
 
 
-def _html(title: str, message: str, severity: str, facts: list[tuple[str, str]], link: str | None) -> str:
+def _html(title: str, message: str, severity: str, facts: list[tuple[str, str]], link: str | None, *,
+          button: str | None = None, badge: str | None = None, note: str | None = None) -> str:
     from ..routers.branding import branding
     b = branding()
     accent = b["accent"] or "#3b82f6"
@@ -89,7 +90,7 @@ def _html(title: str, message: str, severity: str, facts: list[tuple[str, str]],
                    f'<td style="padding:5px 0;color:#0f172a">{esc(v)}</td></tr>' for k, v in facts if v)
     btn = (f'<table cellpadding="0" cellspacing="0" style="margin-top:22px"><tr><td style="background:{accent};border-radius:6px">'
            f'<a href="{esc(link)}" style="display:inline-block;padding:10px 18px;color:#ffffff;text-decoration:none;font-weight:600">'
-           f'In {esc(b["name"])} öffnen →</a></td></tr></table>' if link else "")
+           f'{esc(button or "In " + b["name"] + " öffnen")} →</a></td></tr></table>' if link else "")
     logo = _logo()
     if logo:
         _, _, w, h = logo
@@ -119,7 +120,7 @@ def _html(title: str, message: str, severity: str, facts: list[tuple[str, str]],
 <table role="presentation" width="600" cellpadding="0" cellspacing="0" style="width:100%;max-width:600px;background:#ffffff;border-radius:12px;overflow:hidden;border:1px solid #e2e8f0">
 <tr><td style="padding:18px 24px;border-bottom:4px solid {accent}">{brand}</td></tr>
 <tr><td style="padding:24px">
-<span style="display:inline-block;background:{color};color:#ffffff;border-radius:99px;padding:3px 12px;font-size:12px;font-weight:600">{SEVERITY_LABEL.get(severity, severity)}</span>
+<span style="display:inline-block;background:{color};color:#ffffff;border-radius:99px;padding:3px 12px;font-size:12px;font-weight:600">{esc(badge or SEVERITY_LABEL.get(severity, severity))}</span>
 <h1 style="margin:12px 0 10px;font-size:20px;line-height:1.3;color:#0f172a">{esc(title)}</h1>
 <p style="margin:0 0 16px;white-space:pre-wrap;line-height:1.55;font-size:15px">{esc(message)}</p>
 <table role="presentation" cellpadding="0" cellspacing="0" style="font-size:13px;border-top:1px solid #e2e8f0;padding-top:10px;width:100%">{rows}</table>
@@ -127,7 +128,7 @@ def _html(title: str, message: str, severity: str, facts: list[tuple[str, str]],
 </td></tr>
 <tr><td style="padding:14px 24px;background:#f8fafc;color:#64748b;font-size:12px;line-height:1.5;border-top:1px solid #e2e8f0">
 {esc(b.get("footer") or b["name"])}{support}<br>
-Automatische Benachrichtigung von {esc(b["name"])} – Empfänger verwaltest du unter „Benachrichtigungen“.
+{esc(note or "Automatische Benachrichtigung von " + b["name"] + " – Empfänger verwaltest du unter „Benachrichtigungen“.")}
 </td></tr>
 </table></td></tr></table></body></html>"""
 

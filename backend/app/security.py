@@ -40,7 +40,14 @@ def read_token(token: str, purpose: str) -> dict | None:
 
 
 def session_token(user: User) -> str:
-    return make_token({"sub": str(user.id), "purpose": "session"}, SESSION_HOURS * 60)
+    # "ts" in ms: a session created in the same second as a password change must still be invalidated
+    return make_token({"sub": str(user.id), "purpose": "session", "ts": int(datetime.now(timezone.utc).timestamp() * 1000)},
+                      SESSION_HOURS * 60)
+
+
+def session_valid(user: User, data: dict) -> bool:
+    """A password change/reset logs out every session issued before it."""
+    return not user.pw_changed or data.get("ts", 0) >= int(user.pw_changed.timestamp() * 1000)
 
 
 def _user_from_token(db: Session, token: str | None) -> User | None:
@@ -50,7 +57,7 @@ def _user_from_token(db: Session, token: str | None) -> User | None:
     if not data:
         return None
     user = db.get(User, int(data["sub"]))
-    return user if user and user.active else None
+    return user if user and user.active and session_valid(user, data) else None
 
 
 def current_user(request: Request, db: Session = Depends(get_db)) -> User:

@@ -2,6 +2,7 @@ import { createRouter, createWebHistory } from 'vue-router'
 
 const routes = [
   { path: '/login', component: () => import('./views/Login.vue'), meta: { public: true } },
+  { path: '/reset-password', component: () => import('./views/ResetPassword.vue'), meta: { public: true } },
   { path: '/', component: () => import('./views/Dashboard.vue') },
   { path: '/hosts', component: () => import('./views/Hosts.vue') },
   { path: '/hosts/:id', component: () => import('./views/HostDetail.vue'), props: true },

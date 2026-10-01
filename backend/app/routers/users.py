@@ -1,11 +1,12 @@
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 from pydantic import BaseModel
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from ..db import get_db
 from ..models import User
-from ..security import ROLES, audit, hash_password, require
+from ..security import ROLES, audit, require
+from ..services import account
 from .auth import user_dict
 
 router = APIRouter(prefix="/api/users", tags=["users"])
@@ -18,6 +19,7 @@ class UserIn(BaseModel):
     password: str | None = None
     active: bool = True
     reset_totp: bool = False
+    send_invite: bool = False
 
 
 @router.get("")
@@ -25,24 +27,60 @@ def list_users(db: Session = Depends(get_db), _=Depends(require("admin"))):
     return [user_dict(u) for u in db.scalars(select(User).order_by(User.username))]
 
 
+def _check_mail_possible(u: User, request: Request) -> str:
+    if not u.email:
+        raise HTTPException(400, "Für den Benutzer ist keine E-Mail-Adresse hinterlegt")
+    if not account.smtp_ready():
+        raise HTTPException(400, "Kein SMTP-Server eingerichtet (Integrationen → E-Mail)")
+    if not account.is_local(u):
+        raise HTTPException(400, "SSO-Benutzer verwalten ihr Passwort beim Identity-Provider")
+    return account.public_base(request)
+
+
 @router.post("")
-def create_user(data: UserIn, db: Session = Depends(get_db), admin=Depends(require("admin"))):
+async def create_user(data: UserIn, request: Request, db: Session = Depends(get_db), admin=Depends(require("admin"))):
     if data.role not in ROLES:
         raise HTTPException(400, "Ungültige Rolle")
     if db.scalar(select(User).where(User.username == data.username)):
         raise HTTPException(400, "Benutzername existiert bereits")
-    if not data.password or len(data.password) < 10:
-        raise HTTPException(400, "Passwort mit mindestens 10 Zeichen erforderlich")
-    u = User(username=data.username, email=data.email, role=data.role, active=data.active,
-             password_hash=hash_password(data.password))
+    if data.password and len(data.password) < account.MIN_LENGTH or not data.password and not data.send_invite:
+        raise HTTPException(400, f"Passwort mit mindestens {account.MIN_LENGTH} Zeichen oder Einladung per E-Mail erforderlich")
+    u = User(username=data.username, email=data.email, role=data.role, active=data.active)
+    base = _check_mail_possible(u, request) if data.send_invite else None
     db.add(u)
+    db.flush()
+    if data.password:
+        account.set_password(db, u, data.password)
     db.commit()
     audit(admin, "user_created", u.username)
+    if data.send_invite:
+        try:
+            await account.send_link(u, "invite" if not u.password_hash else "admin", base)
+        except account.MailError as e:
+            raise HTTPException(400, f"Benutzer angelegt, aber Einladung nicht versendet: {e}") from e
+        audit(admin, "user_invited", u.username)
     return user_dict(u)
 
 
+@router.post("/{uid}/send-reset")
+async def send_reset(uid: int, request: Request, db: Session = Depends(get_db), admin=Depends(require("admin"))):
+    u = db.get(User, uid)
+    if not u:
+        raise HTTPException(404)
+    if not u.active:
+        raise HTTPException(400, "Benutzer ist deaktiviert")
+    base = _check_mail_possible(u, request)
+    try:
+        await account.send_link(u, "invite" if not u.password_hash else "admin", base)
+    except account.MailError as e:
+        raise HTTPException(400, f"Versand fehlgeschlagen: {e}") from e
+    audit(admin, "password_reset_sent", u.username)
+    return {"ok": True, "email": u.email}
+
+
 @router.put("/{uid}")
-def update_user(uid: int, data: UserIn, db: Session = Depends(get_db), admin=Depends(require("admin"))):
+def update_user(uid: int, data: UserIn, request: Request, background: BackgroundTasks, db: Session = Depends(get_db),
+                admin=Depends(require("admin"))):
     u = db.get(User, uid)
     if not u:
         raise HTTPException(404)
@@ -54,9 +92,12 @@ def update_user(uid: int, data: UserIn, db: Session = Depends(get_db), admin=Dep
             raise HTTPException(400, "Der letzte Admin kann nicht herabgestuft/deaktiviert werden")
     u.username, u.email, u.role, u.active = data.username, data.email, data.role, data.active
     if data.password:
-        if len(data.password) < 10:
-            raise HTTPException(400, "Passwort mit mindestens 10 Zeichen erforderlich")
-        u.password_hash = hash_password(data.password)
+        if len(data.password) < account.MIN_LENGTH:
+            raise HTTPException(400, f"Passwort mit mindestens {account.MIN_LENGTH} Zeichen erforderlich")
+        account.set_password(db, u, data.password)
+        if u.id != admin.id:
+            background.add_task(account.notify_changed, u.id, "durch einen Administrator",
+                                request.client.host if request.client else None)
     if data.reset_totp:
         u.totp_enabled, u.totp_secret = False, None
     db.commit()

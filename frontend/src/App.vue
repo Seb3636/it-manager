@@ -37,7 +37,8 @@ async function checkAuth() {
   store.authChecked = true
 }
 
-onMounted(checkAuth)
+// wait for the initial route, otherwise public pages (e.g. password reset) are redirected to /login
+onMounted(async () => { await router.isReady(); checkAuth() })
 
 watch(() => store.user, u => {
   if (u) connectWs()

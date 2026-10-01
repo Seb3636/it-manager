@@ -6,10 +6,10 @@ import pyotp
 import segno
 from authlib.integrations.httpx_client import AsyncOAuth2Client
 from authlib.jose import JsonWebKey, jwt as jose_jwt
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel
-from sqlalchemy import select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 import httpx
 
@@ -17,23 +17,29 @@ from ..config import COOKIE_SECURE, SESSION_HOURS
 from ..crypto import decrypt, decrypt_json, encrypt
 from ..db import get_db
 from ..models import User
+from ..services import account
 from .branding import branding
 from ..security import (COOKIE, audit, current_user, get_setting, hash_password, make_token, read_token,
                         session_token, verify_password)
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 _fails: dict[str, list[float]] = {}
+_resets: dict[str, list[float]] = {}  # self-service reset requests per IP
+_last_mail: dict[int, float] = {}  # per user, against mail flooding
 
 
 def user_dict(u: User) -> dict:
     return {"id": u.id, "username": u.username, "email": u.email, "role": u.role, "totp_enabled": u.totp_enabled,
             "oidc": bool(u.oidc_sub), "active": u.active, "last_login": u.last_login, "created": u.created,
-            "local": bool(u.password_hash)}
+            "local": not u.oidc_sub, "has_password": bool(u.password_hash),
+            "invite_pending": not u.oidc_sub and not u.password_hash}
 
 
-def _set_session(resp: Response, user: User, db: Session):
+def _set_session(resp: Response, user: User, db: Session, request: Request | None = None):
     user.last_login = datetime.now(timezone.utc)
     db.commit()
+    if request is not None and user.role == "admin":
+        account.remember_origin(request)
     resp.set_cookie(COOKIE, session_token(user), httponly=True, samesite="lax", secure=COOKIE_SECURE,
                     max_age=SESSION_HOURS * 3600)
 
@@ -61,7 +67,8 @@ def auth_config():
     oidc = get_setting("oidc") or {}
     return {"oidc_enabled": bool(oidc.get("enabled") and oidc.get("issuer")),
             "oidc_name": oidc.get("button_label") or "SSO",
-            "local_enabled": not oidc.get("disable_local", False)}
+            "local_enabled": not oidc.get("disable_local", False),
+            "reset_enabled": account.smtp_ready() and bool(account.public_base())}
 
 
 @router.post("/login")
@@ -78,7 +85,7 @@ def login(data: LoginIn, request: Request, response: Response, db: Session = Dep
         raise HTTPException(403, "Lokaler Login deaktiviert, bitte SSO verwenden")
     if user.totp_enabled:
         return {"totp_required": True, "ticket": make_token({"sub": str(user.id), "purpose": "2fa"}, 5)}
-    _set_session(response, user, db)
+    _set_session(response, user, db, request)
     audit(user, "login", request=request)
     return {"user": user_dict(user)}
 
@@ -94,7 +101,7 @@ def login_totp(data: TotpIn, request: Request, response: Response, db: Session =
     if not pyotp.TOTP(decrypt(user.totp_secret)).verify(data.code.replace(" ", ""), valid_window=1):
         _fails.setdefault(ip, []).append(datetime.now().timestamp())
         raise HTTPException(401, "Code ungültig")
-    _set_session(response, user, db)
+    _set_session(response, user, db, request)
     audit(user, "login", detail="totp", request=request)
     return {"user": user_dict(user)}
 
@@ -106,7 +113,9 @@ def logout(response: Response):
 
 
 @router.get("/me")
-def me(user: User = Depends(current_user)):
+def me(request: Request, user: User = Depends(current_user)):
+    if user.role == "admin":
+        account.remember_origin(request)
     return user_dict(user)
 
 
@@ -116,16 +125,85 @@ class PasswordIn(BaseModel):
 
 
 @router.post("/password")
-def change_password(data: PasswordIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
+def change_password(data: PasswordIn, request: Request, response: Response, background: BackgroundTasks,
+                    user: User = Depends(current_user), db: Session = Depends(get_db)):
     u = db.get(User, user.id)
     if u.password_hash and not verify_password(data.current, u.password_hash):
         raise HTTPException(400, "Aktuelles Passwort falsch")
-    if len(data.new) < 10:
-        raise HTTPException(400, "Mindestens 10 Zeichen")
-    u.password_hash = hash_password(data.new)
-    db.commit()
-    audit(user, "password_changed")
+    if len(data.new) < account.MIN_LENGTH:
+        raise HTTPException(400, f"Mindestens {account.MIN_LENGTH} Zeichen")
+    account.set_password(db, u, data.new)
+    _set_session(response, u, db)  # keep this session, all others are logged out
+    audit(user, "password_changed", request=request)
+    background.add_task(account.notify_changed, u.id, "von dir selbst", request.client.host if request.client else None)
     return {"ok": True}
+
+
+# ------------------------------------------------------------------ password reset
+class ForgotIn(BaseModel):
+    login: str
+
+
+class ResetIn(BaseModel):
+    token: str
+    password: str | None = None
+
+
+@router.post("/forgot")
+def forgot_password(data: ForgotIn, request: Request, background: BackgroundTasks, db: Session = Depends(get_db)):
+    """Always answers the same way, so it can't be used to find out which accounts exist."""
+    ip = request.client.host if request.client else "?"
+    now = datetime.now().timestamp()
+    recent = [t for t in _resets.get(ip, []) if now - t < 900]
+    if len(recent) >= 5:
+        raise HTTPException(429, "Zu viele Anfragen, bitte später erneut versuchen")
+    _resets[ip] = recent + [now]
+    base = account.public_base()
+    login_ = data.login.strip()
+    audit(login_[:64], "password_reset_requested", request=request)
+    if not login_ or not base or not account.smtp_ready():
+        return {"ok": True}
+    user = db.scalar(select(User).where(or_(User.username == login_, func.lower(User.email) == login_.lower())))
+    if (user and user.active and user.email and account.is_local(user)
+            and not ((get_setting("oidc") or {}).get("disable_local") and user.role != "admin")
+            and now - _last_mail.get(user.id, 0) > 120):
+        _last_mail[user.id] = now
+        db.expunge(user)
+        background.add_task(_send_quietly, user, "reset", base)
+    return {"ok": True}
+
+
+async def _send_quietly(user: User, kind: str, base: str):
+    try:
+        await account.send_link(user, kind, base)
+    except account.MailError:
+        pass
+
+
+@router.post("/reset/check")
+def reset_check(data: ResetIn, db: Session = Depends(get_db)):
+    u, kind = account.user_for_token(db, data.token)
+    if not u:
+        raise HTTPException(400, "Der Link ist ungültig, abgelaufen oder wurde bereits verwendet")
+    return {"username": u.username, "kind": kind, "totp": u.totp_enabled, "min_length": account.MIN_LENGTH}
+
+
+@router.post("/reset")
+def reset_password(data: ResetIn, request: Request, background: BackgroundTasks, db: Session = Depends(get_db)):
+    ip = request.client.host if request.client else "?"
+    _throttle(ip)
+    u, kind = account.user_for_token(db, data.token)
+    if not u:
+        _fails.setdefault(ip, []).append(datetime.now().timestamp())
+        raise HTTPException(400, "Der Link ist ungültig, abgelaufen oder wurde bereits verwendet")
+    if not data.password or len(data.password) < account.MIN_LENGTH:
+        raise HTTPException(400, f"Mindestens {account.MIN_LENGTH} Zeichen")
+    first = not u.password_hash
+    account.set_password(db, u, data.password)
+    audit(u, "password_set" if first else "password_reset", detail=kind, request=request)
+    if not first:
+        background.add_task(account.notify_changed, u.id, "über einen Zurücksetzen-Link", ip)
+    return {"ok": True, "username": u.username}
 
 
 @router.post("/totp/setup")
@@ -242,7 +320,7 @@ async def oidc_callback(request: Request, code: str = "", state: str = "", db: S
         return RedirectResponse("/login?error=disabled")
     db.commit()
     resp = RedirectResponse("/")
-    _set_session(resp, user, db)
+    _set_session(resp, user, db, request)
     resp.delete_cookie("itm_oidc")
     audit(user, "login", detail="oidc", request=request)
     return resp
