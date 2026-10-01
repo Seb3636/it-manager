@@ -149,7 +149,7 @@ function preset(p) {
           <td><strong>{{ r.name }}</strong></td>
           <td class="small"><div v-for="m in r.recipients" :key="m" class="mono nowrap">✉ {{ m }}</div>
             <span v-if="!r.recipients.length && !r.channel_ids.length" class="badge warn">niemand</span>
-            <div v-for="cid in r.channel_ids" :key="'c' + cid" class="nowrap">📣 {{ channels.find(c => c.id === cid)?.name || `Kanal #${cid}` }}</div></td>
+            <div v-for="cid in r.channel_ids" :key="'c' + cid" class="nowrap">➤ {{ channels.find(c => c.id === cid)?.name || `Kanal #${cid}` }}</div></td>
           <td class="small" style="max-width:280px">{{ kindText(r) }}</td>
           <td class="small">{{ scopeText(r) }}</td>
           <td class="small nowrap">{{ SEV[r.min_severity] }}</td>

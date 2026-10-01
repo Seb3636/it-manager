@@ -54,12 +54,15 @@ async function logout() {
   store.user = null
 }
 
+// monochrome line icons for symbols without a plain text glyph (emoji would render in colour)
+const SVG = { bell: 'M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9M13.73 21a2 2 0 0 1-3.46 0' }
+
 const NAV = [
   { section: 'Übersicht' },
   { to: '/', label: 'Dashboard', ico: '◧' },
   { section: 'Monitoring', module: 'alerts' },
   { to: '/alerts', label: 'Alarme', ico: '⚠', module: 'alerts' },
-  { to: '/notifications', label: 'Benachrichtigungen', ico: '🔔', module: 'alerts' },
+  { to: '/notifications', label: 'Benachrichtigungen', svg: 'bell', module: 'alerts' },
   { section: 'Systeme', module: 'hosts' },
   { to: '/hosts', label: 'Hosts', ico: '▤', module: 'hosts' },
   { section: 'Netzwerk', module: 'network' },
@@ -93,7 +96,8 @@ const nav = computed(() => NAV.filter(n => !n.module || !(branding.hidden_module
             <div v-if="n.section" class="section">{{ n.section }}</div>
             <router-link v-else :to="n.to" :exact-active-class="n.to === '/' ? 'router-link-active' : ''"
               :class="{ 'router-link-active': n.to !== '/' && (route.path === n.to || route.path.startsWith(n.to + '/')) }">
-              <span class="ico">{{ n.ico }}</span>{{ n.label }}
+              <span class="ico"><svg v-if="n.svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"
+                stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px"><path :d="SVG[n.svg]" /></svg><template v-else>{{ n.ico }}</template></span>{{ n.label }}
             </router-link>
           </template>
         </template>

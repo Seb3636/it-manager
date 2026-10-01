@@ -68,7 +68,7 @@ const deviceKind = computed(() => rule.value && DEVICE_KINDS.includes(rule.value
 <template>
   <template v-if="!embed">
   <div class="page-head"><h1>Alarme</h1><div class="spacer"></div>
-    <router-link to="/notifications" class="btn">🔔 Wer wird benachrichtigt?</router-link></div>
+    <router-link to="/notifications" class="btn">Wer wird benachrichtigt? →</router-link></div>
   <div class="tabs">
     <button :class="{ active: tab === 'events' }" @click="tab = 'events'">Ereignisse</button>
     <button :class="{ active: tab === 'rules' }" @click="tab = 'rules'">Regeln ({{ rules.length }})</button>
