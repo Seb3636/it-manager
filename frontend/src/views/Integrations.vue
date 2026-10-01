@@ -17,6 +17,8 @@ const view = (loader, embed, extra) => defineAsyncComponent(async () => {
 const ITEMS = [
   { key: 'smtp', group: 'Benachrichtigung', ico: '✉', title: 'E-Mail (SMTP)', desc: 'Zentraler Mailserver für alle Benachrichtigungen', role: 'admin',
     comp: view(() => import('./Notifications.vue'), 'smtp') },
+  { key: 'channels', group: 'Benachrichtigung', ico: '➤', title: 'Benachrichtigungskanäle', desc: 'Push/Chat: ntfy, Gotify, Telegram, Webhook – Zuordnung unter Benachrichtigungen', role: 'admin',
+    comp: view(() => import('./Alerts.vue'), 'channels') },
   { key: 'api', group: 'Zugriff & Schnittstellen', ico: '⌘', title: 'API & Widgets', desc: 'Lesende API-Tokens für Homepage, Home Assistant, Grafana', role: 'admin',
     comp: view(() => import('./ApiTokens.vue')) },
   { key: 'sso', group: 'Zugriff & Schnittstellen', ico: '🔑', title: 'Single Sign-On (OIDC)', desc: 'Anmeldung über Authentik, Keycloak, Entra ID …', role: 'admin',
@@ -46,13 +48,18 @@ const current = computed(() => items.value.find(i => i.key === props.tab))
 const status = ref({})
 async function loadStatus() {
   const q = (url) => get(url, { silent: true }).catch(() => null)
-  const [smtp, tokens, settings, ssh, snmp, dns, targets, devices, btargets] = await Promise.all([
-    can('admin') ? q('/mail/smtp') : null, can('admin') ? q('/tokens') : null,
+  const [smtp, channels, tokens, settings, ssh, snmp, dns, targets, devices, btargets] = await Promise.all([
+    can('admin') ? q('/mail/smtp') : null, can('admin') ? q('/channels') : null, can('admin') ? q('/tokens') : null,
     can('admin') ? q('/settings') : null, can('operator') ? q('/credentials') : null, can('operator') ? q('/network/credentials') : null,
     q('/dns'), q('/targets'), q('/network/devices'), can('operator') ? q('/backup/targets') : null])
   const st = (ok, text, warn = false) => ({ ok, text, warn })
   status.value = {
     smtp: smtp && st(!!smtp.server, smtp.server ? `${smtp.server}:${smtp.port}` : 'nicht eingerichtet', !smtp.server),
+    channels: channels && (() => {
+      const active = channels.filter(c => c.enabled)
+      const names = { ntfy: 'ntfy', gotify: 'Gotify', telegram: 'Telegram', webhook: 'Webhook' }
+      return st(active.length > 0, channels.length ? `${active.length} von ${channels.length} aktiv · ${[...new Set(channels.map(c => names[c.type] || c.type))].join(', ')}` : 'keine')
+    })(),
     api: tokens && st(tokens.length > 0, tokens.length ? `${tokens.length} Token · zuletzt ${tokens.some(t => t.last_used) ? 'benutzt' : 'unbenutzt'}` : 'keine Tokens'),
     sso: settings && st(!!settings.oidc?.enabled, settings.oidc?.enabled ? (settings.oidc.issuer || 'aktiv') : 'deaktiviert'),
     ssh: ssh && st(ssh.length > 0, `${ssh.length} Zugang/Zugänge`, !ssh.length),

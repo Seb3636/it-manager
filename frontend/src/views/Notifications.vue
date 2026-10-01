@@ -3,9 +3,7 @@ import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { del, get, post, put } from '../api'
 import ScopeSelect from '../components/ScopeSelect.vue'
-import { defineAsyncComponent } from 'vue'
 import Modal from '../components/Modal.vue'
-const ChannelsView = defineAsyncComponent(() => import('./Alerts.vue'))
 import { can, toast } from '../store'
 import { dt } from '../utils'
 
@@ -13,7 +11,7 @@ import { dt } from '../utils'
 const props = defineProps({ embed: String })
 const route = useRoute()
 const router = useRouter()
-const tab = ref(props.embed || (route.query.tab === 'smtp' ? 'routes' : route.query.tab) || 'routes')
+const tab = ref(props.embed || (['smtp', 'channels'].includes(route.query.tab) ? 'routes' : route.query.tab) || 'routes')
 const routes = ref([])
 const channels = ref([])
 const kinds = ref({})
@@ -128,11 +126,11 @@ function preset(p) {
   <template v-if="!embed">
   <div class="page-head"><h1>Benachrichtigungen</h1><div class="spacer"></div>
     <router-link v-if="can('admin')" to="/integrations/smtp" class="btn">⚙ SMTP-Server{{ smtp && !smtp.server ? ' (fehlt)' : '' }}</router-link>
+    <router-link v-if="can('admin')" to="/integrations/channels" class="btn">⚙ Kanäle ({{ channels.length }})</router-link>
     <button v-if="tab === 'routes' && can('admin')" class="primary" @click="open()">+ Regel</button></div>
 
   <div class="tabs">
     <button :class="{ active: tab === 'routes' }" @click="setTab('routes')">Regeln ({{ routes.length }})</button>
-    <button :class="{ active: tab === 'channels' }" @click="setTab('channels')">Kanäle ({{ channels.length }})</button>
     <button v-if="can('operator')" :class="{ active: tab === 'log' }" @click="setTab('log')">Versandprotokoll</button>
   </div>
   </template>
@@ -203,12 +201,6 @@ function preset(p) {
     </div>
   </template>
 
-  <!-- CHANNELS (push/chat targets, managed here) -->
-  <template v-if="tab === 'channels'">
-    <p class="muted">Kanäle sind Push-/Chat-Ziele (ntfy, Gotify, Telegram, Webhook). Welche Meldungen dort ankommen, legst du in den <a href="#" @click.prevent="setTab('routes')">Regeln</a> fest –
-      genau wie bei E-Mail-Empfängern. E-Mail-Adressen trägst du direkt in der Regel ein.</p>
-    <ChannelsView embed="channels" @changed="load" />
-  </template>
 
   <!-- LOG -->
   <template v-if="tab === 'log'">
@@ -239,7 +231,7 @@ function preset(p) {
           <div class="field"><span>Kanäle (Push/Chat)</span>
             <div class="row"><label v-for="c in channels" :key="c.id" class="check badge" :style="{ opacity: c.enabled ? 1 : .5 }">
               <input v-model="edit.channel_ids" type="checkbox" :value="c.id" /> {{ c.name }} <span class="muted small">{{ c.type }}</span></label></div>
-            <span v-if="!channels.length" class="hint">Noch keine Kanäle – unter dem Reiter „Kanäle“ anlegen (ntfy, Gotify, Telegram, Webhook).</span>
+            <span v-if="!channels.length" class="hint">Noch keine Kanäle – unter <router-link to="/integrations/channels">Integrationen → Kanäle</router-link> anlegen (ntfy, Gotify, Telegram, Webhook).</span>
           </div>
         </div>
       </div>

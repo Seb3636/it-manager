@@ -6,7 +6,7 @@ import Modal from '../components/Modal.vue'
 import { can, toast } from '../store'
 import { ago, dt } from '../utils'
 
-// embed="channels": only the push/chat channels (used inside Benachrichtigungen)
+// embed="channels": only the push/chat channels (used inside Integrationen)
 const props = defineProps({ embed: String })
 const emit = defineEmits(['changed'])
 const tab = ref(props.embed || 'events')
