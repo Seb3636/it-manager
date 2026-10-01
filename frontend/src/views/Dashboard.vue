@@ -1,4 +1,5 @@
 <script setup>
+import RefreshButton from '../components/RefreshButton.vue'
 import { computed, onMounted, ref } from 'vue'
 import { get, post } from '../api'
 import { branding } from '../branding'
@@ -42,7 +43,7 @@ async function ack(a) { await post(`/events/${a.id}/ack`); a.acknowledged = true
 </script>
 
 <template>
-  <div class="page-head"><h1>Dashboard</h1><div class="spacer"></div><button @click="load">↻</button></div>
+  <div class="page-head"><h1>Dashboard</h1><div class="spacer"></div><RefreshButton :action="load" /></div>
   <div v-if="data">
     <div class="grid g4 mb">
       <router-link to="/hosts" class="card stat" style="color:inherit;text-decoration:none">

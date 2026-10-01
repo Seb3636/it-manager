@@ -1,4 +1,5 @@
 <script setup>
+import RefreshButton from './RefreshButton.vue'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { get, post } from '../api'
 import { can, on } from '../store'
@@ -73,7 +74,7 @@ const typeLabel = { WIRELESS: 'WLAN', WIRED: 'LAN', VPN: 'VPN', TELEPORT: 'Telep
       </div>
     </div>
     <div class="row">
-      <button :disabled="busy === 'poll'" @click="refresh"><span v-if="busy === 'poll'" class="spin"></span>↻ Aktualisieren</button>
+      <RefreshButton :action="refresh" label="Aktualisieren" />
       <button v-if="can('admin')" class="primary" @click="emit('edit')">✎ Bearbeiten</button>
     </div>
   </div>

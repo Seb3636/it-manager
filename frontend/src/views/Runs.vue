@@ -1,4 +1,5 @@
 <script setup>
+import RefreshButton from '../components/RefreshButton.vue'
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { get } from '../api'
@@ -16,7 +17,7 @@ onBeforeUnmount(off)
 
 <template>
   <div class="page-head"><h1>Ausführungen</h1><router-link v-if="route.query.job" to="/runs" class="muted">(Filter entfernen)</router-link>
-    <div class="spacer"></div><button @click="load">↻</button></div>
+    <div class="spacer"></div><RefreshButton :action="load" /></div>
   <div class="card table-wrap">
     <table>
       <thead><tr><th>#</th><th>Titel</th><th>Status</th><th>Hosts</th><th>Ausgelöst von</th><th>Start</th><th>Dauer</th></tr></thead>

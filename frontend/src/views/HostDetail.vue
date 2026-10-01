@@ -1,4 +1,5 @@
 <script setup>
+import RefreshButton from '../components/RefreshButton.vue'
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { del, get, post, put } from '../api'
@@ -161,7 +162,10 @@ async function remove() {
   await del(`/hosts/${props.id}`)
   router.push('/hosts')
 }
-async function pollNow() { await act('poll', () => post(`/hosts/${props.id}/poll`)); load() }
+async function pollNow() {
+  await post(`/hosts/${props.id}/poll`)
+  await Promise.all([load(), loadMetrics(), loadChecks()])
+}
 
 // custom checks
 const checkRows = ref([])
@@ -203,7 +207,7 @@ const tabs = computed(() => [
       <Activity :host-id="host.id" />
       <div class="spacer"></div>
       <span class="muted small">{{ host.monitor_mode === 'agent' ? 'Agent' : host.monitor_mode === 'ssh' ? 'SSH-Polling' : 'kein Monitoring' }} · {{ ago(host.last_seen) }}</span>
-      <button v-if="can('operator') && host.monitor_mode !== 'none'" :disabled="busy === 'poll'" @click="pollNow">↻</button>
+      <RefreshButton v-if="can('operator') && host.monitor_mode !== 'none'" :action="pollNow" title="Host jetzt abfragen" />
     </div>
     <div v-if="host.status === 'offline' && host.last_error" class="card mb" style="border-color:var(--crit)">
       <strong style="color:var(--crit)">Offline:</strong> {{ host.last_error }}

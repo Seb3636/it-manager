@@ -1,4 +1,5 @@
 <script setup>
+import RefreshButton from '../components/RefreshButton.vue'
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { del, get, post, put } from '../api'
@@ -147,7 +148,7 @@ const macs = computed(() => (snap.value.macs || []).filter(m => !macFilter.value
       <span v-for="t in dev.tags" :key="t" class="tag">{{ t }}</span>
       <div class="spacer"></div>
       <span class="muted small">{{ isPing ? 'Ping' : 'SNMP' }} · alle {{ dev.interval }} s · {{ ago(dev.last_seen) }}</span>
-      <button v-if="can('operator')" :disabled="busy === 'poll'" @click="pollNow"><span v-if="busy === 'poll'" class="spin"></span>↻</button>
+      <RefreshButton v-if="can('operator')" :action="pollNow" title="Gerät jetzt abfragen" />
       <button v-if="can('admin')" @click="editing = true">✎ Bearbeiten</button>
     </div>
     <div v-if="dev.status === 'offline'" class="card mb" style="border-color:var(--crit)"><strong style="color:var(--crit)">Nicht erreichbar:</strong> {{ dev.last_error }}</div>

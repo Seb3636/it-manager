@@ -1,4 +1,5 @@
 <script setup>
+import RefreshButton from './RefreshButton.vue'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { get, post, put } from '../api'
 import { can, on, toast } from '../store'
@@ -92,7 +93,7 @@ const cpuHist = computed(() => history.value.filter(m => m.cpu != null))
       </div>
     </div>
     <div class="row">
-      <button :disabled="busy === 'poll'" @click="refresh"><span v-if="busy === 'poll'" class="spin"></span>↻ Aktualisieren</button>
+      <RefreshButton :action="refresh" label="Aktualisieren" />
       <button v-if="can('admin')" class="primary" @click="emit('edit')">✎ Bearbeiten</button>
     </div>
   </div>

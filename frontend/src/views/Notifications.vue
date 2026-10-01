@@ -1,4 +1,5 @@
 <script setup>
+import RefreshButton from '../components/RefreshButton.vue'
 import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { del, get, post, put } from '../api'
@@ -204,7 +205,7 @@ function preset(p) {
 
   <!-- LOG -->
   <template v-if="tab === 'log'">
-    <div class="row mb"><button @click="reloadLog">↻</button></div>
+    <div class="row mb"><RefreshButton :action="reloadLog" label="Aktualisieren" /></div>
     <div class="card table-wrap"><table>
       <thead><tr><th>Zeit</th><th>Regel</th><th>Empfänger</th><th>Betreff</th><th>Status</th></tr></thead>
       <tr v-for="l in logRows" :key="l.id">
