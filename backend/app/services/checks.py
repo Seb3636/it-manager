@@ -106,6 +106,29 @@ def _ssh_command(check: HostCheck, host: Host) -> str:
     raise ValueError(check.type)
 
 
+def _windows_script(check: HostCheck, host: Host) -> str:
+    """PowerShell equivalents; output is shaped like the Linux commands so _judge_ssh works for both."""
+    from .windows import q
+    cfg = check.config or {}
+    if check.type == "command":
+        return _fill(cfg.get("command", ""), host) + "\nexit $LASTEXITCODE"
+    if check.type == "service":
+        return (f"$s = Get-Service -Name {q(cfg.get('unit', ''))} -ErrorAction SilentlyContinue; "
+                "if (-not $s) { 'unknown' } elseif ($s.Status -eq 'Running') { 'active' } "
+                "elseif ($s.Status -match 'Pending') { 'activating' } else { 'inactive' }")
+    if check.type == "process":
+        pat = cfg.get("pattern", "")
+        if cfg.get("match") == "cmdline":
+            return (f"@(Get-CimInstance Win32_Process | Where-Object {{ $_.ProcessId -ne $PID -and "
+                    f"$_.CommandLine -like ('*' + {q(pat)} + '*') }}).Count")
+        return f"@(Get-Process -Name {q(pat.removesuffix('.exe'))} -ErrorAction SilentlyContinue).Count"
+    if check.type == "file":
+        p = q(_fill(cfg.get("path", ""), host))
+        return (f"if (Test-Path -LiteralPath {p}) {{ [int64]((Get-Date) - (Get-Item -LiteralPath {p}).LastWriteTime).TotalSeconds }} "
+                "else { 'MISSING' }")
+    raise ValueError(check.type)
+
+
 def _judge_ssh(check: HostCheck, r) -> tuple[str, float | None, str]:
     cfg = check.config or {}
     out = (r.stdout or "").strip()
@@ -198,6 +221,11 @@ async def execute(check: HostCheck, host: Host, conn=None) -> dict:
         if check.type in SSH_TYPES:
             if not host.credential:
                 st, val, out = "unknown", None, "Keine SSH-Zugangsdaten am Host hinterlegt"
+            elif (host.platform or "linux") == "windows":
+                from .windows import ps, run_ps
+                script = _windows_script(check, host)
+                r = await (ps(conn, script, timeout=check.timeout) if conn else run_ps(host, script, timeout=check.timeout))
+                st, val, out = _judge_ssh(check, r)
             else:
                 r = await run(host, _ssh_command(check, host), sudo=check.sudo, timeout=check.timeout, conn=conn)
                 st, val, out = _judge_ssh(check, r)

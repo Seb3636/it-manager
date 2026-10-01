@@ -190,7 +190,97 @@ async def deploy_webhook(target: DeployTarget, cert: Certificate, mat: dict, opt
     return f"HTTP {r.status_code}"
 
 
-HANDLERS = {"sftp": deploy_sftp, "sophos": deploy_sophos, "proxmox": deploy_proxmox, "webhook": deploy_webhook}
+# ---------------------------------------------------------------- Windows (cert store, IIS, RDP, files) over SSH
+async def deploy_windows(target: DeployTarget, cert: Certificate, mat: dict, opts: dict) -> str:
+    import base64
+    import json as _json
+    from .windows import ps, q
+    cfg = {**(target.config or {}), **{k: v for k, v in (opts or {}).items() if v not in (None, "")}}
+    with session() as db:
+        host = db.get(Host, target.host_id) if target.host_id else None
+    if not host:
+        raise DeployError("Ziel hat keinen Host")
+    name = _safe_name(cfg.get("filename") or cert.domains[0].replace("*", "wildcard"))
+    friendly = f"ITM {cert.name}"[:60]
+    pwd = secrets.token_urlsafe(18)
+    payload = {"pfx": base64.b64encode(make_pfx(mat, pwd, friendly)).decode(), "files": {}}
+    directory = (cfg.get("directory") or "").rstrip("\\/")
+    formats = cfg.get("formats") or []
+    if directory:
+        sep = "\\"
+        if "pem" in formats:
+            for suffix, content in ((".crt", mat["cert"]), (".chain.pem", mat["chain"]), (".fullchain.pem", mat["fullchain"]),
+                                    (".key", mat["key"])):
+                payload["files"][f"{directory}{sep}{name}{suffix}"] = base64.b64encode(content.encode()).decode()
+        if "pfx" in formats:
+            file_pwd = decrypt_json(target.secrets).get("pfx_password") or ""
+            payload["files"][f"{directory}{sep}{name}.pfx"] = base64.b64encode(make_pfx(mat, file_pwd, friendly)).decode()
+    store = cfg.get("import_store", True) or cfg.get("iis_site") or cfg.get("rdp")
+    if not store and not payload["files"]:
+        raise DeployError("Nichts zu tun: Zertifikatsspeicher, IIS, RDP oder Dateiablage wählen")
+    site, port = (cfg.get("iis_site") or "").strip(), int(cfg.get("iis_port") or 443)
+    hh = (cfg.get("iis_hostname") or "").strip()
+    script = rf"""$ErrorActionPreference = 'Stop'
+$in = [Console]::In.ReadToEnd() | ConvertFrom-Json
+$out = @()
+foreach ($f in $in.files.PSObject.Properties) {{
+  New-Item -ItemType Directory -Force -Path (Split-Path $f.Name) | Out-Null
+  [IO.File]::WriteAllBytes($f.Name, [Convert]::FromBase64String($f.Value))
+  if ($f.Name -match '\.(key|pfx)$') {{ icacls $f.Name /inheritance:r /grant:r '*S-1-5-32-544:F' '*S-1-5-18:F' | Out-Null }}
+  $out += "Datei: $($f.Name)"
+}}
+$thumb = $null
+if ({'$true' if store else '$false'}) {{
+  $tmp = Join-Path $env:ProgramData ('ITManager\tmp-' + [guid]::NewGuid() + '.pfx')
+  New-Item -ItemType Directory -Force -Path (Split-Path $tmp) | Out-Null
+  [IO.File]::WriteAllBytes($tmp, [Convert]::FromBase64String($in.pfx))
+  try {{
+    $c = Import-PfxCertificate -FilePath $tmp -CertStoreLocation Cert:\LocalMachine\My -Password (ConvertTo-SecureString {q(pwd)} -AsPlainText -Force) -Exportable
+  }} finally {{ Remove-Item $tmp -Force -ErrorAction SilentlyContinue }}
+  $c = Get-Item ("Cert:\LocalMachine\My\" + $c.Thumbprint)
+  $c.FriendlyName = {q(friendly)}
+  $thumb = $c.Thumbprint
+  $out += "Zertifikatsspeicher (LocalMachine\My): $thumb"
+}}
+if ({q(site)} -ne '') {{
+  Import-Module WebAdministration
+  $b = Get-WebBinding -Name {q(site)} -Protocol https -Port {port} -HostHeader {q(hh)}
+  if (-not $b) {{
+    New-WebBinding -Name {q(site)} -Protocol https -Port {port} -HostHeader {q(hh)} -SslFlags {1 if cfg.get('iis_sni') and hh else 0}
+    $b = Get-WebBinding -Name {q(site)} -Protocol https -Port {port} -HostHeader {q(hh)}
+    $out += 'IIS: HTTPS-Bindung angelegt'
+  }}
+  try {{ $b.RemoveSslCertificate() }} catch {{}}
+  $b.AddSslCertificate($thumb, 'My')
+  $out += "IIS: {site} https/{port}{'/' + hh if hh else ''} -> $thumb"
+}}
+if ({'$true' if cfg.get('rdp') else '$false'}) {{
+  $ts = Get-CimInstance -Namespace root\cimv2\TerminalServices -ClassName Win32_TSGeneralSetting -Filter "TerminalName='RDP-tcp'"
+  Set-CimInstance -InputObject $ts -Property @{{ SSLCertificateSHA1Hash = $thumb }}
+  $out += 'Remotedesktop: Zertifikat gesetzt'
+}}
+if ($thumb -and {'$true' if cfg.get('remove_old', True) else '$false'}) {{
+  $old = @(Get-ChildItem Cert:\LocalMachine\My | Where-Object {{ $_.FriendlyName -eq {q(friendly)} -and $_.Thumbprint -ne $thumb }})
+  $old | Remove-Item -Force
+  if ($old.Count) {{ $out += "Alte Version(en) entfernt: $($old.Count)" }}
+}}
+$out -join "`n"
+"""
+    post = (cfg.get("post_command") or "").strip()
+    if post:
+        script += f"\n'--- Befehl danach ---'\n{post}\n"
+    conn = await connect(host)
+    try:
+        r = await ps(conn, script, timeout=300, input=_json.dumps(payload))
+    finally:
+        conn.close()
+    if r.exit_status != 0:
+        raise DeployError(f"Windows-Deployment fehlgeschlagen: {(r.stderr or r.stdout).strip()[-1500:]}")
+    return r.stdout.strip()
+
+
+HANDLERS = {"sftp": deploy_sftp, "sophos": deploy_sophos, "proxmox": deploy_proxmox, "webhook": deploy_webhook,
+            "windows": deploy_windows}
 
 
 def make_pfx(mat: dict, password: str, name: str) -> bytes:

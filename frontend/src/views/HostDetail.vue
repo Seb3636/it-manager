@@ -41,6 +41,7 @@ watch(hours, loadMetrics)
 watch(() => store.hosts[props.id]?.last_seen, (n, o) => { if (o && n !== o) load() })
 
 const snap = computed(() => host.value?.snapshot || {})
+const isWin = computed(() => host.value?.platform === 'windows')
 const containers = computed(() => snap.value.docker?.containers || [])
 const projects = computed(() => {
   const g = {}
@@ -130,12 +131,13 @@ watch(tab, t => { if (t === 'settings') editForm() })
 function editForm() {
   const h = host.value
   form.value = { name: h.name, address: h.address, port: h.port, credential_id: h.credential_id, tags: [...h.tags],
-    description: h.description, monitor_mode: h.monitor_mode }
+    description: h.description, monitor_mode: h.monitor_mode, platform: h.platform || 'linux' }
 }
 async function saveHost() { await put(`/hosts/${props.id}`, form.value); toast('Gespeichert', 'success'); load() }
 async function test() {
   const r = await act('test', () => post(`/hosts/${props.id}/test`))
-  output.value = { title: 'Verbindungstest', text: `${r.output}\n\nsudo: ${r.sudo ? 'OK' : 'NICHT möglich – ' + (r.sudo_error || '')}` }
+  output.value = { title: 'Verbindungstest', text: `${r.output}\n\n${r.platform === 'windows' ? 'Administrator' : 'sudo'}: ${r.sudo ? 'OK' : 'NICHT möglich – ' + (r.sudo_error || '')}` }
+  load()
 }
 async function installAgent() {
   const r = await act('agent', () => post(`/hosts/${props.id}/agent/install`))
@@ -193,8 +195,10 @@ const fmtVal = fmtValue
 const histUptime = computed(() => checkHist.value.length ? Math.round(checkHist.value.filter(h => h.status === 'ok').length / checkHist.value.length * 1000) / 10 : null)
 
 const tabs = computed(() => [
-  ['overview', 'Übersicht'], ['checks', `Checks${checkRows.value.length ? ` (${checkRows.value.length})` : ''}`], ['docker', `Docker (${containers.value.length})`],
-  ...(can('operator') ? [['services', 'Dienste'], ['logs', 'Logs'], ['updates', 'Updates'], ['exec', 'Befehl'], ['terminal', 'Terminal']] : []),
+  ['overview', 'Übersicht'], ['checks', `Checks${checkRows.value.length ? ` (${checkRows.value.length})` : ''}`],
+  ...(isWin.value && !containers.value.length ? [] : [['docker', `Docker (${containers.value.length})`]]),
+  ...(can('operator') ? [['services', 'Dienste'], ['logs', isWin.value ? 'Ereignisanzeige' : 'Logs'], ['updates', 'Updates'],
+    ['exec', isWin.value ? 'PowerShell' : 'Befehl'], ['terminal', 'Terminal']] : []),
   ...(can('admin') ? [['settings', 'Einstellungen']] : []),
 ])
 </script>
@@ -235,13 +239,13 @@ const tabs = computed(() => [
           <table>
             <tr><td class="muted">Hostname</td><td>{{ snap.hostname }}</td></tr>
             <tr><td class="muted">Betriebssystem</td><td>{{ snap.os }}</td></tr>
-            <tr><td class="muted">Kernel</td><td>{{ snap.kernel }} ({{ snap.arch }})</td></tr>
+            <tr><td class="muted">{{ isWin ? 'Build' : 'Kernel' }}</td><td>{{ snap.kernel }} ({{ snap.arch }})</td></tr>
             <tr><td class="muted">CPU</td><td>{{ snap.cpu_model }}</td></tr>
             <tr><td class="muted">Updates</td><td>
               <span v-if="snap.updates?.count" class="badge warn">{{ snap.updates.count }} ausstehend</span><span v-else>keine</span>
               <span v-if="snap.updates?.security" class="badge crit">{{ snap.updates.security }} Security</span>
               <span v-if="snap.updates?.reboot_required" class="badge crit">Neustart nötig</span></td></tr>
-            <tr><td class="muted">Fehlgeschl. Dienste</td><td>
+            <tr><td class="muted">{{ isWin ? 'Gestoppte Autostart-Dienste' : 'Fehlgeschl. Dienste' }}</td><td>
               <span v-for="u in snap.failed_units" :key="u" class="badge crit">{{ u }}</span>
               <span v-if="!snap.failed_units?.length" class="muted">keine</span></td></tr>
             <tr v-if="host.description"><td class="muted">Beschreibung</td><td>{{ host.description }}</td></tr>
@@ -361,10 +365,11 @@ const tabs = computed(() => [
         <label class="check"><input v-model="svcFailedOnly" type="checkbox" /> nur fehlgeschlagene</label>
       </div>
       <div v-if="services.length" class="card table-wrap"><table>
-        <thead><tr><th>Unit</th><th>Status</th><th>Beschreibung</th><th></th></tr></thead>
+        <thead><tr><th>{{ isWin ? 'Dienst' : 'Unit' }}</th><th>Status</th><th>{{ isWin ? 'Anzeigename' : 'Beschreibung' }}</th><th></th></tr></thead>
         <tr v-for="s in filteredServices" :key="s.unit">
           <td class="mono small">{{ s.unit }}</td>
-          <td><span class="badge" :class="s.active === 'active' ? 'ok' : s.active === 'failed' ? 'crit' : ''">{{ s.active }} / {{ s.sub }}</span></td>
+          <td><span class="badge" :class="s.active === 'active' ? 'ok' : s.active === 'failed' ? 'crit' : ''">{{ isWin ? s.sub : `${s.active} / ${s.sub}` }}</span>
+            <span v-if="isWin" class="muted small"> {{ s.load }}</span></td>
           <td class="small muted">{{ s.description }}</td>
           <td class="right nowrap">
             <button class="sm" @click="svc(s, 'status')">Status</button>
@@ -379,7 +384,9 @@ const tabs = computed(() => [
     <!-- LOGS -->
     <template v-if="tab === 'logs'">
       <div class="row mb">
-        <input v-model="journal.unit" placeholder="Unit (optional, z.B. nginx)" style="max-width:240px" />
+        <select v-if="isWin" v-model="journal.unit" style="width:auto"><option value="">System + Anwendung</option><option>System</option>
+          <option>Application</option><option>Security</option><option>Setup</option><option>Microsoft-Windows-PowerShell/Operational</option></select>
+        <input v-else v-model="journal.unit" placeholder="Unit (optional, z.B. nginx)" style="max-width:240px" />
         <select v-model="journal.priority" style="width:auto"><option value="">Alle Prioritäten</option><option value="3">Fehler+</option><option value="4">Warnungen+</option></select>
         <select v-model.number="journal.lines" style="width:auto"><option :value="100">100</option><option :value="200">200</option><option :value="1000">1000</option></select>
         <button class="primary" :disabled="busy === 'journal'" @click="loadJournal"><span v-if="busy === 'journal'" class="spin"></span>Laden</button>
@@ -390,7 +397,7 @@ const tabs = computed(() => [
     <!-- UPDATES -->
     <template v-if="tab === 'updates'">
       <div class="row mb">
-        <button @click="updates('refresh')">Paketlisten aktualisieren</button>
+        <button @click="updates('refresh')">{{ isWin ? 'Nach Updates suchen' : 'Paketlisten aktualisieren' }}</button>
         <button class="primary" @click="updates('upgrade')">Alle Updates installieren</button>
         <button @click="updates('security')">Nur Sicherheitsupdates</button>
         <button v-if="can('admin')" class="danger" @click="updates('reboot')">Neustart (in 1 min)</button>
@@ -402,24 +409,29 @@ const tabs = computed(() => [
       </div>
       <div class="card">
         <h2>{{ snap.updates?.count ?? '?' }} ausstehende Pakete <span v-if="snap.updates?.reboot_required" class="badge crit">Neustart erforderlich</span></h2>
-        <p class="hint">Der Agent prüft stündlich und nach jeder Paketänderung. Nach „Paketlisten aktualisieren“ erscheinen neue Updates mit der nächsten Prüfung.
+        <p v-if="isWin" class="hint">Windows Update wird alle 2 Stunden im Hintergrund durchsucht (geplante Aufgabe als SYSTEM)<template v-if="snap.updates?.scanned">,
+          zuletzt {{ dayTitle(snap.updates.scanned) }}</template>. Installation läuft ebenfalls als SYSTEM – auch wenn die SSH-Verbindung abreißt.
+          <span v-if="snap.updates?.scan_error" style="color:var(--crit)"> Letzte Suche fehlgeschlagen: {{ snap.updates.scan_error }}</span></p>
+        <p v-else class="hint">Der Agent prüft stündlich und nach jeder Paketänderung. Nach „Paketlisten aktualisieren“ erscheinen neue Updates mit der nächsten Prüfung.
           Release-Daten stammen aus dem Changelog des Pakets und werden nach und nach im Hintergrund ermittelt (nicht jede Paketquelle stellt einen bereit).</p>
         <template v-if="snap.updates?.items">
           <input v-if="snap.updates.items.length > 8" v-model="updQuery" placeholder="Paket oder Quelle suchen…" style="max-width:260px" class="mb" />
           <div class="table-wrap"><table>
             <thead><tr>
-              <th class="click" @click="sortBy('name')">Paket{{ sortMark('name') }}</th>
-              <th>Installierte Version</th><th>Neue Version</th>
-              <th class="click nowrap" @click="sortBy('installed')">Installiert am{{ sortMark('installed') }}</th>
+              <th class="click" @click="sortBy('name')">{{ isWin ? 'Update' : 'Paket' }}{{ sortMark('name') }}</th>
+              <th v-if="!isWin">Installierte Version</th><th>{{ isWin ? 'KB' : 'Neue Version' }}</th>
+              <th v-if="isWin" class="click nowrap" @click="sortBy('size')">Größe{{ sortMark('size') }}</th>
+              <th v-else class="click nowrap" @click="sortBy('installed')">Installiert am{{ sortMark('installed') }}</th>
               <th class="click nowrap" @click="sortBy('released')">Release neue Version{{ sortMark('released') }}</th>
               <th class="click nowrap" @click="sortBy('seen')" title="Seit wann das Update auf diesem Host angeboten wird">Verfügbar seit{{ sortMark('seen') }}</th>
               <th class="click" @click="sortBy('security')">Quelle{{ sortMark('security') }}</th>
             </tr></thead>
             <tr v-for="i in updItems" :key="i.name + i.arch">
-              <td><strong class="mono">{{ i.name }}</strong></td>
-              <td class="mono small">{{ i.current || '–' }}</td>
-              <td class="mono small" style="color:var(--ok)">{{ i.new }}</td>
-              <td class="small nowrap" :title="dayTitle(i.installed)">{{ day(i.installed) }}</td>
+              <td><strong :class="{ mono: !isWin }">{{ i.name }}</strong></td>
+              <td v-if="!isWin" class="mono small">{{ i.current || '–' }}</td>
+              <td class="mono small" style="color:var(--ok)">{{ i.new || '–' }}</td>
+              <td v-if="isWin" class="small nowrap">{{ i.size ? bytes(i.size) : '–' }}</td>
+              <td v-else class="small nowrap" :title="dayTitle(i.installed)">{{ day(i.installed) }}</td>
               <td class="small nowrap" :title="dayTitle(i.released)">
                 <template v-if="i.released">{{ day(i.released) }}</template>
                 <span v-else-if="!('released' in i)" class="muted" title="wird ermittelt">…</span>
@@ -442,8 +454,9 @@ const tabs = computed(() => [
     <template v-if="tab === 'exec'">
       <div class="card">
         <div class="form">
-          <textarea v-model="execCmd.command" class="code" style="min-height:100px" placeholder="z.B. df -h; free -m" @keydown.ctrl.enter="exec"></textarea>
-          <div class="row"><label class="check"><input v-model="execCmd.sudo" type="checkbox" /> sudo</label>
+          <textarea v-model="execCmd.command" class="code" style="min-height:100px"
+            :placeholder="isWin ? 'z.B. Get-Volume; Get-Service | Where-Object Status -eq Stopped' : 'z.B. df -h; free -m'" @keydown.ctrl.enter="exec"></textarea>
+          <div class="row"><label v-if="!isWin" class="check"><input v-model="execCmd.sudo" type="checkbox" /> sudo</label>
             <button class="primary" :disabled="busy === 'exec' || !execCmd.command" @click="exec"><span v-if="busy === 'exec'" class="spin"></span>Ausführen (Strg+Enter)</button></div>
         </div>
         <div v-if="execOut" class="col mt">
@@ -466,6 +479,8 @@ const tabs = computed(() => [
             <label class="field"><span>Name</span><input v-model="form.name" /></label>
             <label class="field"><span>Adresse</span><input v-model="form.address" /></label>
             <label class="field"><span>Port</span><input v-model.number="form.port" type="number" /></label>
+            <label class="field"><span>Betriebssystem</span><select v-model="form.platform"><option value="auto">automatisch erkennen</option>
+              <option value="linux">Linux</option><option value="windows">Windows</option></select></label>
             <label class="field"><span>SSH-Zugang</span><select v-model="form.credential_id"><option :value="null">–</option>
               <option v-for="c in credentials" :key="c.id" :value="c.id">{{ c.name }} ({{ c.username }})</option></select></label>
             <label class="field full"><span>Tags</span><TagInput v-model="form.tags" /></label>
@@ -478,7 +493,9 @@ const tabs = computed(() => [
         <div class="col" style="gap:16px">
           <div class="card">
             <h2>Monitoring-Agent</h2>
-            <p class="muted small">Der Agent (Python, ohne Abhängigkeiten) liefert alle 10 s Live-Metriken, Docker- und Dienststatus. Installation per SSH als systemd-Dienst.</p>
+            <p v-if="isWin" class="muted small">Der Windows-Agent (PowerShell, ohne Zusatzsoftware) liefert alle 10 s Live-Metriken, Dienst- und Updatestatus.
+              Installation per SSH als geplante Aufgabe <code>\ITManager\Agent</code> (läuft als SYSTEM, startet mit Windows, aktualisiert sich selbst).</p>
+            <p v-else class="muted small">Der Agent (Python, ohne Abhängigkeiten) liefert alle 10 s Live-Metriken, Docker- und Dienststatus. Installation per SSH als systemd-Dienst.</p>
             <p v-if="host.agent_installed" class="small">Installiert · Version {{ host.agent_version || '?' }}</p>
             <div class="row">
               <button class="primary" :disabled="busy === 'agent'" @click="installAgent"><span v-if="busy === 'agent'" class="spin"></span>{{ host.agent_installed ? 'Neu installieren / aktualisieren' : 'Agent installieren' }}</button>
@@ -500,7 +517,8 @@ const tabs = computed(() => [
 
     <Modal v-if="output" :title="output.title" size="xwide" @close="output = null"><pre style="max-height:70vh">{{ output.text }}</pre></Modal>
     <Modal v-if="boot" title="Öffentlichen Schlüssel hinterlegen" @close="boot = null">
-      <p class="muted small">Einmaliger Login mit Passwort, um den Schlüssel des zugewiesenen SSH-Zugangs in <code>authorized_keys</code> einzutragen. Das Passwort wird nicht gespeichert.</p>
+      <p class="muted small">Einmaliger Login mit Passwort, um den Schlüssel des zugewiesenen SSH-Zugangs in <code>authorized_keys</code> einzutragen
+        (Windows-Administratoren: <code>C:\ProgramData\ssh\administrators_authorized_keys</code>, inkl. passender Rechte). Das Passwort wird nicht gespeichert.</p>
       <div class="form">
         <label class="field"><span>Benutzer</span><input v-model="boot.username" /></label>
         <label class="field"><span>Passwort</span><input v-model="boot.password" type="password" /></label>

@@ -87,7 +87,8 @@ async def import_items(data: ImportIn, db: Session = Depends(get_db), user=Depen
                 if cred and not db.get(Credential, cred):
                     raise ValueError("SSH-Zugang nicht gefunden")
                 h = Host(name=name, address=ip, port=22, credential_id=cred, tags=tags,
-                         description=it.get("description"), monitor_mode="ssh" if cred else "none")
+                         description=it.get("description"), monitor_mode="ssh" if cred else "none",
+                         platform=it.get("platform") if it.get("platform") in ("linux", "windows") else "auto")
                 db.add(h)
                 db.commit()
                 if cred:

@@ -103,7 +103,7 @@ async def run(host: Host, command: str, sudo: bool = False, timeout: int = 120,
             conn.close()
 
 
-INTERPRETERS = {"bash": "bash", "sh": "sh", "python3": "python3", "perl": "perl"}
+INTERPRETERS = {"bash": "bash", "sh": "sh", "python3": "python3", "perl": "perl", "powershell": "pwsh -NoProfile -File"}
 
 
 async def run_script(host: Host, content: str, interpreter: str = "bash", sudo: bool = False,

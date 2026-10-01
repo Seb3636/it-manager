@@ -59,6 +59,25 @@ find "$DEST" -name 'etc-*.tar.gz' -mtime +30 -delete
 ls -lh "$DEST"
 ` },
   'Journal verkleinern': { interpreter: 'bash', sudo: true, content: 'journalctl --vacuum-time=14d\njournalctl --disk-usage\n' },
+  'Windows: Datenträger-Report': { interpreter: 'powershell', sudo: false, content: `# läuft auf Windows-Hosts als SYSTEM
+Get-Volume | Where-Object DriveLetter | Sort-Object DriveLetter |
+  Format-Table DriveLetter, FileSystemLabel, FileSystem,
+    @{n='Größe GB';e={[math]::Round($_.Size/1GB,1)}}, @{n='Frei GB';e={[math]::Round($_.SizeRemaining/1GB,1)}},
+    @{n='Frei %';e={[math]::Round($_.SizeRemaining/$_.Size*100)}} -AutoSize | Out-String -Width 200
+` },
+  'Windows: Temp & Update-Cache aufräumen': { interpreter: 'powershell', sudo: true, content: `$before = (Get-PSDrive C).Free
+Remove-Item "$env:WINDIR\\Temp\\*" -Recurse -Force -ErrorAction SilentlyContinue
+Stop-Service wuauserv -Force
+Remove-Item "$env:WINDIR\\SoftwareDistribution\\Download\\*" -Recurse -Force -ErrorAction SilentlyContinue
+Start-Service wuauserv
+Dism.exe /Online /Cleanup-Image /StartComponentCleanup
+$freed = ((Get-PSDrive C).Free - $before) / 1GB
+"Freigegeben: {0:N2} GB" -f $freed
+` },
+  'Windows: gestoppte Autostart-Dienste starten': { interpreter: 'powershell', sudo: true, content: `$svc = Get-CimInstance Win32_Service -Filter "StartMode='Auto' AND State='Stopped'" | Where-Object { $_.ExitCode -ne 0 }
+foreach ($s in $svc) { "Starte $($s.Name) ($($s.DisplayName))"; Start-Service -Name $s.Name -ErrorAction Continue }
+if (-not $svc) { 'Alle Autostart-Dienste laufen.' }
+` },
   'Python-Beispiel': { interpreter: 'python3', sudo: false, content: `import os, platform
 print(platform.node(), platform.platform())
 print("Hostname laut Verwaltung:", os.environ.get("ITM_HOST"))
@@ -107,14 +126,14 @@ function tab(e) {
   <div class="grid" style="grid-template-columns: minmax(220px, 280px) 1fr">
     <div class="card" style="padding:8px">
       <div v-for="s in scripts" :key="s.id" class="nav"><a href="#" :class="{ 'router-link-active': cur?.id === s.id }" @click.prevent="select(s)">
-        <span class="ico">{{ s.interpreter === 'python3' ? 'py' : '$' }}</span>{{ s.name }}</a></div>
+        <span class="ico">{{ s.interpreter === 'python3' ? 'py' : s.interpreter === 'powershell' ? 'PS' : '$' }}</span>{{ s.name }}</a></div>
       <div v-if="!scripts.length" class="empty small">Noch keine Skripte</div>
     </div>
     <div v-if="cur" class="card">
       <div class="form two">
         <label class="field"><span>Name</span><input v-model="cur.name" :disabled="!can('admin')" /></label>
         <label class="field"><span>Beschreibung</span><input v-model="cur.description" :disabled="!can('admin')" /></label>
-        <label class="field"><span>Interpreter</span><select v-model="cur.interpreter" :disabled="!can('admin')"><option>bash</option><option>sh</option><option>python3</option><option>perl</option></select></label>
+        <label class="field"><span>Interpreter</span><select v-model="cur.interpreter" :disabled="!can('admin')"><option>bash</option><option>sh</option><option>python3</option><option>perl</option><option value="powershell">powershell (Windows / pwsh)</option></select></label>
         <label class="field"><span>Timeout (s)</span><input v-model.number="cur.timeout" type="number" :disabled="!can('admin')" /></label>
         <label class="check full"><input v-model="cur.sudo" type="checkbox" :disabled="!can('admin')" /> als root ausführen (sudo)</label>
         <label class="field full"><span>Inhalt <span class="hint">– Variablen: $ITM_HOST, $ITM_HOST_ID</span></span>

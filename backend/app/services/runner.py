@@ -122,7 +122,7 @@ class Progress:
 
 # ------------------------------------------------------------------ execution
 async def execute(title: str, hosts: list[Host], triggered_by: str, *, script: Script | None = None,
-                  command: str | None = None, sudo: bool = False, timeout: int = 600,
+                  command: str | dict | None = None, sudo: bool = False, timeout: int = 600,
                   job_id: int | None = None, exclusive: bool = False) -> int:
     """Starts execution in background; returns JobRun id immediately."""
     now = datetime.now(timezone.utc).isoformat()
@@ -203,12 +203,21 @@ async def _execute(run_id, hosts, script, command, sudo, timeout, job_id):
                 env = {"ITM_HOST": h.name, "ITM_HOST_ID": h.id}
                 from .monitor import self_host_id
                 guard = h.id == self_host_id()
-                if script:
+                platform = h.platform or "linux"
+                cmd = command.get(platform) if isinstance(command, dict) else command
+                if platform == "windows":
+                    from . import windows
+                    if script and script.interpreter != "powershell":
+                        raise RuntimeError("Auf Windows-Hosts laufen nur PowerShell-Skripte (Interpreter „powershell“)")
+                    res = await windows.run_detached(h, _tag(run_id, h.id), script.content if script else cmd,
+                                                     timeout=script.timeout if script else timeout, env=env,
+                                                     on_chunk=hr.chunk, on_pid=hr.pid)
+                elif script:
                     res = await run_detached(h, _tag(run_id, h.id), script=script.content, interpreter=script.interpreter,
                                              sudo=script.sudo, timeout=script.timeout, env=env,
                                              on_chunk=hr.chunk, on_pid=hr.pid, self_guard=guard)
                 else:
-                    res = await run_detached(h, _tag(run_id, h.id), command=command, sudo=sudo, timeout=timeout,
+                    res = await run_detached(h, _tag(run_id, h.id), command=cmd, sudo=sudo, timeout=timeout,
                                              env=env, on_chunk=hr.chunk, on_pid=hr.pid, self_guard=guard)
             except Exception as e:  # noqa: BLE001
                 from ..sshutil import Result
@@ -278,8 +287,12 @@ async def _resume(jr: JobRun):
         _busy[host.id] = jr.id
         try:
             log.info("Verbinde Lauf %s auf %s erneut (pid %s)", jr.id, host.name, cur["pid"])
-            res = await reattach(host, cur.get("tag") or _tag(jr.id, host.id), cur["pid"], bool(cur.get("sudo", True)),
-                                 on_chunk=hr.chunk)
+            if (host.platform or "linux") == "windows":
+                from . import windows
+                res = await windows.reattach(host, cur["pid"], on_chunk=hr.chunk)
+            else:
+                res = await reattach(host, cur.get("tag") or _tag(jr.id, host.id), cur["pid"], bool(cur.get("sudo", True)),
+                                     on_chunk=hr.chunk)
         except (SSHError, OSError) as e:
             res = Result(-1, cur.get("stdout", ""), f"Wiederverbinden fehlgeschlagen: {e}")
         finally:

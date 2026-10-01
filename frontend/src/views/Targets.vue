@@ -8,15 +8,17 @@ const items = ref([])
 const hosts = ref([])
 const edit = ref(null)
 const TYPES = {
-  sftp: 'Linux (SFTP/SSH)', sophos: 'Sophos Firewall (XGS/XG)', proxmox: 'Proxmox VE', webhook: 'Webhook',
+  sftp: 'Linux (SFTP/SSH)', windows: 'Windows (IIS / Zertifikatsspeicher / Dateien)', sophos: 'Sophos Firewall (XGS/XG)', proxmox: 'Proxmox VE', webhook: 'Webhook',
 }
 const DEFAULTS = {
   sftp: { directory: '/etc/ssl/itm', cert_mode: '644', key_mode: '600', owner: 'root:root', sudo: true, post_command: 'systemctl reload nginx' },
   sophos: { url: 'https://firewall.example.local:4444', username: 'api-user', verify_tls: false },
   proxmox: { url: 'https://pve.example.local:8006', node: 'pve', token_id: 'root@pam!itm', verify_tls: false },
   webhook: { url: '', verify_tls: true, include_key: true },
+  windows: { import_store: true, iis_site: '', iis_port: 443, iis_hostname: '', iis_sni: true, rdp: false, directory: '', formats: [], remove_old: true, post_command: '' },
 }
-const SECRETS = { sophos: ['password'], proxmox: ['token_secret'], webhook: ['auth_header'], sftp: [] }
+const SECRETS = { sophos: ['password'], proxmox: ['token_secret'], webhook: ['auth_header'], sftp: [], windows: ['pfx_password'] }
+const winHosts = () => hosts.value.filter(h => h.platform === 'windows')
 
 async function load() { items.value = await get('/targets'); hosts.value = await get('/hosts') }
 onMounted(load)
@@ -50,7 +52,8 @@ const hostName = id => hosts.value.find(h => h.id === id)?.name
       <tr v-for="t in items" :key="t.id">
         <td><strong>{{ t.name }}</strong></td>
         <td><span class="badge">{{ TYPES[t.type] }}</span></td>
-        <td class="small mono">{{ t.type === 'sftp' ? `${hostName(t.host_id) || '?'}:${t.config.directory || ''}` : t.config.url }}</td>
+        <td class="small mono">{{ t.type === 'sftp' ? `${hostName(t.host_id) || '?'}:${t.config.directory || ''}`
+          : t.type === 'windows' ? [hostName(t.host_id) || '?', t.config.iis_site && `IIS ${t.config.iis_site}`, t.config.rdp && 'RDP', t.config.directory].filter(Boolean).join(' · ') : t.config.url }}</td>
         <td class="right nowrap" v-if="can('admin')"><button class="sm" @click="open(t)">Bearbeiten</button> <button class="sm danger" @click="remove(t)">Löschen</button></td>
       </tr>
       <tr v-if="!items.length"><td colspan="4" class="empty">Noch keine Ziele</td></tr>
@@ -72,6 +75,28 @@ const hostName = id => hosts.value.find(h => h.id === id)?.name
         <label class="field"><span>Rechte Zertifikat</span><input v-model="edit.config.cert_mode" class="mono" /></label>
         <label class="field"><span>Rechte Schlüssel</span><input v-model="edit.config.key_mode" class="mono" /></label>
         <label class="field full"><span>Befehl nach Deployment (optional)</span><input v-model="edit.config.post_command" class="mono" placeholder="systemctl reload nginx" /></label>
+      </template>
+
+      <template v-if="edit.type === 'windows'">
+        <label class="field full"><span>Windows-Host (verwendet dessen SSH-Zugang, Administrator nötig)</span>
+          <select v-model="edit.host_id" required><option v-for="h in winHosts()" :key="h.id" :value="h.id">{{ h.name }} ({{ h.address }})</option></select>
+          <span v-if="!winHosts().length" class="hint">Noch kein Host mit Betriebssystem „Windows“ – unter Hosts anlegen.</span></label>
+        <label class="check full"><input v-model="edit.config.import_store" type="checkbox" /> In den Zertifikatsspeicher des Computers importieren (LocalMachine\My)</label>
+        <label class="field"><span>IIS-Site (optional)</span><input v-model="edit.config.iis_site" placeholder="Default Web Site" /></label>
+        <label class="field"><span>HTTPS-Port</span><input v-model.number="edit.config.iis_port" type="number" /></label>
+        <label class="field"><span>Hostname der Bindung (optional)</span><input v-model="edit.config.iis_hostname" placeholder="www.firma.de" /></label>
+        <label class="check" style="align-self:end"><input v-model="edit.config.iis_sni" type="checkbox" /> SNI (mehrere Zertifikate auf Port 443)</label>
+        <label class="check full"><input v-model="edit.config.rdp" type="checkbox" /> Als Remotedesktop-Zertifikat setzen (RDP)</label>
+        <label class="field full"><span>Zusätzlich als Dateien ablegen in (optional)</span><input v-model="edit.config.directory" class="mono" placeholder="C:\Certs" /></label>
+        <div v-if="edit.config.directory" class="field full"><span>Formate</span><div class="row">
+          <label class="check"><input v-model="edit.config.formats" type="checkbox" value="pem" /> PEM (.crt, .key, .chain.pem, .fullchain.pem)</label>
+          <label class="check"><input v-model="edit.config.formats" type="checkbox" value="pfx" /> PFX</label></div></div>
+        <label v-if="edit.config.formats?.includes('pfx')" class="field full"><span>Passwort für die PFX-Datei{{ edit.secret_keys?.includes('pfx_password') ? ' (gesetzt)' : '' }}</span>
+          <input v-model="edit.secrets.pfx_password" type="password" placeholder="leer = ohne Passwort" /></label>
+        <label class="check full"><input v-model="edit.config.remove_old" type="checkbox" /> Vorherige Version aus dem Zertifikatsspeicher entfernen</label>
+        <label class="field full"><span>PowerShell danach (optional)</span><input v-model="edit.config.post_command" class="mono" placeholder="Restart-Service W3SVC" /></label>
+        <p class="hint full">IIS-Bindung wird angelegt, falls sie fehlt, sonst wird nur das Zertifikat getauscht. Schlüsseldateien sind nur für Administratoren/SYSTEM lesbar.
+          Site, Hostname und Ordner lassen sich pro Zertifikat überschreiben.</p>
       </template>
 
       <template v-if="edit.type === 'sophos'">

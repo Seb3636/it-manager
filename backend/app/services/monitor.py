@@ -49,6 +49,7 @@ def host_summary(h: Host) -> dict:
     return {
         "id": h.id, "name": h.name, "address": h.address, "status": h.status, "tags": h.tags or [],
         "monitor_mode": h.monitor_mode, "last_seen": h.last_seen, "last_error": h.last_error,
+        "platform": h.platform or "linux",
         "os": s.get("os"), "cpu": s.get("cpu"), "mem": (s.get("mem") or {}).get("percent"),
         "disk": max((d["percent"] for d in disks), default=None), "load": (s.get("load") or [None])[0],
         "uptime": s.get("uptime"), "net": s.get("net"),
@@ -109,12 +110,26 @@ async def poll_ssh(host: Host):
     try:
         conn = await connect(host, timeout=10)
         try:
-            r = await asyncio.wait_for(conn.run("python3 - --once", input=AGENT_FILE.read_text(), check=False), 60)
+            platform = host.platform or "linux"
+            if platform == "auto":
+                from . import windows
+                platform = await windows.detect_platform(conn)
+                with session() as db:
+                    h = db.get(Host, host.id)
+                    h.platform = platform
+                    db.commit()
+                host.platform = platform
+            if platform == "windows":
+                from . import windows
+                snap = await windows.collect(host, conn)
+            else:
+                r = await asyncio.wait_for(conn.run("python3 - --once", input=AGENT_FILE.read_text(), check=False), 60)
+                if r.exit_status != 0:
+                    raise SSHError(f"Agent-Snapshot fehlgeschlagen (python3 vorhanden?): {str(r.stderr)[-300:]}")
+                snap = json.loads(str(r.stdout))
         finally:
             conn.close()
-        if r.exit_status != 0:
-            raise SSHError(f"Agent-Snapshot fehlgeschlagen (python3 vorhanden?): {str(r.stderr)[-300:]}")
-        await ingest(host.id, json.loads(str(r.stdout)), "ssh")
+        await ingest(host.id, snap, "ssh")
     except Exception as e:  # noqa: BLE001
         await mark_offline(host.id, str(e))
     finally:
@@ -176,6 +191,26 @@ WantedBy=multi-user.target
 
 async def install_agent(host: Host, server_url: str, verify_tls: bool = True) -> str:
     token = secrets.token_urlsafe(32)
+    if (host.platform or "linux") == "auto":
+        from . import windows
+        conn = await connect(host)
+        try:
+            host.platform = await windows.detect_platform(conn)
+        finally:
+            conn.close()
+        with session() as db:
+            db.get(Host, host.id).platform = host.platform
+            db.commit()
+    if (host.platform or "linux") == "windows":
+        from . import windows
+        out = await windows.install_agent(host, {"url": server_url, "token": token, "interval": AGENT_INTERVAL,
+                                                 "verify_tls": verify_tls})
+        with session() as db:
+            h = db.get(Host, host.id)
+            h.agent_token_hash = token_hash(token)
+            h.monitor_mode = "agent"
+            db.commit()
+        return out
     cfg = json.dumps({"url": server_url, "token": token, "interval": AGENT_INTERVAL, "verify_tls": verify_tls})
     agent_src = AGENT_FILE.read_text()
     script = f"""set -e
@@ -206,6 +241,15 @@ echo installed
 
 
 async def uninstall_agent(host: Host) -> str:
+    if (host.platform or "linux") == "windows":
+        from . import windows
+        out = await windows.uninstall_agent(host)
+        with session() as db:
+            h = db.get(Host, host.id)
+            h.agent_token_hash = None
+            h.monitor_mode = "ssh"
+            db.commit()
+        return out
     r = await run(host, "systemctl disable --now itm-agent 2>/dev/null; rm -f /etc/systemd/system/itm-agent.service "
                         "/usr/local/bin/itm-agent.py /etc/itm-agent.conf; systemctl daemon-reload; echo removed",
                   sudo=True)

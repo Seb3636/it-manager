@@ -42,7 +42,7 @@ const hosts = computed(() => Object.values(store.hosts)
 
 function openAdd() {
   form.value = { name: '', address: '', port: 22, credential_id: credentials.value[0]?.id ?? null, tags: [], description: '',
-    monitor_mode: 'ssh', install_agent: false }
+    monitor_mode: 'ssh', install_agent: false, platform: 'auto' }
   showAdd.value = true
 }
 async function save() {
@@ -103,7 +103,7 @@ async function runCmd() {
           <td><strong>{{ h.name }}</strong> <Activity :host-id="h.id" /><div class="muted small">{{ h.os }}</div></td>
           <td class="mono small">{{ h.address }}</td>
           <td><Tag v-for="t in h.tags" :key="t" :name="t" /></td>
-          <td><span class="badge">{{ h.monitor_mode }}</span></td>
+          <td class="nowrap"><span class="badge">{{ h.monitor_mode }}</span> <span v-if="h.platform === 'windows'" class="badge" title="Windows">⊞ Win</span></td>
           <td><Bar :value="h.cpu" /></td>
           <td><Bar :value="h.mem" /></td>
           <td><Bar :value="h.disk" :warn="80" /></td>
@@ -126,7 +126,17 @@ async function runCmd() {
     <form class="form two" @submit.prevent="save">
       <label class="field"><span>Name</span><input v-model="form.name" required /></label>
       <label class="field"><span>Adresse (IP/DNS)</span><input v-model="form.address" required /></label>
+      <label class="field"><span>Betriebssystem</span><select v-model="form.platform">
+        <option value="auto">automatisch erkennen</option><option value="linux">Linux</option><option value="windows">Windows</option></select></label>
       <label class="field"><span>SSH-Port</span><input v-model.number="form.port" type="number" /></label>
+      <div v-if="form.platform === 'windows'" class="full card" style="background:var(--bg);padding:10px 12px">
+        <strong class="small">Windows vorbereiten (einmalig, PowerShell als Administrator):</strong>
+        <pre class="small" style="margin:6px 0">Add-WindowsCapability -Online -Name OpenSSH.Server~~~~0.0.1.0
+Set-Service sshd -StartupType Automatic; Start-Service sshd
+New-NetFirewallRule -Name sshd -DisplayName 'OpenSSH Server' -Protocol TCP -LocalPort 22 -Action Allow</pre>
+        <span class="hint">Zugang mit einem Administrator-Konto (lokal oder Domäne, z.B. <code>FIRMA\itm-admin</code>). Schlüssel lassen sich danach unter
+          Einstellungen → „Schlüssel per Passwort hinterlegen“ eintragen. Updates, Dienste und der Agent laufen als SYSTEM über geplante Aufgaben.</span>
+      </div>
       <label class="field"><span>SSH-Zugang</span>
         <select v-model="form.credential_id"><option :value="null">– keiner –</option>
           <option v-for="c in credentials" :key="c.id" :value="c.id">{{ c.name }} ({{ c.username }})</option></select>
@@ -136,7 +146,7 @@ async function runCmd() {
       <label class="field full"><span>Monitoring</span>
         <select v-model="form.monitor_mode"><option value="ssh">Agentless (SSH-Polling alle 30s)</option><option value="none">Kein Monitoring</option></select>
       </label>
-      <label class="check full"><input v-model="form.install_agent" type="checkbox" /> Agent direkt installieren (Live-Metriken alle 10s, benötigt sudo)</label>
+      <label class="check full"><input v-model="form.install_agent" type="checkbox" /> Agent direkt installieren (Live-Metriken alle 10s, benötigt sudo bzw. Administrator)</label>
       <p v-if="!credentials.length" class="hint full">Tipp: Lege zuerst unter <router-link to="/integrations/ssh">SSH-Zugänge</router-link> einen Schlüssel an.</p>
     </form>
     <template #foot><button @click="showAdd = false">Abbrechen</button><button class="primary" @click="save">Speichern</button></template>

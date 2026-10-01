@@ -190,6 +190,14 @@ function dl(fmt) {
           <label class="check"><input v-model="dep.options.upload_ca" type="checkbox" /> Aussteller-CA(s) hochladen</label>
           <p class="hint full">Nicht nötig für Let's Encrypt – die Sophos bringt ISRG Root X1/X2 und alle LE-Zwischenzertifikate mit. Nur für andere CAs aktivieren.</p>
         </template>
+        <template v-if="target?.type === 'windows'">
+          <p class="hint full">Leer = Standard des Ziels. So lässt sich ein Ziel (ein Server) für mehrere Zertifikate/Sites verwenden.</p>
+          <label class="field"><span>IIS-Site</span><input v-model="dep.options.iis_site" :placeholder="target.config.iis_site || '– keine –'" /></label>
+          <label class="field"><span>Hostname der Bindung</span><input v-model="dep.options.iis_hostname" :placeholder="target.config.iis_hostname || cert.domains[0]" /></label>
+          <label class="field"><span>Ordner für Dateien</span><input v-model="dep.options.directory" class="mono" :placeholder="target.config.directory" /></label>
+          <label class="field"><span>Dateiname-Basis</span><input v-model="dep.options.filename" class="mono" :placeholder="cert.domains[0].replace('*', 'wildcard')" /></label>
+          <label class="field full"><span>PowerShell danach (überschreibt Ziel-Standard)</span><input v-model="dep.options.post_command" class="mono" :placeholder="target.config.post_command" /></label>
+        </template>
         <template v-if="target?.type === 'proxmox'">
           <label class="field"><span>Node(s) (leer = Ziel-Standard)</span><input v-model="dep.options.node" :placeholder="target.config.node" /></label>
         </template>

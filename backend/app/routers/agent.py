@@ -29,9 +29,15 @@ async def report(request: Request):
         raise HTTPException(401, "Unbekannter Agent")
     snap = await request.json()
     await monitor.ingest(host.id, snap, "agent")
+    if snap.get("platform") == "windows":
+        from ..services import windows
+        return {"ok": True, "interval": monitor.AGENT_INTERVAL, "agent_version": windows.agent_version()}
     return {"ok": True, "interval": monitor.AGENT_INTERVAL, "agent_version": agent_version()}
 
 
 @router.get("/script", response_class=PlainTextResponse)
-def script():
+def script(platform: str = "linux"):
+    if platform == "windows":
+        from ..services import windows
+        return windows.AGENT_PS.read_text()
     return AGENT_FILE.read_text()

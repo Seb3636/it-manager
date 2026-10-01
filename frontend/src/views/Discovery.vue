@@ -79,7 +79,7 @@ function onAs(r) {
 }
 
 async function doImport() {
-  const items = selected.value.map(r => ({ ip: r.ip, name: r.name, as: r.as, kind: r.kind, credential_id: r.credential_id,
+  const items = selected.value.map(r => ({ ip: r.ip, name: r.name, as: r.as, kind: r.kind, credential_id: r.credential_id, platform: r.suggest.platform,
     description: [r.snmp?.descr, r.web?.title].filter(Boolean).join(' · ').slice(0, 300) || null }))
   if (!items.length) return
   if (!confirm(`${items.length} Einträge importieren?`)) return

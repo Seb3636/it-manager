@@ -147,10 +147,15 @@ def _classify(r: dict) -> dict:
             else "server" if ports & {3389, 445, 5985} else "other"
     ssh = (r.get("ssh") or "").lower()
     linux = ssh.startswith("ssh-") and "dropbear" not in ssh and kind not in ("switch", "router", "ap", "printer", "ups", "camera")
+    windows = "windows" in ssh or (not ssh and ports & {3389, 445, 5985} and kind in ("server", "other"))
     if linux:
         as_ = "host"
         if "windows" in ssh:
-            hints.append("Windows-OpenSSH – Host-Monitoring ist für Linux gedacht")
+            kind = "server"
+            hints.append("Windows mit OpenSSH – wird als Windows-Host angelegt")
+    elif windows:
+        as_ = "ping"
+        hints.append("Windows ohne OpenSSH: für Monitoring & Verwaltung den OpenSSH-Server aktivieren, dann als Host anlegen")
     elif r.get("snmp") and kind in ("switch", "router", "firewall", "ap", "ups", "printer", "controller", "hypervisor", "server"):
         as_ = "snmp"
     else:
@@ -159,7 +164,9 @@ def _classify(r: dict) -> dict:
     m = re.search(r"(ubuntu|debian|raspbian|centos|rocky|alma|fedora|alpine|freebsd|windows)", ssh + " " + text)
     if m:
         os_hint = m.group(1).capitalize()
-    return {"as": as_, "kind": kind, "hints": hints, "os": os_hint}
+    if windows and not os_hint:
+        os_hint = "Windows"
+    return {"as": as_, "kind": kind, "hints": hints, "os": os_hint, "platform": "windows" if "windows" in ssh else "linux" if linux else None}
 
 
 def _profiles(ids: list[int], try_public: bool) -> list[dict]:

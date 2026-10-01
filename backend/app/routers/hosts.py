@@ -19,7 +19,7 @@ from ..services.runner import busy_hosts, execute
 from ..sshutil import SSHError, connect, generate_keypair, run
 
 router = APIRouter(prefix="/api", tags=["hosts"])
-NAME_RE = re.compile(r"^[A-Za-z0-9_.@:-]+$")
+NAME_RE = re.compile(r"^[A-Za-z0-9_.@:$-]+$")
 
 
 # ------------------------------------------------------------------ credentials
@@ -102,6 +102,7 @@ class HostIn(BaseModel):
     tags: list[str] = []
     description: str | None = None
     monitor_mode: str = "ssh"
+    platform: str = "auto"  # auto | linux | windows
 
 
 def _host(db: Session, hid: int) -> Host:
@@ -146,6 +147,8 @@ def update_host(hid: int, data: HostIn, db: Session = Depends(get_db), user=Depe
     for k, v in data.model_dump().items():
         if k == "monitor_mode" and v == "agent" and not h.agent_token_hash:
             continue
+        if k == "platform" and "platform" not in data.model_fields_set:
+            continue
         setattr(h, k, v)
     db.commit()
     audit(user, "host_updated", h.name)
@@ -166,13 +169,24 @@ def delete_host(hid: int, db: Session = Depends(get_db), user=Depends(require("a
 @router.post("/hosts/{hid}/test")
 async def test_host(hid: int, db: Session = Depends(get_db), _=Depends(require("operator"))):
     h = _host(db, hid)
+    from ..services import windows
     try:
+        conn = await connect(h)
+        try:
+            platform = await windows.detect_platform(conn)
+            if platform != (h.platform or "linux"):
+                h.platform = platform
+                db.commit()
+            if platform == "windows":
+                return {**await windows.test_info(conn), "platform": "windows"}
+        finally:
+            conn.close()
         r = await run(h, "uname -a; id; (command -v python3 && python3 --version) 2>&1; "
                          "command -v docker >/dev/null && echo docker: ja || echo docker: nein")
         sudo = await run(h, "true", sudo=True, timeout=15)
     except SSHError as e:
         return {"ok": False, "output": str(e)}
-    return {"ok": r.ok, "output": r.stdout + r.stderr, "sudo": sudo.ok,
+    return {"ok": r.ok, "output": r.stdout + r.stderr, "sudo": sudo.ok, "platform": "linux",
             "sudo_error": None if sudo.ok else (sudo.stderr or "sudo nicht möglich")}
 
 
@@ -208,6 +222,17 @@ async def bootstrap_key(hid: int, data: BootstrapIn, db: Session = Depends(get_d
     try:
         async with asyncssh.connect(h.address, port=h.port, username=data.username, password=data.password,
                                     known_hosts=None, client_keys=None, connect_timeout=15) as conn:
+            from ..services import windows
+            if await windows.detect_platform(conn) == "windows":
+                if h.credential.username.split("\\")[-1].lower() != data.username.split("\\")[-1].lower():
+                    raise HTTPException(400, "Unter Windows bitte mit dem Benutzer des Zugangs anmelden")
+                r = await windows.bootstrap_key(conn, pub)
+                if "ok" not in r.stdout:
+                    raise HTTPException(400, f"Fehler: {r.stderr or r.stdout}")
+                h.platform = "windows"
+                db.commit()
+                audit(user, "key_bootstrapped", h.name)
+                return {"ok": True}
             target = h.credential.username
             cmd = (f"mkdir -p ~/.ssh && chmod 700 ~/.ssh && touch ~/.ssh/authorized_keys && "
                    f"chmod 600 ~/.ssh/authorized_keys && (grep -qxF {shlex.quote(pub)} ~/.ssh/authorized_keys || "
@@ -278,7 +303,11 @@ async def host_exec(hid: int, data: ExecIn, db: Session = Depends(get_db), user=
     h = _host(db, hid)
     audit(user, "exec", h.name, data.command)
     try:
-        r = await run(h, data.command, sudo=data.sudo, timeout=data.timeout)
+        if (h.platform or "linux") == "windows":
+            from ..services import windows
+            r = await windows.run_ps(h, data.command, timeout=data.timeout)
+        else:
+            r = await run(h, data.command, sudo=data.sudo, timeout=data.timeout)
     except SSHError as e:
         raise HTTPException(400, str(e))
     return r.as_dict()
@@ -337,6 +366,12 @@ async def compose_action(hid: int, project: str, action: str, db: Session = Depe
 @router.get("/hosts/{hid}/services")
 async def list_services(hid: int, db: Session = Depends(get_db), _=Depends(require("operator"))):
     h = _host(db, hid)
+    if (h.platform or "linux") == "windows":
+        from ..services import windows
+        try:
+            return await windows.services(h)
+        except SSHError as e:
+            raise HTTPException(400, str(e))
     r = await run(h, "systemctl list-units --type=service --all --no-legend --plain --no-pager")
     services = []
     for line in r.stdout.splitlines():
@@ -355,6 +390,9 @@ async def service_action(hid: int, unit: str, action: str, db: Session = Depends
     h = _host(db, hid)
     if action != "status":
         audit(user, f"service_{action}", f"{h.name}/{unit}")
+    if (h.platform or "linux") == "windows":
+        from ..services import windows
+        return (await windows.service_action(h, unit, action)).as_dict()
     cmd = f"systemctl {action} {shlex.quote(unit)}"
     if action == "status":
         cmd = f"systemctl status --no-pager -n 50 {shlex.quote(unit)}"
@@ -366,6 +404,11 @@ async def service_action(hid: int, unit: str, action: str, db: Session = Depends
 async def journal(hid: int, unit: str = "", lines: int = 200, priority: str = "", db: Session = Depends(get_db),
                   _=Depends(require("operator"))):
     h = _host(db, hid)
+    if (h.platform or "linux") == "windows":
+        from ..services import windows
+        if unit and not re.match(r"^[\w ./,-]+$", unit):
+            raise HTTPException(400, "Ungültiger Logname")
+        return (await windows.events(h, unit, lines, priority)).as_dict()
     cmd = f"journalctl --no-pager -n {int(lines)} -o short-iso"
     if unit:
         _check_name(unit)
@@ -409,7 +452,8 @@ async def bulk_action(action: str, body: dict, db: Session = Depends(get_db), us
     labels = {"refresh": "Paketlisten aktualisieren", "upgrade": "System-Updates", "security": "Sicherheitsupdates",
               "reboot": "Neustart"}
     title = f"{labels[action]}: {hosts[0].name}" if len(hosts) == 1 else f"{labels[action]} ({len(hosts)} Hosts)"
-    run_id = await execute(title, hosts, user.username, command=UPDATE_CMDS[action],
+    from ..services.windows import UPDATE_SCRIPTS
+    run_id = await execute(title, hosts, user.username, command={"linux": UPDATE_CMDS[action], "windows": UPDATE_SCRIPTS[action]},
                            sudo=True, timeout=3 * 3600, exclusive=action in EXCLUSIVE)
     return {"run_id": run_id}
 

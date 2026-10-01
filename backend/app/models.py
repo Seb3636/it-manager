@@ -65,6 +65,7 @@ class Host(Base):
     tags: Mapped[list] = mapped_column(JSON, default=list)
     description: Mapped[str | None] = mapped_column(Text)
     monitor_mode: Mapped[str] = mapped_column(String(16), default="ssh")  # agent | ssh | none
+    platform: Mapped[str | None] = mapped_column(String(16))  # linux | windows | auto (detect on first contact); None = linux
     agent_token_hash: Mapped[str | None] = mapped_column(String(128))
     agent_version: Mapped[str | None] = mapped_column(String(32))
     host_key: Mapped[str | None] = mapped_column(String(255))  # TOFU fingerprint
