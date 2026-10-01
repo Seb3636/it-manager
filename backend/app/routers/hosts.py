@@ -16,7 +16,7 @@ from ..models import Credential, Host, Metric
 from ..security import ROLES, audit, current_user, get_setting, require, ws_user
 from ..services import monitor
 from ..services.runner import busy_hosts, execute
-from ..sshutil import DOCKER_PKGS, SSHError, connect, generate_keypair, run
+from ..sshutil import SSHError, connect, generate_keypair, run
 
 router = APIRouter(prefix="/api", tags=["hosts"])
 NAME_RE = re.compile(r"^[A-Za-z0-9_.@:$-]+$")
@@ -420,13 +420,11 @@ async def journal(hid: int, unit: str = "", lines: int = 200, priority: str = ""
 
 
 APT = "DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=600 -o Dpkg::Options::=--force-confold"
-# docker packages are held during regular update runs (sshutil.DOCKER_HOLD); dnf gets explicit excludes
-DNF_NO_DOCKER = "--exclude='docker*' --exclude='containerd*' --exclude=runc --exclude='moby-*'"
 UPDATE_CMDS = {
     "refresh": f"if command -v apt-get >/dev/null; then {APT} update; elif command -v dnf >/dev/null; then dnf makecache; fi",
     # dpkg --configure -a first: repairs an interrupted previous run
     "upgrade": f"if command -v apt-get >/dev/null; then dpkg --configure -a && {APT} update && {APT} -y dist-upgrade "
-               f"&& {APT} -y autoremove; elif command -v dnf >/dev/null; then dnf -y upgrade {DNF_NO_DOCKER}; fi; "
+               f"&& {APT} -y autoremove; elif command -v dnf >/dev/null; then dnf -y upgrade; fi; "
                f"[ -f /var/run/reboot-required ] && echo '>>> Neustart erforderlich' || true",
     # only packages from the distribution's security repositories – works without unattended-upgrades
     "security": f"if command -v apt-get >/dev/null; then dpkg --configure -a && {APT} update || exit 1; "
@@ -435,18 +433,11 @@ UPDATE_CMDS = {
                 "echo \">>> Sicherheitsupdates: $pk\"; "
                 f"{APT} install --only-upgrade -y $pk || exit 1; "
                 "[ -f /var/run/reboot-required ] && echo '>>> Neustart erforderlich'; exit 0; "
-                f"elif command -v dnf >/dev/null; then dnf -y upgrade --security {DNF_NO_DOCKER}; "
+                f"elif command -v dnf >/dev/null; then dnf -y upgrade --security; "
                 "else echo 'Paketverwaltung nicht unterstützt'; exit 1; fi",
-    # Docker on purpose separately: restarts all containers of the host
-    "docker": "if command -v apt-get >/dev/null; then "
-              f"pk=$({DOCKER_PKGS} | tr '\\n' ' '); "
-              "if [ -z \"$pk\" ]; then echo '>>> Keine Docker-Pakete installiert'; exit 0; fi; "
-              f"{APT} update || exit 1; echo \">>> Aktualisiere: $pk\"; {APT} install --only-upgrade -y $pk; "
-              "elif command -v dnf >/dev/null; then dnf -y upgrade 'docker*' 'containerd*' runc; "
-              "else echo 'Paketverwaltung nicht unterstützt'; exit 1; fi; docker version --format 'Docker {{.Server.Version}}' 2>/dev/null || true",
     "reboot": "shutdown -r +1 'Geplanter Neustart (Remote-Management)'",
 }
-EXCLUSIVE = {"refresh", "upgrade", "security", "docker"}
+EXCLUSIVE = {"refresh", "upgrade", "security"}
 
 
 @router.post("/hosts/actions/{action}")
@@ -466,11 +457,11 @@ async def bulk_action(action: str, body: dict, db: Session = Depends(get_db), us
             raise HTTPException(409, f"Auf folgenden Hosts läuft bereits eine Paketverwaltung: {names}")
     audit(user, f"bulk_{action}", ", ".join(h.name for h in hosts))
     labels = {"refresh": "Paketlisten aktualisieren", "upgrade": "System-Updates", "security": "Sicherheitsupdates",
-              "docker": "Docker aktualisieren", "reboot": "Neustart"}
+              "reboot": "Neustart"}
     title = f"{labels[action]}: {hosts[0].name}" if len(hosts) == 1 else f"{labels[action]} ({len(hosts)} Hosts)"
     from ..services.windows import UPDATE_SCRIPTS
     run_id = await execute(title, hosts, user.username, command={"linux": UPDATE_CMDS[action], "windows": UPDATE_SCRIPTS[action]},
-                           sudo=True, timeout=3 * 3600, exclusive=action in EXCLUSIVE, hold_docker=action != "docker")
+                           sudo=True, timeout=3 * 3600, exclusive=action in EXCLUSIVE)
     return {"run_id": run_id}
 
 

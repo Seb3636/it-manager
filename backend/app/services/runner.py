@@ -123,7 +123,7 @@ class Progress:
 # ------------------------------------------------------------------ execution
 async def execute(title: str, hosts: list[Host], triggered_by: str, *, script: Script | None = None,
                   command: str | dict | None = None, sudo: bool = False, timeout: int = 600,
-                  job_id: int | None = None, exclusive: bool = False, hold_docker: bool = True) -> int:
+                  job_id: int | None = None, exclusive: bool = False) -> int:
     """Starts execution in background; returns JobRun id immediately."""
     now = datetime.now(timezone.utc).isoformat()
     with session() as db:
@@ -137,7 +137,7 @@ async def execute(title: str, hosts: list[Host], triggered_by: str, *, script: S
         for h in hosts:
             _busy[h.id] = run_id
     hub.publish("jobrun", {"id": run_id, "status": "running", "title": title})
-    asyncio.create_task(_execute(run_id, hosts, script, command, sudo, timeout, job_id, hold_docker))
+    asyncio.create_task(_execute(run_id, hosts, script, command, sudo, timeout, job_id))
     return run_id
 
 
@@ -192,7 +192,7 @@ def _finish_host(run_id: int, host: Host, hr: _HostRun, res) -> dict:
     return cur
 
 
-async def _execute(run_id, hosts, script, command, sudo, timeout, job_id, hold_docker=True):
+async def _execute(run_id, hosts, script, command, sudo, timeout, job_id):
     sem = asyncio.Semaphore(MAX_PARALLEL)
     results: dict[str, dict] = {}
 
@@ -215,11 +215,10 @@ async def _execute(run_id, hosts, script, command, sudo, timeout, job_id, hold_d
                 elif script:
                     res = await run_detached(h, _tag(run_id, h.id), script=script.content, interpreter=script.interpreter,
                                              sudo=script.sudo, timeout=script.timeout, env=env,
-                                             on_chunk=hr.chunk, on_pid=hr.pid, self_guard=guard, hold_docker=hold_docker)
+                                             on_chunk=hr.chunk, on_pid=hr.pid, self_guard=guard)
                 else:
                     res = await run_detached(h, _tag(run_id, h.id), command=cmd, sudo=sudo, timeout=timeout,
-                                             env=env, on_chunk=hr.chunk, on_pid=hr.pid, self_guard=guard,
-                                             hold_docker=hold_docker)
+                                             env=env, on_chunk=hr.chunk, on_pid=hr.pid, self_guard=guard)
             except Exception as e:  # noqa: BLE001
                 from ..sshutil import Result
                 res = Result(-1, hr.output, str(e))

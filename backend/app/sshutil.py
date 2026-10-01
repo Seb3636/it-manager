@@ -234,34 +234,19 @@ class _Filter:
             await self.on_chunk("".join(out))
 
 
-# Docker packages are never part of regular updates (own action "Docker aktualisieren"): every run holds the
-# installed docker/containerd/runc packages for its duration; the trap releases only what it held.
-DOCKER_PKGS = "dpkg-query -W -f='${Package} ${Status}\\n' 'docker*' 'containerd*' 'runc' 'moby-*' 2>/dev/null | awk '/ok installed/{print $1}'"
-DOCKER_HOLD = r"""if [ "$(id -u)" = 0 ] && command -v apt-mark >/dev/null 2>&1; then
-  ITM_HELD=""
-  for p in $(""" + DOCKER_PKGS + r"""); do
-    apt-mark showhold | grep -qx "$p" || ITM_HELD="$ITM_HELD $p"
-  done
-  if [ -n "$ITM_HELD" ]; then
-    apt-mark hold $ITM_HELD >/dev/null && echo ">>> Docker-Pakete bleiben unverändert (eigener Befehl „Docker aktualisieren“):$ITM_HELD"
-    trap 'apt-mark unhold $ITM_HELD >/dev/null' EXIT
-  fi
-fi
-"""
-# On the host that runs IT-Manager itself, needrestart must not restart services (docker, systemd-networkd …) mid-run.
+# On the host that runs IT-Manager itself, needrestart must not restart services (e.g. systemd-networkd) mid-run.
+# Containers are never touched by update runs (no image pulls / recreation) – only the Compose actions do that.
 SELF_GUARD = "export NEEDRESTART_SUSPEND=1 NEEDRESTART_MODE=l\n"
 
 
 async def run_detached(host: Host, tag: str, *, command: str | None = None, script: str | None = None,
                        interpreter: str = "bash", sudo: bool = False, timeout: int = 3600, env: dict | None = None,
-                       on_chunk=None, on_pid=None, self_guard: bool = False, hold_docker: bool = True) -> Result:
+                       on_chunk=None, on_pid=None, self_guard: bool = False) -> Result:
     conn = await connect(host)
     try:
         exports = "".join(f"export {k}={shlex.quote(str(v))}\n" for k, v in (env or {}).items())
         if self_guard:
             exports = SELF_GUARD + exports
-        if hold_docker:
-            exports = DOCKER_HOLD + exports
         if script is not None:
             path = f"/tmp/.itm-{secrets.token_hex(8)}"
             async with conn.start_sftp_client() as sftp:

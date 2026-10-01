@@ -60,8 +60,7 @@ function toggleAll(e) { selected.value = new Set(e.target.checked ? hosts.value.
 function toggle(id) { selected.value.has(id) ? selected.value.delete(id) : selected.value.add(id) }
 
 async function bulk(action) {
-  const labels = { refresh: 'Paketlisten aktualisieren', upgrade: 'System-Updates (ohne Docker) installieren', security: 'Sicherheitsupdates installieren',
-    docker: 'Docker aktualisieren – alle Container dieser Hosts werden neu gestartet –', reboot: 'NEU STARTEN' }
+  const labels = { refresh: 'Paketlisten aktualisieren', upgrade: 'System-Updates installieren', security: 'Sicherheitsupdates installieren', reboot: 'NEU STARTEN' }
   if (!confirm(`${labels[action]} auf ${selected.value.size} Host(s)?`)) return
   const r = await post(`/hosts/actions/${action}`, { host_ids: [...selected.value] })
   showRun(r.run_id)
@@ -85,7 +84,6 @@ async function runCmd() {
       <button @click="bulk('refresh')">apt update</button>
       <button @click="bulk('upgrade')">Updates</button>
       <button @click="bulk('security')">Security-Updates</button>
-      <button title="Docker separat aktualisieren (startet die Container neu)" @click="bulk('docker')">Docker</button>
       <button v-if="can('admin')" class="danger" @click="bulk('reboot')">Neustart</button>
     </template>
     <router-link v-if="can('admin')" to="/discovery" class="btn">⌕ Netzwerk scannen</router-link>

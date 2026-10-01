@@ -96,25 +96,20 @@ async function loadJournal() {
 }
 
 // updates
-const UPD_LABELS = { refresh: 'Paketlisten aktualisieren', upgrade: 'Alle Updates (ohne Docker) installieren', security: 'Sicherheitsupdates installieren',
-  docker: 'Docker aktualisieren – alle Container auf diesem Host werden dabei neu gestartet', reboot: 'Neustart in 1 Minute' }
+const UPD_LABELS = { refresh: 'Paketlisten aktualisieren', upgrade: 'Alle Updates installieren', security: 'Sicherheitsupdates installieren',
+  reboot: 'Neustart in 1 Minute' }
 async function updates(action) {
-  let msg = `${UPD_LABELS[action] || action} auf ${host.value.name}?`
-  if (action === 'docker' && host.value.is_self) msg += '\n\nACHTUNG: Hier läuft der IT-Manager selbst – die Oberfläche ist kurz nicht erreichbar, der Lauf wird danach weiter verfolgt.'
-  if (!confirm(msg)) return
+  if (!confirm(`${UPD_LABELS[action] || action} auf ${host.value.name}?`)) return
   const r = await post(`/hosts/actions/${action}`, { host_ids: [host.value.id] })
   showRun(r.run_id)
 }
 
 const updQuery = ref('')
 const updSort = ref({ key: 'name', dir: 1 })
-// docker packages are never part of regular updates – shown and updated separately
-const isDockerPkg = n => /^(docker|containerd|runc$|moby-)/.test(n || '')
-const dockerItems = computed(() => isWin.value ? [] : (snap.value?.updates?.items || []).filter(i => isDockerPkg(i.name)))
 const updItems = computed(() => {
   const q = updQuery.value.toLowerCase()
   const { key, dir } = updSort.value
-  return (snap.value?.updates?.items || []).filter(i => isWin.value || !isDockerPkg(i.name))
+  return (snap.value?.updates?.items || [])
     .filter(i => !q || `${i.name} ${i.repo}`.toLowerCase().includes(q))
     .sort((a, b) => key === 'name' ? dir * a.name.localeCompare(b.name)
       : key === 'security' ? dir * ((b.security - a.security) || a.name.localeCompare(b.name))
@@ -405,23 +400,17 @@ const tabs = computed(() => [
     <template v-if="tab === 'updates'">
       <div class="row mb">
         <button @click="updates('refresh')">{{ isWin ? 'Nach Updates suchen' : 'Paketlisten aktualisieren' }}</button>
-        <button class="primary" @click="updates('upgrade')">Alle Updates installieren{{ isWin ? '' : ' (ohne Docker)' }}</button>
+        <button class="primary" @click="updates('upgrade')">Alle Updates installieren</button>
         <button @click="updates('security')">Nur Sicherheitsupdates</button>
         <button v-if="can('admin')" class="danger" @click="updates('reboot')">Neustart (in 1 min)</button>
       </div>
       <div v-if="host.is_self" class="card mb" style="border-color:var(--info)">
-        <strong>Auf diesem Host läuft der IT-Manager selbst.</strong> Docker-Pakete (docker-ce, containerd …) werden bei Läufen von hier
-        automatisch zurückgehalten und Dienste nicht automatisch neu gestartet – sonst würden alle Container mitten im Lauf neu starten.
-        Docker-Updates bitte gezielt in einem Wartungsfenster per SSH einspielen.
-      </div>
-      <div v-if="dockerItems.length" class="card mb" style="border-color:var(--info)">
-        <div class="row between"><h2 style="margin:0">Docker: {{ dockerItems.length }} Update(s)</h2>
-          <button @click="updates('docker')">Docker aktualisieren</button></div>
-        <p class="hint">Docker wird bei „Alle Updates“ und „Sicherheitsupdates“ grundsätzlich ausgelassen, weil eine Aktualisierung alle Container neu startet.</p>
-        <div class="row"><span v-for="i in dockerItems" :key="i.name" class="tag mono">{{ i.name }} {{ i.current }} → {{ i.new }}</span></div>
+        <strong>Auf diesem Host läuft der IT-Manager selbst.</strong> Bei Läufen von hier werden Dienste nach Bibliotheks-Updates nicht automatisch
+        neu gestartet (needrestart ausgesetzt) – das hatte z.B. die Netzwerkkonfiguration neu geladen. Wird Docker mit aktualisiert, sind die
+        Container kurz weg; der Lauf wird danach weiter verfolgt.
       </div>
       <div class="card">
-        <h2>{{ snap.updates?.count != null ? snap.updates.count - dockerItems.length : '?' }} ausstehende Pakete <span v-if="snap.updates?.reboot_required" class="badge crit">Neustart erforderlich</span></h2>
+        <h2>{{ snap.updates?.count ?? '?' }} ausstehende Pakete <span v-if="snap.updates?.reboot_required" class="badge crit">Neustart erforderlich</span></h2>
         <p v-if="isWin" class="hint">Windows Update wird alle 2 Stunden im Hintergrund durchsucht (geplante Aufgabe als SYSTEM)<template v-if="snap.updates?.scanned">,
           zuletzt {{ dayTitle(snap.updates.scanned) }}</template>. Installation läuft ebenfalls als SYSTEM – auch wenn die SSH-Verbindung abreißt.
           <span v-if="snap.updates?.scan_error" style="color:var(--crit)"> Letzte Suche fehlgeschlagen: {{ snap.updates.scan_error }}</span></p>
