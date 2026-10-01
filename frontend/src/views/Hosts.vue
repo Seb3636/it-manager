@@ -85,6 +85,7 @@ async function runCmd() {
       <button @click="bulk('security')">Security-Updates</button>
       <button v-if="can('admin')" class="danger" @click="bulk('reboot')">Neustart</button>
     </template>
+    <router-link v-if="can('admin')" to="/discovery" class="btn">⌕ Netzwerk scannen</router-link>
     <button v-if="can('admin')" class="primary" @click="openAdd">+ Host</button>
   </div>
 

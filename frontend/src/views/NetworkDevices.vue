@@ -48,6 +48,7 @@ async function findMac() {
     <div class="spacer"></div>
     <div class="row" style="flex-wrap:nowrap"><input v-model="macQuery" placeholder="MAC suchen" style="max-width:160px" @keydown.enter="findMac" />
       <button @click="findMac">Finden</button></div>
+    <router-link v-if="can('admin')" to="/discovery" class="btn">⌕ Netzwerk scannen</router-link>
     <button v-if="can('admin')" class="primary" @click="adding = true">+ Gerät</button></div>
 
   <div v-if="macResults" class="card mb">

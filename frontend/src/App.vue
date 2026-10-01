@@ -68,6 +68,7 @@ const NAV = [
   { to: '/hosts', label: 'Hosts', ico: '▤', module: 'hosts' },
   { section: 'Netzwerk', module: 'network' },
   { to: '/network', label: 'Netzwerkgeräte', ico: '⇄', module: 'network' },
+  { to: '/discovery', label: 'Netzwerk-Scan', ico: '⌕', module: 'network', role: 'admin' },
   { section: 'Zertifikate', module: 'certificates' },
   { to: '/certificates', label: 'Zertifikate', ico: '⛨', module: 'certificates' },
   { section: 'Automatisierung', module: 'automation' },
