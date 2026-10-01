@@ -125,7 +125,8 @@ const nav = computed(() => NAV.filter(n => !n.module || !(branding.hidden_module
     </aside>
     <main class="main">
       <button class="menu-btn mb" @click="menuOpen = !menuOpen">☰ Menü</button>
-      <router-view :key="route.fullPath" />
+      <!-- remount after a server restart so the page reloads its data -->
+      <router-view :key="`${route.fullPath}#${store.reconnectTick}`" />
     </main>
   </div>
   <Modal v-if="store.runOverlay" :title="`Ausführung #${store.runOverlay}`" size="wide" @close="store.runOverlay = null">
@@ -136,6 +137,7 @@ const nav = computed(() => NAV.filter(n => !n.module || !(branding.hidden_module
       <button class="primary" @click="store.runOverlay = null">Schließen</button>
     </template>
   </Modal>
+  <div v-if="store.serverDown" class="server-down"><span class="spin"></span> Verbindung zum Server unterbrochen (Neustart/Update?) – wird automatisch wiederhergestellt …</div>
   <div class="toasts">
     <div v-for="t in store.toasts" :key="t.id" class="toast" :class="t.type" @click="t.action?.(); dismiss(t.id)">{{ t.message }}</div>
   </div>

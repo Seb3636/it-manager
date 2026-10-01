@@ -1,4 +1,4 @@
-import { store, toast } from './store'
+import { markServerDown, store, toast } from './store'
 
 export class ApiError extends Error {}
 
@@ -8,7 +8,18 @@ export async function api(method, url, body, { silent = false } = {}) {
     opts.headers['Content-Type'] = 'application/json'
     opts.body = JSON.stringify(body)
   }
-  const r = await fetch('/api' + url, opts)
+  let r
+  try {
+    r = await fetch('/api' + url, opts)
+  } catch {
+    markServerDown()
+    throw new ApiError('Server nicht erreichbar')
+  }
+  // 502/503/504 come from the reverse proxy while the container restarts
+  if ([502, 503, 504].includes(r.status)) {
+    markServerDown()
+    throw new ApiError('Server startet neu')
+  }
   if (r.status === 401 && !url.startsWith('/auth/login')) {
     store.user = null
     throw new ApiError('Nicht angemeldet')
@@ -18,7 +29,7 @@ export async function api(method, url, body, { silent = false } = {}) {
   if (!r.ok) {
     let msg = data?.detail ?? data
     if (Array.isArray(msg)) msg = msg.map(d => `${d.loc?.slice(-1)[0]}: ${d.msg}`).join(', ')
-    if (!silent) toast(msg || `Fehler ${r.status}`, 'error', 8000)
+    if (!silent && !store.serverDown) toast(msg || `Fehler ${r.status}`, 'error', 8000)
     throw new ApiError(msg)
   }
   return data

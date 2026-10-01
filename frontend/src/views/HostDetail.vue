@@ -388,6 +388,11 @@ const tabs = computed(() => [
         <button @click="updates('security')">Nur Sicherheitsupdates</button>
         <button v-if="can('admin')" class="danger" @click="updates('reboot')">Neustart (in 1 min)</button>
       </div>
+      <div v-if="host.is_self" class="card mb" style="border-color:var(--info)">
+        <strong>Auf diesem Host läuft der IT-Manager selbst.</strong> Docker-Pakete (docker-ce, containerd …) werden bei Läufen von hier
+        automatisch zurückgehalten und Dienste nicht automatisch neu gestartet – sonst würden alle Container mitten im Lauf neu starten.
+        Docker-Updates bitte gezielt in einem Wartungsfenster per SSH einspielen.
+      </div>
       <div class="card">
         <h2>{{ snap.updates?.count ?? '?' }} ausstehende Pakete <span v-if="snap.updates?.reboot_required" class="badge crit">Neustart erforderlich</span></h2>
         <p class="hint">Der Agent prüft stündlich und nach jeder Paketänderung. Nach „Paketlisten aktualisieren“ erscheinen neue Updates mit der nächsten Prüfung.

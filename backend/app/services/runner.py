@@ -201,13 +201,15 @@ async def _execute(run_id, hosts, script, command, sudo, timeout, job_id):
             hr = _HostRun(run_id, h)
             try:
                 env = {"ITM_HOST": h.name, "ITM_HOST_ID": h.id}
+                from .monitor import self_host_id
+                guard = h.id == self_host_id()
                 if script:
                     res = await run_detached(h, _tag(run_id, h.id), script=script.content, interpreter=script.interpreter,
                                              sudo=script.sudo, timeout=script.timeout, env=env,
-                                             on_chunk=hr.chunk, on_pid=hr.pid)
+                                             on_chunk=hr.chunk, on_pid=hr.pid, self_guard=guard)
                 else:
                     res = await run_detached(h, _tag(run_id, h.id), command=command, sudo=sudo, timeout=timeout,
-                                             env=env, on_chunk=hr.chunk, on_pid=hr.pid)
+                                             env=env, on_chunk=hr.chunk, on_pid=hr.pid, self_guard=guard)
             except Exception as e:  # noqa: BLE001
                 from ..sshutil import Result
                 res = Result(-1, hr.output, str(e))

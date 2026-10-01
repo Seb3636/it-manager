@@ -26,6 +26,22 @@ def token_hash(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
 
+def self_host_id() -> int | None:
+    """Host that runs this IT-Manager container: its docker list contains our own container id (= $HOSTNAME).
+    Remembered, because the id changes when the container is recreated."""
+    import socket
+    from ..security import get_setting, set_setting
+    me = socket.gethostname()[:12]
+    with session() as db:
+        for h in db.scalars(select(Host)).all():
+            for c in ((h.snapshot or {}).get("docker") or {}).get("containers") or []:
+                if c.get("id") == me:
+                    if get_setting("self_host_id") != h.id:
+                        set_setting("self_host_id", h.id)
+                    return h.id
+    return get_setting("self_host_id")
+
+
 def host_summary(h: Host) -> dict:
     s = h.snapshot or {}
     disks = s.get("disks") or []

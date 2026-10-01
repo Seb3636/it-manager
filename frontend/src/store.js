@@ -14,6 +14,8 @@ export const store = reactive({
   listeners: {},
   checkTick: 0, // bumped on every check result (debounced reloads in views)
   checkHosts: new Set(),
+  serverDown: false, // server restarting/unreachable – banner instead of error toasts
+  reconnectTick: 0, // bumped when the server is back
 })
 
 let toastId = 0
@@ -55,6 +57,7 @@ export function connectWs() {
   ws.onclose = () => {
     store.wsConnected = false
     clearTimeout(retry)
+    if (store.user) markServerDown()
     if (store.user) retry = setTimeout(connectWs, 3000)
   }
   ws.onmessage = e => {
@@ -74,6 +77,27 @@ export function connectWs() {
     store.listeners[event]?.forEach(fn => fn(data))
   }
 }
+// while the server is unreachable: poll /api/health, then let views reload their data
+let healthTimer
+export function markServerDown() {
+  if (store.serverDown) return
+  store.serverDown = true
+  const poll = async () => {
+    try {
+      const r = await fetch('/api/health', { cache: 'no-store' })
+      if (r.ok) {
+        store.serverDown = false
+        store.reconnectTick++
+        if (store.user) connectWs()
+        return
+      }
+    } catch { /* still down */ }
+    healthTimer = setTimeout(poll, 2000)
+  }
+  clearTimeout(healthTimer)
+  healthTimer = setTimeout(poll, 1500)
+}
+
 export function disconnectWs() {
   clearTimeout(retry)
   ws?.close()

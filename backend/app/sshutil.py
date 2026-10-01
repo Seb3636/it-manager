@@ -233,12 +233,31 @@ class _Filter:
             await self.on_chunk("".join(out))
 
 
+# Runs on the host that runs IT-Manager itself: an apt upgrade of docker/containerd (or needrestart restarting
+# docker.service after a library update) would restart every container – including IT-Manager mid-run.
+# Docker packages are held for the duration of the run and needrestart is suspended; the trap releases the hold.
+SELF_GUARD = r"""if [ "$(id -u)" = 0 ] && command -v apt-mark >/dev/null 2>&1; then
+  ITM_HELD=""
+  for p in docker-ce docker-ce-cli docker-ce-rootless-extras docker-buildx-plugin docker-compose-plugin containerd.io containerd docker.io runc; do
+    if dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -q "ok installed" && ! apt-mark showhold | grep -qx "$p"; then ITM_HELD="$ITM_HELD $p"; fi
+  done
+  if [ -n "$ITM_HELD" ]; then
+    apt-mark hold $ITM_HELD >/dev/null && echo ">>> Hinweis: IT-Manager läuft auf diesem Host – Docker-Pakete bleiben während des Laufs unverändert:$ITM_HELD"
+    trap 'apt-mark unhold $ITM_HELD >/dev/null' EXIT
+  fi
+fi
+export NEEDRESTART_SUSPEND=1 NEEDRESTART_MODE=l
+"""
+
+
 async def run_detached(host: Host, tag: str, *, command: str | None = None, script: str | None = None,
                        interpreter: str = "bash", sudo: bool = False, timeout: int = 3600, env: dict | None = None,
-                       on_chunk=None, on_pid=None) -> Result:
+                       on_chunk=None, on_pid=None, self_guard: bool = False) -> Result:
     conn = await connect(host)
     try:
         exports = "".join(f"export {k}={shlex.quote(str(v))}\n" for k, v in (env or {}).items())
+        if self_guard:
+            exports = SELF_GUARD + exports
         if script is not None:
             path = f"/tmp/.itm-{secrets.token_hex(8)}"
             async with conn.start_sftp_client() as sftp:
