@@ -5,7 +5,7 @@ from sqlalchemy.orm import Session
 
 from ..crypto import decrypt_json, encrypt_json
 from ..db import get_db
-from ..models import AlertEvent, AlertRule, NotifyChannel
+from ..models import AlertEvent, AlertRule, MailRoute, NotifyChannel
 from ..security import audit, current_user, require
 from ..services import notify
 from ..services.alerts import LABELS
@@ -35,8 +35,8 @@ def channel_dict(c: NotifyChannel) -> dict:
 
 
 def _apply_channel(c: NotifyChannel, data: ChannelIn):
-    if data.type not in ("webhook", "ntfy", "gotify", "telegram", "smtp"):
-        raise HTTPException(400, "Unbekannter Typ")
+    if data.type not in ("webhook", "ntfy", "gotify", "telegram") and not (c.id and c.type == "smtp"):
+        raise HTTPException(400, "Unbekannter Typ – E-Mail-Adressen trägst du direkt in der Benachrichtigungsregel ein")
     sec = decrypt_json(c.secrets)
     sec.update({k: v for k, v in data.secrets.items() if v})
     c.name, c.type, c.config, c.enabled, c.secrets = data.name, data.type, data.config, data.enabled, encrypt_json(sec)
@@ -68,6 +68,9 @@ def update_channel(cid: int, data: ChannelIn, db: Session = Depends(get_db), use
 @router.delete("/channels/{cid}")
 def delete_channel(cid: int, db: Session = Depends(get_db), user=Depends(require("admin"))):
     db.delete(_get(db, NotifyChannel, cid))
+    for r in db.query(MailRoute).all():
+        if cid in (r.channel_ids or []):
+            r.channel_ids = [i for i in r.channel_ids if i != cid]
     db.commit()
     return {"ok": True}
 

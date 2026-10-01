@@ -250,6 +250,7 @@ class MailRoute(Base):
     tags: Mapped[list] = mapped_column(JSON, default=list)
     cert_ids: Mapped[list] = mapped_column(JSON, default=list)
     device_ids: Mapped[list] = mapped_column(JSON, default=list)
+    channel_ids: Mapped[list] = mapped_column(JSON, default=list)  # push/chat channels in addition to e-mail recipients
     min_severity: Mapped[str] = mapped_column(String(16), default="warning")
     send_resolved: Mapped[bool] = mapped_column(Boolean, default=True)
     repeat_hours: Mapped[int] = mapped_column(Integer, default=0)

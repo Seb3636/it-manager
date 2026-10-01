@@ -3,7 +3,9 @@ import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { del, get, post, put } from '../api'
 import ScopeSelect from '../components/ScopeSelect.vue'
+import { defineAsyncComponent } from 'vue'
 import Modal from '../components/Modal.vue'
+const ChannelsView = defineAsyncComponent(() => import('./Alerts.vue'))
 import { can, toast } from '../store'
 import { dt } from '../utils'
 
@@ -13,6 +15,7 @@ const route = useRoute()
 const router = useRouter()
 const tab = ref(props.embed || (route.query.tab === 'smtp' ? 'routes' : route.query.tab) || 'routes')
 const routes = ref([])
+const channels = ref([])
 const kinds = ref({})
 const hosts = ref([])
 const devices = ref([])
@@ -41,6 +44,7 @@ const GROUPS = [
 async function load() {
   ;[routes.value, kinds.value, hosts.value, certs.value, devices.value] = await Promise.all([
     get('/mail/routes'), get('/alert-kinds'), get('/hosts'), get('/certificates'), get('/network/devices')])
+  channels.value = await get('/channels', { silent: true }).catch(() => [])
   if (can('admin')) smtp.value = { ...(await get('/mail/smtp')), password: null }
   if (can('operator')) logRows.value = await get('/mail/log')
 }
@@ -51,7 +55,7 @@ function setTab(t) { tab.value = t; router.replace({ query: { tab: t } }) }
 // ---------------------------------------------------------------- routes
 function open(r) {
   edit.value = r ? JSON.parse(JSON.stringify(r)) : { name: '', recipients: [], kinds: [], host_ids: [], tags: [], cert_ids: [],
-    device_ids: [], min_severity: 'warning', send_resolved: true, repeat_hours: 0, enabled: true }
+    device_ids: [], channel_ids: [], min_severity: 'warning', send_resolved: true, repeat_hours: 0, enabled: true }
   recipientsText.value = edit.value.recipients.join('\n')
 }
 const allKinds = computed(() => !edit.value?.kinds.length)
@@ -87,7 +91,7 @@ async function toggle(r) {
 }
 async function testRoute(r) {
   busy.value = `t${r.id}`
-  try { await post(`/mail/routes/${r.id}/test`); toast(`Test-Mail an ${r.recipients.join(', ')} gesendet`, 'success') }
+  try { const res = await post(`/mail/routes/${r.id}/test`); toast(`Test gesendet an ${res.sent.join(' und ')}`, 'success') }
   finally { busy.value = ''; logRows.value = await get('/mail/log') }
 }
 const kindText = r => (r.kinds.length ? r.kinds.map(k => kinds.value[k] || k).join(', ') : 'Alle Meldungen')
@@ -122,27 +126,30 @@ function preset(p) {
 
 <template>
   <template v-if="!embed">
-  <div class="page-head"><h1>E-Mail-Benachrichtigungen</h1><div class="spacer"></div>
+  <div class="page-head"><h1>Benachrichtigungen</h1><div class="spacer"></div>
     <router-link v-if="can('admin')" to="/integrations/smtp" class="btn">⚙ SMTP-Server{{ smtp && !smtp.server ? ' (fehlt)' : '' }}</router-link>
-    <button v-if="tab === 'routes' && can('admin')" class="primary" @click="open()">+ Empfängerregel</button></div>
+    <button v-if="tab === 'routes' && can('admin')" class="primary" @click="open()">+ Regel</button></div>
 
   <div class="tabs">
-    <button :class="{ active: tab === 'routes' }" @click="setTab('routes')">Empfängerregeln ({{ routes.length }})</button>
+    <button :class="{ active: tab === 'routes' }" @click="setTab('routes')">Regeln ({{ routes.length }})</button>
+    <button :class="{ active: tab === 'channels' }" @click="setTab('channels')">Kanäle ({{ channels.length }})</button>
     <button v-if="can('operator')" :class="{ active: tab === 'log' }" @click="setTab('log')">Versandprotokoll</button>
   </div>
   </template>
 
   <!-- ROUTES -->
   <template v-if="tab === 'routes'">
-    <p class="muted">Jede Regel legt fest, <strong>welche Meldungen</strong> (Typ, Hosts, Zertifikate, Schwere) an <strong>welche Adressen</strong> gehen.
+    <p class="muted">Jede Regel legt fest, <strong>welche Meldungen</strong> (Typ, Hosts, Zertifikate, Schwere) an <strong>wen</strong> gehen – per E-Mail und/oder über Kanäle (ntfy, Gotify, Telegram, Webhook).
       Eine Meldung kann mehrere Regeln treffen. Die Erkennung selbst (Schwellwerte) stellst du unter <router-link to="/alerts">Alarme → Regeln</router-link> ein.</p>
     <div v-if="smtp && !smtp.server" class="card mb" style="border-color:var(--warn)">Noch kein SMTP-Server eingerichtet – <router-link to="/integrations/smtp">unter Integrationen einrichten →</router-link></div>
     <div class="card table-wrap">
       <table>
-        <thead><tr><th>Regel</th><th>Empfänger</th><th>Meldungen</th><th>Gilt für</th><th>Schwere</th><th>Optionen</th><th></th></tr></thead>
+        <thead><tr><th>Regel</th><th>An</th><th>Meldungen</th><th>Gilt für</th><th>Schwere</th><th>Optionen</th><th></th></tr></thead>
         <tr v-for="r in routes" :key="r.id" :style="{ opacity: r.enabled ? 1 : .5 }">
           <td><strong>{{ r.name }}</strong></td>
-          <td class="small"><div v-for="m in r.recipients" :key="m" class="mono">{{ m }}</div></td>
+          <td class="small"><div v-for="m in r.recipients" :key="m" class="mono nowrap">✉ {{ m }}</div>
+            <span v-if="!r.recipients.length && !r.channel_ids.length" class="badge warn">niemand</span>
+            <div v-for="cid in r.channel_ids" :key="'c' + cid" class="nowrap">📣 {{ channels.find(c => c.id === cid)?.name || `Kanal #${cid}` }}</div></td>
           <td class="small" style="max-width:280px">{{ kindText(r) }}</td>
           <td class="small">{{ scopeText(r) }}</td>
           <td class="small nowrap">{{ SEV[r.min_severity] }}</td>
@@ -196,6 +203,13 @@ function preset(p) {
     </div>
   </template>
 
+  <!-- CHANNELS (push/chat targets, managed here) -->
+  <template v-if="tab === 'channels'">
+    <p class="muted">Kanäle sind Push-/Chat-Ziele (ntfy, Gotify, Telegram, Webhook). Welche Meldungen dort ankommen, legst du in den <a href="#" @click.prevent="setTab('routes')">Regeln</a> fest –
+      genau wie bei E-Mail-Empfängern. E-Mail-Adressen trägst du direkt in der Regel ein.</p>
+    <ChannelsView embed="channels" @changed="load" />
+  </template>
+
   <!-- LOG -->
   <template v-if="tab === 'log'">
     <div class="row mb"><button @click="reloadLog">↻</button></div>
@@ -203,7 +217,8 @@ function preset(p) {
       <thead><tr><th>Zeit</th><th>Regel</th><th>Empfänger</th><th>Betreff</th><th>Status</th></tr></thead>
       <tr v-for="l in logRows" :key="l.id">
         <td class="small nowrap">{{ dt(l.ts) }}</td><td class="small">{{ l.route }}</td>
-        <td class="small mono">{{ l.recipients }}</td><td class="small">{{ l.subject }}</td>
+        <td class="small"><span class="badge small">{{ { email: 'E-Mail', ntfy: 'ntfy', gotify: 'Gotify', telegram: 'Telegram', webhook: 'Webhook' }[l.channel] || l.channel }}</span>
+          <span class="mono">{{ l.recipients }}</span></td><td class="small">{{ l.subject }}</td>
         <td><span class="badge" :class="l.status === 'sent' ? 'ok' : 'crit'" :title="l.error">{{ l.status === 'sent' ? 'gesendet' : 'Fehler' }}</span>
           <div v-if="l.error" class="small" style="color:var(--crit);max-width:360px">{{ l.error }}</div></td>
       </tr>
@@ -211,12 +226,22 @@ function preset(p) {
     </table></div>
   </template>
 
-  <Modal v-if="edit" :title="edit.id ? 'Empfängerregel bearbeiten' : 'Neue Empfängerregel'" size="wide" @close="edit = null">
+  <Modal v-if="edit" :title="edit.id ? 'Benachrichtigungsregel bearbeiten' : 'Neue Benachrichtigungsregel'" size="wide" @close="edit = null">
     <form class="form" @submit.prevent="save">
       <div class="form two">
         <label class="field"><span>Name</span><input v-model="edit.name" placeholder="z.B. Zertifikate an Technik" required /></label>
-        <label class="field"><span>Empfänger (eine Adresse pro Zeile)</span>
-          <textarea v-model="recipientsText" class="mono" style="min-height:62px" placeholder="technik@firma.de"></textarea></label>
+        <span></span>
+      </div>
+      <div class="field"><span>An wen?</span>
+        <div class="form two">
+          <label class="field"><span>E-Mail-Adressen (eine pro Zeile)</span>
+            <textarea v-model="recipientsText" class="mono" style="min-height:62px" placeholder="technik@firma.de"></textarea></label>
+          <div class="field"><span>Kanäle (Push/Chat)</span>
+            <div class="row"><label v-for="c in channels" :key="c.id" class="check badge" :style="{ opacity: c.enabled ? 1 : .5 }">
+              <input v-model="edit.channel_ids" type="checkbox" :value="c.id" /> {{ c.name }} <span class="muted small">{{ c.type }}</span></label></div>
+            <span v-if="!channels.length" class="hint">Noch keine Kanäle – unter dem Reiter „Kanäle“ anlegen (ntfy, Gotify, Telegram, Webhook).</span>
+          </div>
+        </div>
       </div>
 
       <div class="field"><span>Welche Meldungen?</span>

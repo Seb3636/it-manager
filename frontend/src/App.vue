@@ -58,7 +58,7 @@ const NAV = [
   { to: '/', label: 'Dashboard', ico: '◧' },
   { section: 'Monitoring', module: 'alerts' },
   { to: '/alerts', label: 'Alarme', ico: '⚠', module: 'alerts' },
-  { to: '/notifications', label: 'E-Mail-Benachrichtigungen', ico: '✉', module: 'alerts' },
+  { to: '/notifications', label: 'Benachrichtigungen', ico: '🔔', module: 'alerts' },
   { section: 'Systeme', module: 'hosts' },
   { to: '/hosts', label: 'Hosts', ico: '▤', module: 'hosts' },
   { section: 'Netzwerk', module: 'network' },

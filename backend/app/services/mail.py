@@ -127,7 +127,7 @@ def _html(title: str, message: str, severity: str, facts: list[tuple[str, str]],
 </td></tr>
 <tr><td style="padding:14px 24px;background:#f8fafc;color:#64748b;font-size:12px;line-height:1.5;border-top:1px solid #e2e8f0">
 {esc(b.get("footer") or b["name"])}{support}<br>
-Automatische Benachrichtigung von {esc(b["name"])} – Empfänger verwaltest du unter „E-Mail-Benachrichtigungen“.
+Automatische Benachrichtigung von {esc(b["name"])} – Empfänger verwaltest du unter „Benachrichtigungen“.
 </td></tr>
 </table></td></tr></table></body></html>"""
 
@@ -192,7 +192,7 @@ def _scope(key: str | None, host_ids: list[int] | None, cert_id: int | None):
 
 def _matches(route: MailRoute, kind: str, severity: str, hosts: list[Host], cert_id: int | None,
              device=None) -> bool:
-    if not route.enabled or not route.recipients:
+    if not route.enabled or not (route.recipients or route.channel_ids):
         return False
     if route.kinds and kind not in route.kinds:
         return False
@@ -248,9 +248,16 @@ async def route_event(kind: str, severity: str, title: str, message: str, *, key
         text += f"\n\n{_link(path)}"
     body = _html(prefix + title, message, sev, facts, _link(path))
     for r in targets:
-        try:
-            await send_mail(r.recipients, subject, text, body, route=r.name)
-        except MailError:
+        delivered = False
+        if r.recipients:
+            try:
+                await send_mail(r.recipients, subject, text, body, route=r.name)
+                delivered = True
+            except MailError:
+                pass
+        if r.channel_ids:
+            delivered |= await send_channels(r, subject, text)
+        if not delivered:
             continue
         if event_id and not resolved:
             with session() as db:
@@ -260,6 +267,29 @@ async def route_event(kind: str, severity: str, title: str, message: str, *, key
                 else:
                     db.add(NotifyState(event_id=event_id, route_id=r.id))
                 db.commit()
+
+
+async def send_channels(route: MailRoute, subject: str, text: str) -> bool:
+    """Deliver to the push/chat channels of a notification rule; every attempt is logged."""
+    from ..models import NotifyChannel
+    from .notify import send
+    with session() as db:
+        channels = db.query(NotifyChannel).filter(NotifyChannel.id.in_(route.channel_ids or []), NotifyChannel.enabled).all()
+    severity = "resolved" if subject.startswith("[Behoben]") else "critical" if subject.startswith("[Kritisch]") else "warning"
+    ok = False
+    for ch in channels:
+        status, error = "sent", None
+        try:
+            await send(ch, subject, text, severity)
+            ok = True
+        except Exception as e:  # noqa: BLE001
+            status, error = "error", f"{e.__class__.__name__}: {e}"
+            log.warning("Kanal %s fehlgeschlagen: %s", ch.name, error)
+        with session() as db:
+            db.add(NotificationLog(route=route.name, channel=ch.type, recipients=ch.name, subject=subject[:255],
+                                   status=status, error=error))
+            db.commit()
+    return ok
 
 
 async def send_reminders():

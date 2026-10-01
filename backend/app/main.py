@@ -45,9 +45,42 @@ NEW_RULES = [("Netzwerkgerät nicht erreichbar", "switch_offline", 0), ("Überwa
              ("Backup fehlgeschlagen", "backup_failed", 0)]
 
 
+def unify_notifications():
+    """Once: delivery moved from alert rules (channel_ids) to notification rules. Existing assignments are carried
+    over; e-mail channels become recipients; disabled channels are dropped (they never delivered anything)."""
+    from .models import MailRoute, NotifyChannel, Setting
+    with session() as db:
+        if db.get(Setting, "notify_unified"):
+            return
+        channels = {c.id: c for c in db.scalars(select(NotifyChannel))}
+        groups: dict[tuple, list[str]] = {}
+        for rule in db.scalars(select(AlertRule)):
+            for cid in rule.channel_ids or []:
+                ch = channels.get(cid)
+                if ch and ch.enabled:
+                    groups.setdefault((cid,), []).append(rule.kind)
+            rule.channel_ids = []
+        for (cid,), kinds in groups.items():
+            ch = channels[cid]
+            if ch.type == "smtp":
+                to = [a.strip() for a in str((ch.config or {}).get("to", "")).replace(";", ",").split(",") if a.strip()]
+                db.add(MailRoute(name=f"{ch.name} (aus Kanal übernommen)", recipients=to, kinds=sorted(set(kinds)),
+                                 min_severity="info"))
+            else:
+                db.add(MailRoute(name=f"{ch.name} (aus Kanal übernommen)", recipients=[], channel_ids=[cid],
+                                 kinds=sorted(set(kinds)), min_severity="info"))
+        for ch in channels.values():
+            if ch.type == "smtp":
+                db.delete(ch)
+        db.add(Setting(key="notify_unified", value=True))
+        db.commit()
+        log.info("Benachrichtigungen zusammengeführt: %d Regel(n) übernommen", len(groups))
+
+
 def init_db():
     Base.metadata.create_all(engine)
     migrate()
+    unify_notifications()
     LEGO_DIR.mkdir(parents=True, exist_ok=True)
     with session() as db:
         if not db.scalar(select(func.count()).select_from(User)):

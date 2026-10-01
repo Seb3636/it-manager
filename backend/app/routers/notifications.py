@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 
 from ..crypto import encrypt_json
 from ..db import get_db
-from ..models import MailRoute, NotificationLog
+from ..models import MailRoute, NotificationLog, NotifyChannel
 from ..security import audit, current_user, get_setting, require, set_setting
 from ..services.mail import MailError, _html, send_mail, smtp_config
 
@@ -68,7 +68,8 @@ async def test_smtp(data: TestIn, user=Depends(require("admin"))):
 # ------------------------------------------------------------------ routes
 class RouteIn(BaseModel):
     name: str
-    recipients: list[str]
+    recipients: list[str] = []
+    channel_ids: list[int] = []
     kinds: list[str] = []
     host_ids: list[int] = []
     tags: list[str] = []
@@ -82,15 +83,15 @@ class RouteIn(BaseModel):
 
 def route_dict(r: MailRoute) -> dict:
     d = {k: getattr(r, k) for k in ("id", "name", "recipients", "kinds", "host_ids", "tags", "cert_ids",
-                                    "device_ids", "min_severity", "send_resolved", "repeat_hours", "enabled")}
-    d["device_ids"] = d["device_ids"] or []
+                                    "device_ids", "channel_ids", "min_severity", "send_resolved", "repeat_hours", "enabled")}
+    d["device_ids"], d["channel_ids"] = d["device_ids"] or [], d["channel_ids"] or []
     return d
 
 
 def _validate(data: RouteIn):
     data.recipients = [x.strip() for x in data.recipients if x.strip()]
-    if not data.recipients:
-        raise HTTPException(400, "Mindestens einen Empfänger angeben")
+    if not data.recipients and not data.channel_ids:
+        raise HTTPException(400, "Mindestens eine E-Mail-Adresse oder einen Kanal angeben")
     bad = [x for x in data.recipients if not EMAIL_RE.match(x)]
     if bad:
         raise HTTPException(400, f"Ungültige Adresse: {', '.join(bad)}")
@@ -142,17 +143,26 @@ async def test_route(rid: int, db: Session = Depends(get_db), _=Depends(require(
     r = db.get(MailRoute, rid)
     if not r:
         raise HTTPException(404)
-    body = _html(f"Test der Regel „{r.name}“", "So sieht eine Benachrichtigung dieser Regel aus.", "warning",
-                 [("Empfänger", ", ".join(r.recipients))], None)
-    try:
-        await send_mail(r.recipients, f"[Test] {r.name}", f"Test der Regel {r.name}", body, route=r.name)
-    except MailError as e:
-        raise HTTPException(400, str(e))
-    return {"ok": True}
+    from ..services.mail import send_channels
+    sent = []
+    if r.recipients:
+        body = _html(f"Test der Regel „{r.name}“", "So sieht eine Benachrichtigung dieser Regel aus.", "warning",
+                     [("Empfänger", ", ".join(r.recipients))], None)
+        try:
+            await send_mail(r.recipients, f"[Test] {r.name}", f"Test der Regel {r.name}", body, route=r.name)
+            sent.append(", ".join(r.recipients))
+        except MailError as e:
+            raise HTTPException(400, f"E-Mail: {e}")
+    if r.channel_ids:
+        if not await send_channels(r, f"[Test] {r.name}", "So sieht eine Benachrichtigung dieser Regel aus."):
+            raise HTTPException(400, "Kanal-Versand fehlgeschlagen – siehe Versandprotokoll")
+        names = [c.name for c in (db.get(NotifyChannel, i) for i in r.channel_ids) if c and c.enabled]
+        sent.append(", ".join(names))
+    return {"ok": True, "sent": sent}
 
 
 @router.get("/log")
 def mail_log(limit: int = 300, db: Session = Depends(get_db), _=Depends(require("operator"))):
     rows = db.scalars(select(NotificationLog).order_by(NotificationLog.id.desc()).limit(min(limit, 2000)))
-    return [{"id": x.id, "ts": x.ts, "route": x.route, "recipients": x.recipients, "subject": x.subject,
+    return [{"id": x.id, "ts": x.ts, "route": x.route, "channel": x.channel, "recipients": x.recipients, "subject": x.subject,
              "status": x.status, "error": x.error} for x in rows]

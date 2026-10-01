@@ -6,8 +6,9 @@ import Modal from '../components/Modal.vue'
 import { can, toast } from '../store'
 import { ago, dt } from '../utils'
 
-// embed="channels": only the notification channels (used inside Integrationen)
+// embed="channels": only the push/chat channels (used inside Benachrichtigungen)
 const props = defineProps({ embed: String })
+const emit = defineEmits(['changed'])
 const tab = ref(props.embed || 'events')
 const events = ref([])
 const openOnly = ref(true)
@@ -31,7 +32,7 @@ const DEVICE_KINDS = ['switch_offline', 'port_down', 'port_errors', 'ping_latenc
 const NO_SCOPE = ['cert_expiry', 'cert_error', 'job_failed', 'backup_failed']
 const ruleName = id => rules.value.find(r => r.id === id)?.name
 
-function openRule(r) { rule.value = r ? { ...r, device_ids: r.device_ids || [] } : { name: '', kind: 'cpu', threshold: 90, host_ids: [], device_ids: [], tags: [], channel_ids: channels.value.map(c => c.id), enabled: true } }
+function openRule(r) { rule.value = r ? { ...r, device_ids: r.device_ids || [] } : { name: '', kind: 'cpu', threshold: 90, host_ids: [], device_ids: [], tags: [], enabled: true } }
 async function saveRule() {
   const r = rule.value
   r.id ? await put(`/rules/${r.id}`, r) : await post('/rules', r)
@@ -41,24 +42,23 @@ async function saveRule() {
 async function delRule(r) { if (confirm(`Regel ${r.name} löschen?`)) { await del(`/rules/${r.id}`); rules.value = await get('/rules') } }
 async function toggleRule(r) { await put(`/rules/${r.id}`, { ...r, enabled: !r.enabled }); rules.value = await get('/rules') }
 
-const CHAN_TYPES = { smtp: 'E-Mail', ntfy: 'ntfy', gotify: 'Gotify', telegram: 'Telegram', webhook: 'Webhook (JSON)' }
-const centralSmtp = ref('')
+const CHAN_TYPES = { ntfy: 'ntfy', gotify: 'Gotify', telegram: 'Telegram', webhook: 'Webhook (JSON)' }
 function openChan(c) {
-  chan.value = c ? { ...c, config: { ...c.config }, secrets: {} } : { name: '', type: 'smtp', config: { to: '' }, secrets: {}, enabled: true }
-  if (chan.value.type === 'smtp' && chan.value.config.own_server === undefined) chan.value.config.own_server = !!chan.value.config.server
-  get('/mail/smtp', { silent: true }).then(s => (centralSmtp.value = s.server ? `${s.server}:${s.port}` : '')).catch(() => {})
+  chan.value = c ? { ...c, config: { ...c.config }, secrets: {} } : { name: '', type: 'ntfy', config: {}, secrets: {}, enabled: true }
 }
 async function saveChan() {
   const c = chan.value
-  if (c.type === 'smtp' && !c.config.own_server) c.config = { to: c.config.to, own_server: false }
   c.id ? await put(`/channels/${c.id}`, c) : await post('/channels', c)
   chan.value = null
   channels.value = await get('/channels')
+  emit('changed')
 }
-async function delChan(c) { if (confirm(`Kanal ${c.name} löschen?`)) { await del(`/channels/${c.id}`); channels.value = await get('/channels') } }
+async function delChan(c) {
+  if (!confirm(`Kanal ${c.name} löschen? Er wird auch aus allen Benachrichtigungsregeln entfernt.`)) return
+  await del(`/channels/${c.id}`); channels.value = await get('/channels'); emit('changed')
+}
 async function testChan(c) { await post(`/channels/${c.id}/test`); toast('Testnachricht gesendet', 'success') }
 async function ack(e) { await post(`/events/${e.id}/ack`); loadEvents() }
-const chanNames = ids => ids.map(i => channels.value.find(c => c.id === i)?.name).filter(Boolean).join(', ') || '– keine –'
 const scope = r => [...r.tags.map(t => `#${t}`), ...r.host_ids.map(id => hosts.value.find(h => h.id === id)?.name),
   ...(r.device_ids || []).map(id => devices.value.find(d => d.id === id)?.name)].filter(Boolean).join(', ') || 'alle'
 const scopeKind = computed(() => rule.value && !NO_SCOPE.includes(rule.value.kind))
@@ -68,8 +68,7 @@ const deviceKind = computed(() => rule.value && DEVICE_KINDS.includes(rule.value
 <template>
   <template v-if="!embed">
   <div class="page-head"><h1>Alarme</h1><div class="spacer"></div>
-    <router-link v-if="can('admin')" to="/integrations/channels" class="btn">⚙ Kanäle ({{ channels.length }})</router-link>
-    <router-link to="/notifications" class="btn">✉ E-Mail-Empfänger festlegen</router-link></div>
+    <router-link to="/notifications" class="btn">🔔 Wer wird benachrichtigt?</router-link></div>
   <div class="tabs">
     <button :class="{ active: tab === 'events' }" @click="tab = 'events'">Ereignisse</button>
     <button :class="{ active: tab === 'rules' }" @click="tab = 'rules'">Regeln ({{ rules.length }})</button>
@@ -96,13 +95,13 @@ const deviceKind = computed(() => rule.value && DEVICE_KINDS.includes(rule.value
 
   <template v-if="tab === 'rules'">
     <div class="row mb"><button v-if="can('admin')" class="primary" @click="openRule()">+ Regel</button></div>
-    <p v-if="!channels.length" class="card mb">Noch keine Benachrichtigungskanäle – Alarme werden nur hier angezeigt. <router-link to="/integrations/channels">Kanal unter Integrationen anlegen →</router-link> (für E-Mails reichen die <router-link to="/notifications">E-Mail-Empfängerregeln</router-link>)</p>
+    <p class="muted mb">Alarmregeln legen fest, <em>was</em> erkannt wird. Wer per E-Mail oder Push benachrichtigt wird, steht unter <router-link to="/notifications">Benachrichtigungen</router-link>.</p>
     <div class="card table-wrap"><table>
-      <thead><tr><th>Name</th><th>Typ</th><th>Schwelle</th><th>Gilt für</th><th>Kanäle</th><th></th></tr></thead>
+      <thead><tr><th>Name</th><th>Typ</th><th>Schwelle</th><th>Gilt für</th><th></th></tr></thead>
       <tr v-for="r in rules" :key="r.id" :style="{ opacity: r.enabled ? 1 : .5 }">
         <td><strong>{{ r.name }}</strong></td><td>{{ r.kind_label }}</td>
         <td>{{ THRESH[r.kind] !== undefined ? `${r.threshold} ${THRESH[r.kind]}` : '–' }}</td>
-        <td class="small">{{ scope(r) }}</td><td class="small">{{ chanNames(r.channel_ids) }}</td>
+        <td class="small">{{ scope(r) }}</td>
         <td class="right nowrap" v-if="can('admin')"><button class="sm" @click="toggleRule(r)">{{ r.enabled ? 'Aus' : 'An' }}</button>
           <button class="sm" @click="openRule(r)">Bearbeiten</button> <button class="sm danger" @click="delRule(r)">✕</button></td>
       </tr>
@@ -115,8 +114,7 @@ const deviceKind = computed(() => rule.value && DEVICE_KINDS.includes(rule.value
       <thead><tr><th>Name</th><th>Typ</th><th>Ziel</th><th></th></tr></thead>
       <tr v-for="c in channels" :key="c.id" :style="{ opacity: c.enabled ? 1 : .5 }">
         <td><strong>{{ c.name }}</strong></td><td>{{ CHAN_TYPES[c.type] }}</td>
-        <td class="small mono">{{ c.config.topic || c.config.url || c.config.to || c.config.chat_id || c.config.server }}
-          <span v-if="c.type === 'smtp'" class="tag">{{ c.config.own_server ? 'eigener Server' : 'zentraler Server' }}</span></td>
+        <td class="small mono">{{ c.config.topic || c.config.url || c.config.to || c.config.chat_id || c.config.server }}</td>
         <td class="right nowrap" v-if="can('admin')"><button class="sm" @click="testChan(c)">Test</button>
           <button class="sm" @click="openChan(c)">Bearbeiten</button> <button class="sm danger" @click="delChan(c)">✕</button></td>
       </tr>
@@ -129,8 +127,6 @@ const deviceKind = computed(() => rule.value && DEVICE_KINDS.includes(rule.value
       <label class="field"><span>Name</span><input v-model="rule.name" required /></label>
       <label class="field"><span>Typ</span><select v-model="rule.kind"><option v-for="(l, k) in kinds" :key="k" :value="k">{{ l }}</option></select></label>
       <label v-if="THRESH[rule.kind] !== undefined" class="field"><span>Schwelle ({{ THRESH[rule.kind] || 'Wert' }})</span><input v-model.number="rule.threshold" type="number" step="any" /></label>
-      <div class="field full"><span>Benachrichtigen über</span>
-        <div class="row"><label v-for="c in channels" :key="c.id" class="check badge"><input v-model="rule.channel_ids" type="checkbox" :value="c.id" /> {{ c.name }}</label></div></div>
       <div v-if="scopeKind" class="full"><div class="hint">Einschränken auf (leer = alle {{ deviceKind ? 'Netzwerkgeräte' : 'Hosts' }}):</div>
         <ScopeSelect v-model:host-ids="rule.host_ids" v-model:device-ids="rule.device_ids" v-model:tags="rule.tags"
           :hosts="hosts" :devices="devices" :show-hosts="!deviceKind" :show-devices="deviceKind" /></div>
@@ -142,7 +138,7 @@ const deviceKind = computed(() => rule.value && DEVICE_KINDS.includes(rule.value
   <Modal v-if="chan" :title="chan.id ? 'Kanal bearbeiten' : 'Neuer Kanal'" @close="chan = null">
     <form class="form" @submit.prevent="saveChan">
       <label class="field"><span>Name</span><input v-model="chan.name" required /></label>
-      <label class="field"><span>Typ</span><select v-model="chan.type"><option v-for="(l, k) in CHAN_TYPES" :key="k" :value="k">{{ l }}</option></select></label>
+      <label class="field"><span>Typ</span><select v-model="chan.type" :disabled="!!chan.id"><option v-for="(l, k) in CHAN_TYPES" :key="k" :value="k">{{ l }}</option></select></label>
       <template v-if="chan.type === 'ntfy'">
         <label class="field"><span>Server</span><input v-model="chan.config.server" placeholder="https://ntfy.sh" /></label>
         <label class="field"><span>Topic</span><input v-model="chan.config.topic" /></label>
@@ -160,27 +156,6 @@ const deviceKind = computed(() => rule.value && DEVICE_KINDS.includes(rule.value
         <label class="field"><span>URL</span><input v-model="chan.config.url" /></label>
         <label class="field"><span>Authorization-Header (optional)</span><input v-model="chan.secrets.auth_header" type="password" /></label>
         <span class="hint">Sendet JSON {title, message, severity, text} – kompatibel mit vielen Chat-Webhooks (z.B. Mattermost, Rocket.Chat).</span>
-      </template>
-      <template v-if="chan.type === 'smtp'">
-        <label class="field"><span>Empfänger (mehrere mit Komma trennen)</span><input v-model="chan.config.to" placeholder="admin@firma.de, technik@firma.de" /></label>
-        <label class="check"><input v-model="chan.config.own_server" type="checkbox" /> Eigenen SMTP-Server verwenden statt des zentralen</label>
-        <p v-if="!chan.config.own_server" class="hint">
-          Versand über den zentralen Mailserver
-          <template v-if="centralSmtp">(<span class="mono">{{ centralSmtp }}</span>)</template>
-          <span v-else style="color:var(--warn)"> – noch nicht eingerichtet</span> ·
-          <router-link to="/integrations/smtp">einrichten/ändern</router-link>.
-          Für feinere Zuordnung (welche Meldung an welche Adresse) siehe <router-link to="/notifications">E-Mail-Benachrichtigungen</router-link>.
-        </p>
-      </template>
-      <template v-if="chan.type === 'smtp' && chan.config.own_server">
-        <label class="field"><span>SMTP-Server</span><input v-model="chan.config.server" /></label>
-        <div class="form two">
-          <label class="field"><span>Port</span><input v-model.number="chan.config.port" type="number" placeholder="587" /></label>
-          <label class="field"><span>Sicherheit</span><select v-model="chan.config.security"><option value="starttls">STARTTLS</option><option value="ssl">SSL/TLS</option><option value="none">keine</option></select></label>
-        </div>
-        <label class="field"><span>Benutzer</span><input v-model="chan.config.username" /></label>
-        <label class="field"><span>Passwort</span><input v-model="chan.secrets.password" type="password" :placeholder="chan.secret_keys?.includes('password') ? 'gesetzt' : ''" /></label>
-        <label class="field"><span>Absender</span><input v-model="chan.config.from" /></label>
       </template>
       <label class="check"><input v-model="chan.enabled" type="checkbox" /> aktiv</label>
     </form>

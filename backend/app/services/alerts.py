@@ -5,10 +5,9 @@ from datetime import datetime, timezone
 from sqlalchemy import select
 
 from ..db import session
-from ..models import AlertEvent, AlertRule, Certificate, Host, NotifyChannel
+from ..models import AlertEvent, AlertRule, Certificate, Host
 from ..ws import hub
 from .mail import route_event
-from .notify import send_many
 
 log = logging.getLogger("itm.alerts")
 
@@ -85,7 +84,6 @@ def _host_checks(rule: AlertRule, host: Host) -> list[tuple[str, str | None]]:
 
 async def _apply(db, rule: AlertRule, results: list[tuple[str, str | None]], scope_prefix: str, severity="warning"):
     now = datetime.now(timezone.utc)
-    channels = [c for c in db.scalars(select(NotifyChannel).where(NotifyChannel.id.in_(rule.channel_ids or [])))]
     for suffix, message in results:
         key = f"{scope_prefix}:{suffix}"
         ev = db.scalar(select(AlertEvent).where(AlertEvent.rule_id == rule.id, AlertEvent.key == key,
@@ -95,7 +93,6 @@ async def _apply(db, rule: AlertRule, results: list[tuple[str, str | None]], sco
             db.add(ev)
             db.commit()
             hub.publish("alert", {"id": ev.id, "message": message, "state": "open"})
-            await send_many(channels, f"⚠ {rule.name}", message, severity)
             await route_event(rule.kind, severity, rule.name, message, key=key, event_id=ev.id)
         elif message and ev and ev.message != message:
             ev.message = message
@@ -104,7 +101,6 @@ async def _apply(db, rule: AlertRule, results: list[tuple[str, str | None]], sco
             ev.resolved = now
             db.commit()
             hub.publish("alert", {"id": ev.id, "message": ev.message, "state": "resolved"})
-            await send_many(channels, f"✔ Behoben: {rule.name}", ev.message, "resolved")
             await route_event(rule.kind, ev.severity, rule.name, ev.message, key=key, event_id=ev.id, resolved=True)
 
 
@@ -156,9 +152,6 @@ async def notify_event(kind: str, title: str, message: str, severity="warning", 
         rules = db.scalars(select(AlertRule).where(AlertRule.enabled, AlertRule.kind == kind)).all()
         if not rules:
             return
-        ids = {i for r in rules for i in (r.channel_ids or [])}
-        channels = db.scalars(select(NotifyChannel).where(NotifyChannel.id.in_(ids))).all() if ids else []
-    await send_many(channels, title, message, severity)
     await route_event(kind, severity, title, message, host_ids=host_ids, cert_id=cert_id)
 
 
