@@ -98,6 +98,22 @@ async function updates(action) {
   showRun(r.run_id)
 }
 
+const updQuery = ref('')
+const updSort = ref({ key: 'name', dir: 1 })
+const updItems = computed(() => {
+  const q = updQuery.value.toLowerCase()
+  const { key, dir } = updSort.value
+  return (snap.value?.updates?.items || [])
+    .filter(i => !q || `${i.name} ${i.repo}`.toLowerCase().includes(q))
+    .sort((a, b) => key === 'name' ? dir * a.name.localeCompare(b.name)
+      : key === 'security' ? dir * ((b.security - a.security) || a.name.localeCompare(b.name))
+        : dir * ((a[key] || 0) - (b[key] || 0)) || a.name.localeCompare(b.name))
+})
+function sortBy(key) { updSort.value = { key, dir: updSort.value.key === key ? -updSort.value.dir : (key === 'name' ? 1 : -1) } }
+const sortMark = key => updSort.value.key === key ? (updSort.value.dir > 0 ? ' ▲' : ' ▼') : ''
+const day = ts => ts ? new Date(ts * 1000).toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit', year: 'numeric' }) : '–'
+const dayTitle = ts => ts ? new Date(ts * 1000).toLocaleString('de-DE') : ''
+
 // exec
 const execCmd = ref({ command: '', sudo: false })
 const execOut = ref(null)
@@ -300,8 +316,39 @@ const tabs = computed(() => [
       </div>
       <div class="card">
         <h2>{{ snap.updates?.count ?? '?' }} ausstehende Pakete <span v-if="snap.updates?.reboot_required" class="badge crit">Neustart erforderlich</span></h2>
-        <p class="hint">Der Agent prüft stündlich. Nach „Paketlisten aktualisieren“ aktualisiert sich die Anzahl mit der nächsten Prüfung.</p>
-        <div class="row"><span v-for="p in snap.updates?.packages" :key="p" class="tag mono">{{ p }}</span></div>
+        <p class="hint">Der Agent prüft stündlich und nach jeder Paketänderung. Nach „Paketlisten aktualisieren“ erscheinen neue Updates mit der nächsten Prüfung.
+          Release-Daten stammen aus dem Changelog des Pakets und werden nach und nach im Hintergrund ermittelt (nicht jede Paketquelle stellt einen bereit).</p>
+        <template v-if="snap.updates?.items">
+          <input v-if="snap.updates.items.length > 8" v-model="updQuery" placeholder="Paket oder Quelle suchen…" style="max-width:260px" class="mb" />
+          <div class="table-wrap"><table>
+            <thead><tr>
+              <th class="click" @click="sortBy('name')">Paket{{ sortMark('name') }}</th>
+              <th>Installierte Version</th><th>Neue Version</th>
+              <th class="click nowrap" @click="sortBy('installed')">Installiert am{{ sortMark('installed') }}</th>
+              <th class="click nowrap" @click="sortBy('released')">Release neue Version{{ sortMark('released') }}</th>
+              <th class="click nowrap" @click="sortBy('seen')" title="Seit wann das Update auf diesem Host angeboten wird">Verfügbar seit{{ sortMark('seen') }}</th>
+              <th class="click" @click="sortBy('security')">Quelle{{ sortMark('security') }}</th>
+            </tr></thead>
+            <tr v-for="i in updItems" :key="i.name + i.arch">
+              <td><strong class="mono">{{ i.name }}</strong></td>
+              <td class="mono small">{{ i.current || '–' }}</td>
+              <td class="mono small" style="color:var(--ok)">{{ i.new }}</td>
+              <td class="small nowrap" :title="dayTitle(i.installed)">{{ day(i.installed) }}</td>
+              <td class="small nowrap" :title="dayTitle(i.released)">
+                <template v-if="i.released">{{ day(i.released) }}</template>
+                <span v-else-if="!('released' in i)" class="muted" title="wird ermittelt">…</span>
+                <span v-else class="muted" title="Paketquelle liefert keinen Changelog">–</span></td>
+              <td class="small nowrap muted" :title="dayTitle(i.seen)">{{ day(i.seen) }}</td>
+              <td class="small nowrap"><span v-if="i.security" class="badge crit small">Sicherheit</span> <span class="muted">{{ i.repo }}</span></td>
+            </tr>
+            <tr v-if="!updItems.length"><td colspan="7" class="empty">{{ updQuery ? 'Keine Treffer' : 'Keine ausstehenden Updates 🎉' }}</td></tr>
+          </table></div>
+          <p v-if="snap.updates.count > snap.updates.items.length" class="hint">Angezeigt: {{ snap.updates.items.length }} von {{ snap.updates.count }}.</p>
+        </template>
+        <template v-else>
+          <p class="hint">Details (Versionen, Daten) liefert der Agent ab Version 1.3 – er aktualisiert sich automatisch.</p>
+          <div class="row"><span v-for="p in snap.updates?.packages" :key="p" class="tag mono">{{ p }}</span></div>
+        </template>
       </div>
     </template>
 

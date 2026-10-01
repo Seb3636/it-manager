@@ -15,7 +15,7 @@ import time
 import http.client
 import urllib.request
 
-VERSION = "1.2.1"
+VERSION = "1.3.0"
 REAL_FS = {"ext2", "ext3", "ext4", "xfs", "btrfs", "zfs", "vfat", "f2fs", "reiserfs", "jfs", "ntfs", "ntfs3", "exfat", "nfs", "nfs4", "cifs", "fuse.mergerfs"}
 SKIP_NET = ("lo", "veth", "docker", "br-", "virbr", "vnet", "tap", "fwpr", "fwln", "fwbr", "cali", "flannel", "cni")
 
@@ -187,24 +187,201 @@ def _pkg_stamp():
     return tuple(st)
 
 
+MAX_ITEMS = 300
+
+
+def _dpkg_installed(name, arch):
+    """Install/upgrade time of the current version = mtime of dpkg's file list."""
+    for f in ("%s:%s.list" % (name, arch), name + ".list"):
+        try:
+            return int(os.stat("/var/lib/dpkg/info/" + f).st_mtime)
+        except OSError:
+            pass
+    return None
+
+
+def _apt_items():
+    import re
+    out = sh("apt list --upgradable 2>/dev/null", 60)
+    items = []
+    # openssl/stable-security 3.0.15-1~deb12u1 amd64 [upgradable from: 3.0.14-1~deb12u2]
+    for l in out.splitlines():
+        m = re.match(r"^([^/\s]+)/(\S+)\s+(\S+)\s+(\S+)(?:.*upgradable from: ([^\]]+))?", l)
+        if not m:
+            continue
+        name, repo, new, arch, cur = m.groups()
+        items.append({"name": name, "repo": repo.split(",")[0], "new": new, "current": cur, "arch": arch,
+                      "security": "-security" in repo, "installed": _dpkg_installed(name, arch)})
+    return items
+
+
+def _rpm_time(v):
+    """dnf prints buildtime as epoch or as "2026-01-17 11:09" (UTC)."""
+    import calendar
+    v = v.strip()
+    if v.isdigit():
+        return int(v)
+    try:
+        return calendar.timegm(time.strptime(v[:16], "%Y-%m-%d %H:%M"))
+    except ValueError:
+        return None
+
+
+def _dnf_items():
+    items = {}
+    out = sh("dnf -q repoquery --upgrades --latest-limit 1 --qf '%{name}|%{arch}|%{evr}|%{buildtime}|%{reponame}' 2>/dev/null", 120)
+    for l in out.splitlines():
+        p = l.strip().split("|")
+        if len(p) == 5 and p[0]:
+            items[(p[0], p[1])] = {"name": p[0], "arch": p[1], "new": p[2], "repo": p[4], "security": False,
+                                   "released": _rpm_time(p[3])}
+    if not items:  # older dnf without --upgrades: fall back to check-update
+        out = sh("dnf -q check-update 2>/dev/null", 120)
+        for l in out.splitlines():
+            p = l.split()
+            if len(p) >= 3 and not l.startswith(" ") and "." in p[0]:
+                n, a = p[0].rsplit(".", 1)
+                items[(n, a)] = {"name": n, "arch": a, "new": p[1], "repo": p[2], "security": False}
+    inst = sh("rpm -qa --qf '%{NAME}|%{ARCH}|%{EVR}|%{INSTALLTIME}\\n' 2>/dev/null", 60)
+    for l in inst.splitlines():
+        p = l.split("|")
+        if len(p) == 4 and (p[0], p[1]) in items:
+            items[(p[0], p[1])].update(current=p[2], installed=int(p[3]) if p[3].isdigit() else None)
+    sec = sh("dnf -q updateinfo list --security 2>/dev/null", 60)
+    secpk = {l.split()[-1] for l in sec.splitlines() if len(l.split()) >= 3}
+    for it in items.values():
+        it["security"] = any(x.startswith(it["name"] + "-" + it["new"].split(":")[-1]) for x in secpk)
+    return list(items.values())
+
+
 def updates(max_age=3600):
     stamp = _pkg_stamp()
     if time.time() - _updates_cache["ts"] < max_age and stamp == _updates_cache["stamp"]:
         return _updates_cache["data"]
     _updates_cache["stamp"] = stamp
-    data = {"count": None, "security": None, "packages": []}
+    data = {"count": None, "security": None, "packages": [], "items": []}
+    items = None
     if os.path.exists("/usr/bin/apt"):
-        out = sh("apt list --upgradable 2>/dev/null", 60)
-        pk = [l.split("/")[0] for l in out.splitlines() if "/" in l and "Listing" not in l]
-        data.update(count=len(pk), packages=pk[:200],
-                    security=sum(1 for l in out.splitlines() if "-security" in l))
+        items = _apt_items()
     elif os.path.exists("/usr/bin/dnf"):
-        out = sh("dnf -q check-update 2>/dev/null", 120)
-        pk = [l.split()[0] for l in out.splitlines() if l and not l.startswith(" ") and len(l.split()) >= 3]
-        data.update(count=len(pk), packages=pk[:200])
+        items = _dnf_items()
+    if items is not None:
+        items.sort(key=lambda x: (not x["security"], x["name"]))
+        data.update(count=len(items), security=sum(1 for i in items if i["security"]),
+                    packages=[i["name"] for i in items][:200], items=items[:MAX_ITEMS])
     data["reboot_required"] = os.path.exists("/var/run/reboot-required") or newer_kernel_installed()
     _updates_cache.update(ts=time.time(), data=data)
     return data
+
+
+# ---- release dates of pending apt updates (from the package changelog, fetched slowly and cached on disk)
+_rel = {"cache": None, "path": None, "busy": False}
+
+
+def _rel_path():
+    for d in ("/var/cache/itm-agent", os.path.expanduser("~/.cache/itm-agent")):
+        try:
+            os.makedirs(d, exist_ok=True)
+            if os.access(d, os.W_OK):
+                return os.path.join(d, "release-dates.json")
+        except OSError:
+            pass
+    return None
+
+
+def _rel_cache():
+    if _rel["cache"] is None:
+        _rel["path"] = _rel_path()
+        try:
+            with open(_rel["path"]) as f:
+                _rel["cache"] = json.load(f)
+        except Exception:
+            _rel["cache"] = {}
+    return _rel["cache"]
+
+
+def _rel_save():
+    if not _rel["path"]:
+        return
+    try:
+        tmp = _rel["path"] + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump(_rel["cache"], f)
+        os.replace(tmp, _rel["path"])
+    except OSError:
+        pass
+
+
+def _changelog_date(name, version):
+    """Date of the newest changelog entry (= the candidate version). 0 = not available."""
+    import email.utils
+    import re
+    if not re.match(r"^[A-Za-z0-9.+_-]+$", name):
+        return 0
+    out = sh("apt-get -qq changelog %s 2>/dev/null | head -n 5000" % name, 25)
+    started = False
+    for l in out.splitlines():
+        if not started:
+            # first entry header: "glibc (2.35-0ubuntu3.15) jammy-security; urgency=medium"
+            started = bool(re.match(r"^\S+ \([^)]+\) .*;", l))
+        elif l.startswith(" -- ") and "  " in l[4:]:
+            try:
+                return int(email.utils.parsedate_to_datetime(l[4:].split("  ", 1)[1].strip()).timestamp())
+            except Exception:
+                return 0
+    return 0
+
+
+def fetch_release_dates(items, budget):
+    """Fill the cache for items without a known date; stops after `budget` seconds."""
+    cache = _rel_cache()
+    start, changed = time.time(), False
+    for it in items:
+        key = it["name"] + "=" + it["new"]
+        # >0: release date; <=0: -(time of failed attempt), retried after a day
+        if not os.path.exists("/usr/bin/apt-get") or key in cache and (cache[key] > 0 or start + cache[key] < 86400):
+            continue
+        if time.time() - start > budget:
+            break
+        cache[key] = _changelog_date(it["name"], it["new"]) or -int(time.time())
+        changed = True
+    if changed:
+        live = {i["name"] + "=" + i["new"] for i in items}
+        for k in [k for k in cache if k not in live and len(cache) > 2000]:
+            del cache[k]
+        _rel_save()
+
+
+def _rel_worker(items):
+    try:
+        fetch_release_dates(items, 600)
+    finally:
+        _rel["busy"] = False
+
+
+def with_release_dates(data, background=True):
+    items = (data or {}).get("items") or []
+    if not items or not os.path.exists("/usr/bin/apt"):
+        return data
+    cache = _rel_cache()
+    now = time.time()
+    if any(cache.get(i["name"] + "=" + i["new"], -now) <= 0 and now + cache.get(i["name"] + "=" + i["new"], -now) >= 86400
+           or i["name"] + "=" + i["new"] not in cache for i in items):
+        if background:
+            if not _rel["busy"]:
+                import threading
+                _rel["busy"] = True
+                threading.Thread(target=_rel_worker, args=(list(items),), daemon=True).start()
+        else:
+            fetch_release_dates(items, 15)  # one-shot SSH poll: small budget, continues next poll
+    out = dict(data)
+    res = []
+    for i in items:
+        key = i["name"] + "=" + i["new"]
+        # key missing = not determined yet, None = no changelog available
+        res.append(dict(i, released=cache[key] if cache[key] > 0 else None) if key in cache else dict(i))
+    out["items"] = res
+    return out
 
 
 def _vkey(v):
@@ -224,7 +401,8 @@ def newer_kernel_installed():
 
 
 class Sampler:
-    def __init__(self):
+    def __init__(self, background=True):
+        self.background = background
         self.prev_cpu = cpu_times()
         self.prev_net = net_bytes()
         self.prev_t = time.time()
@@ -247,13 +425,14 @@ class Sampler:
             "cpu_model": cpu_model(), "cpu_count": os.cpu_count(),
             "uptime": up, "cpu": cpu, "load": [round(x, 2) for x in load],
             "mem": meminfo(), "disks": disks(), "net": net, "temp": temperature(),
-            "docker": docker(), "failed_units": failed_units(), "updates": updates(),
+            "docker": docker(), "failed_units": failed_units(),
+            "updates": with_release_dates(updates(), background=self.background),
             "ts": now,
         }
 
 
 def once():
-    s = Sampler()
+    s = Sampler(background=False)
     time.sleep(1)
     print(json.dumps(s.sample()))
 

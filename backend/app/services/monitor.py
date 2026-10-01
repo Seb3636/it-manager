@@ -44,6 +44,17 @@ def host_summary(h: Host) -> dict:
     }
 
 
+def _mark_first_seen(upd: dict | None, prev: dict | None, now: datetime):
+    """Remember when each pending version was first reported („verfügbar seit“)."""
+    items = (upd or {}).get("items")
+    if not items:
+        return
+    seen = {f'{i["name"]}={i["new"]}': i.get("seen") for i in (prev or {}).get("items") or [] if i.get("seen")}
+    ts = int(now.timestamp())
+    for i in items:
+        i["seen"] = seen.get(f'{i["name"]}={i["new"]}') or ts
+
+
 async def ingest(host_id: int, snap: dict, via: str):
     now = datetime.now(timezone.utc)
     snap["received"] = now.isoformat()
@@ -56,6 +67,7 @@ async def ingest(host_id: int, snap: dict, via: str):
         # agent only refreshes update info hourly; keep last known value when missing
         if not snap.get("updates") and prev.get("updates"):
             snap["updates"] = prev["updates"]
+        _mark_first_seen(snap.get("updates"), prev.get("updates"), now)
         h.snapshot = snap
         h.status = "online"
         h.last_seen = now
