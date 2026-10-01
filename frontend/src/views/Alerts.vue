@@ -3,26 +3,21 @@ import { computed, onMounted, ref } from 'vue'
 import { del, get, post, put } from '../api'
 import ScopeSelect from '../components/ScopeSelect.vue'
 import Modal from '../components/Modal.vue'
-import { can, toast } from '../store'
+import { can } from '../store'
 import { ago, dt } from '../utils'
 
-// embed="channels": only the push/chat channels (used inside Integrationen)
-const props = defineProps({ embed: String })
-const emit = defineEmits(['changed'])
-const tab = ref(props.embed || 'events')
+const tab = ref('events')
 const events = ref([])
 const openOnly = ref(true)
 const rules = ref([])
-const channels = ref([])
 const kinds = ref({})
 const hosts = ref([])
 const rule = ref(null)
-const chan = ref(null)
 
 async function loadEvents() { events.value = await get(`/events?open_only=${openOnly.value}`) }
 async function load() {
   loadEvents()
-  ;[rules.value, channels.value, kinds.value, hosts.value, devices.value] = await Promise.all([get('/rules'), get('/channels'), get('/alert-kinds'), get('/hosts'), get('/network/devices')])
+  ;[rules.value, kinds.value, hosts.value, devices.value] = await Promise.all([get('/rules'), get('/alert-kinds'), get('/hosts'), get('/network/devices')])
 }
 onMounted(load)
 
@@ -42,22 +37,6 @@ async function saveRule() {
 async function delRule(r) { if (confirm(`Regel ${r.name} löschen?`)) { await del(`/rules/${r.id}`); rules.value = await get('/rules') } }
 async function toggleRule(r) { await put(`/rules/${r.id}`, { ...r, enabled: !r.enabled }); rules.value = await get('/rules') }
 
-const CHAN_TYPES = { ntfy: 'ntfy', gotify: 'Gotify', telegram: 'Telegram', webhook: 'Webhook (JSON)' }
-function openChan(c) {
-  chan.value = c ? { ...c, config: { ...c.config }, secrets: {} } : { name: '', type: 'ntfy', config: {}, secrets: {}, enabled: true }
-}
-async function saveChan() {
-  const c = chan.value
-  c.id ? await put(`/channels/${c.id}`, c) : await post('/channels', c)
-  chan.value = null
-  channels.value = await get('/channels')
-  emit('changed')
-}
-async function delChan(c) {
-  if (!confirm(`Kanal ${c.name} löschen? Er wird auch aus allen Benachrichtigungsregeln entfernt.`)) return
-  await del(`/channels/${c.id}`); channels.value = await get('/channels'); emit('changed')
-}
-async function testChan(c) { await post(`/channels/${c.id}/test`); toast('Testnachricht gesendet', 'success') }
 async function ack(e) { await post(`/events/${e.id}/ack`); loadEvents() }
 const scope = r => [...r.tags.map(t => `#${t}`), ...r.host_ids.map(id => hosts.value.find(h => h.id === id)?.name),
   ...(r.device_ids || []).map(id => devices.value.find(d => d.id === id)?.name)].filter(Boolean).join(', ') || 'alle'
@@ -66,14 +45,12 @@ const deviceKind = computed(() => rule.value && DEVICE_KINDS.includes(rule.value
 </script>
 
 <template>
-  <template v-if="!embed">
   <div class="page-head"><h1>Alarme</h1><div class="spacer"></div>
     <router-link to="/notifications" class="btn">Wer wird benachrichtigt? →</router-link></div>
   <div class="tabs">
     <button :class="{ active: tab === 'events' }" @click="tab = 'events'">Ereignisse</button>
     <button :class="{ active: tab === 'rules' }" @click="tab = 'rules'">Regeln ({{ rules.length }})</button>
   </div>
-  </template>
 
   <template v-if="tab === 'events'">
     <label class="check mb"><input v-model="openOnly" type="checkbox" @change="loadEvents" /> nur offene</label>
@@ -108,20 +85,6 @@ const deviceKind = computed(() => rule.value && DEVICE_KINDS.includes(rule.value
     </table></div>
   </template>
 
-  <template v-if="tab === 'channels'">
-    <div class="row mb"><button v-if="can('admin')" class="primary" @click="openChan()">+ Kanal</button></div>
-    <div class="card table-wrap"><table>
-      <thead><tr><th>Name</th><th>Typ</th><th>Ziel</th><th></th></tr></thead>
-      <tr v-for="c in channels" :key="c.id" :style="{ opacity: c.enabled ? 1 : .5 }">
-        <td><strong>{{ c.name }}</strong></td><td>{{ CHAN_TYPES[c.type] }}</td>
-        <td class="small mono">{{ c.config.topic || c.config.url || c.config.to || c.config.chat_id || c.config.server }}</td>
-        <td class="right nowrap" v-if="can('admin')"><button class="sm" @click="testChan(c)">Test</button>
-          <button class="sm" @click="openChan(c)">Bearbeiten</button> <button class="sm danger" @click="delChan(c)">✕</button></td>
-      </tr>
-      <tr v-if="!channels.length"><td colspan="4" class="empty">Keine Kanäle</td></tr>
-    </table></div>
-  </template>
-
   <Modal v-if="rule" :title="rule.id ? 'Regel bearbeiten' : 'Neue Regel'" size="wide" @close="rule = null">
     <form class="form two" @submit.prevent="saveRule">
       <label class="field"><span>Name</span><input v-model="rule.name" required /></label>
@@ -137,30 +100,4 @@ const deviceKind = computed(() => rule.value && DEVICE_KINDS.includes(rule.value
     <template #foot><button @click="rule = null">Abbrechen</button><button class="primary" @click="saveRule">Speichern</button></template>
   </Modal>
 
-  <Modal v-if="chan" :title="chan.id ? 'Kanal bearbeiten' : 'Neuer Kanal'" @close="chan = null">
-    <form class="form" @submit.prevent="saveChan">
-      <label class="field"><span>Name</span><input v-model="chan.name" required /></label>
-      <label class="field"><span>Typ</span><select v-model="chan.type" :disabled="!!chan.id"><option v-for="(l, k) in CHAN_TYPES" :key="k" :value="k">{{ l }}</option></select></label>
-      <template v-if="chan.type === 'ntfy'">
-        <label class="field"><span>Server</span><input v-model="chan.config.server" placeholder="https://ntfy.sh" /></label>
-        <label class="field"><span>Topic</span><input v-model="chan.config.topic" /></label>
-        <label class="field"><span>Access-Token (optional)</span><input v-model="chan.secrets.token" type="password" :placeholder="chan.secret_keys?.includes('token') ? 'gesetzt' : ''" /></label>
-      </template>
-      <template v-if="chan.type === 'gotify'">
-        <label class="field"><span>Server</span><input v-model="chan.config.server" /></label>
-        <label class="field"><span>App-Token</span><input v-model="chan.secrets.token" type="password" :placeholder="chan.secret_keys?.includes('token') ? 'gesetzt' : ''" /></label>
-      </template>
-      <template v-if="chan.type === 'telegram'">
-        <label class="field"><span>Bot-Token</span><input v-model="chan.secrets.token" type="password" :placeholder="chan.secret_keys?.includes('token') ? 'gesetzt' : ''" /></label>
-        <label class="field"><span>Chat-ID</span><input v-model="chan.config.chat_id" /></label>
-      </template>
-      <template v-if="chan.type === 'webhook'">
-        <label class="field"><span>URL</span><input v-model="chan.config.url" /></label>
-        <label class="field"><span>Authorization-Header (optional)</span><input v-model="chan.secrets.auth_header" type="password" /></label>
-        <span class="hint">Sendet JSON {title, message, severity, text} – kompatibel mit vielen Chat-Webhooks (z.B. Mattermost, Rocket.Chat).</span>
-      </template>
-      <label class="check"><input v-model="chan.enabled" type="checkbox" /> aktiv</label>
-    </form>
-    <template #foot><button @click="chan = null">Abbrechen</button><button class="primary" @click="saveChan">Speichern</button></template>
-  </Modal>
 </template>

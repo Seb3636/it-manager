@@ -30,16 +30,36 @@ class ChannelIn(BaseModel):
 
 
 def channel_dict(c: NotifyChannel) -> dict:
-    return {"id": c.id, "name": c.name, "type": c.type, "config": c.config, "enabled": c.enabled,
-            "secret_keys": sorted(decrypt_json(c.secrets).keys())}
+    spec = notify.TYPES.get(c.type) or {}
+    return {"id": c.id, "name": c.name, "type": c.type, "type_label": spec.get("label", c.type), "config": c.config,
+            "enabled": c.enabled, "secret_keys": sorted(decrypt_json(c.secrets).keys())}
 
 
 def _apply_channel(c: NotifyChannel, data: ChannelIn):
-    if data.type not in ("webhook", "ntfy", "gotify", "telegram") and not (c.id and c.type == "smtp"):
+    spec = notify.TYPES.get(data.type)
+    if not spec:
         raise HTTPException(400, "Unbekannter Typ – E-Mail-Adressen trägst du direkt in der Benachrichtigungsregel ein")
-    sec = decrypt_json(c.secrets)
-    sec.update({k: v for k, v in data.secrets.items() if v})
-    c.name, c.type, c.config, c.enabled, c.secrets = data.name, data.type, data.config, data.enabled, encrypt_json(sec)
+    if c.id and c.type != data.type:
+        raise HTTPException(400, "Der Typ eines Kanals kann nicht geändert werden")
+    old = decrypt_json(c.secrets)
+    secret_keys = {f["key"] for f in spec["fields"] if f.get("secret")}
+    err = notify.validate(data.type, data.config, data.secrets, set(old))
+    if err:
+        raise HTTPException(400, err)
+    sec = {k: v for k, v in old.items() if k in secret_keys}
+    sec.update({k: v for k, v in data.secrets.items() if v and k in secret_keys})
+    cfg = {k: v for k, v in (data.config or {}).items() if k not in secret_keys}
+    c.name, c.type, c.config, c.enabled, c.secrets = data.name, data.type, cfg, data.enabled, encrypt_json(sec)
+
+
+@router.get("/channels/meta")
+def channel_meta(db: Session = Depends(get_db), _=Depends(require("admin"))):
+    from ..models import PushSubscription, User
+    users = db.scalars(select(User).where(User.active).order_by(User.username)).all()
+    subs = {}
+    for s in db.scalars(select(PushSubscription)).all():
+        subs[s.user_id] = subs.get(s.user_id, 0) + 1
+    return {"types": notify.TYPES, "users": [{"id": u.id, "name": u.username, "push": subs.get(u.id, 0)} for u in users]}
 
 
 @router.get("/channels")
@@ -68,6 +88,9 @@ def update_channel(cid: int, data: ChannelIn, db: Session = Depends(get_db), use
 @router.delete("/channels/{cid}")
 def delete_channel(cid: int, db: Session = Depends(get_db), user=Depends(require("admin"))):
     db.delete(_get(db, NotifyChannel, cid))
+    from ..models import Setting
+    for s in db.scalars(select(Setting).where(Setting.key.like(f"chanref:{cid}:%"))).all():
+        db.delete(s)
     for r in db.query(MailRoute).all():
         if cid in (r.channel_ids or []):
             r.channel_ids = [i for i in r.channel_ids if i != cid]
@@ -79,7 +102,9 @@ def delete_channel(cid: int, db: Session = Depends(get_db), user=Depends(require
 async def test_channel(cid: int, db: Session = Depends(get_db), _=Depends(require("admin"))):
     c = _get(db, NotifyChannel, cid)
     try:
-        await notify.send(c, f"{branding()['name']}: Test", "Dies ist eine Testbenachrichtigung.", "info")
+        from ..services.mail import _link
+        await notify.send(c, notify.Notice(f"{branding()['name']}: Test", "Dies ist eine Testbenachrichtigung.", "info",
+                                           link=_link("/integrations/channels"), facts=[("Kanal", c.name)]))
     except Exception as e:  # noqa: BLE001
         raise HTTPException(400, f"Fehlgeschlagen: {e}")
     return {"ok": True}

@@ -15,3 +15,5 @@ pydantic==2.*
 pysnmp==7.1.*
 smbprotocol==1.17.*
 minio==7.2.*
+apprise==1.9.*
+pywebpush==2.*

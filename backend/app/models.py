@@ -447,3 +447,15 @@ class CheckMetric(Base):
     ts: Mapped[datetime] = mapped_column(TS(), index=True)
     status: Mapped[str] = mapped_column(String(8))
     value: Mapped[float | None] = mapped_column(Float)
+
+
+class PushSubscription(Base):
+    """Browser push subscription (Web Push) of a user."""
+    __tablename__ = "push_subscriptions"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    endpoint: Mapped[str] = mapped_column(Text, unique=True)
+    keys: Mapped[dict] = mapped_column(JSON, default=dict)
+    agent: Mapped[str | None] = mapped_column(String(255))
+    created: Mapped[datetime] = mapped_column(TS(), default=utcnow)
+    last_ok: Mapped[datetime | None] = mapped_column(TS())

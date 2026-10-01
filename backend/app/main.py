@@ -15,8 +15,8 @@ from .db import Base, engine, migrate, session
 from .models import AlertRule, User
 import html
 
-from .routers import (agent, alerts, auth, backups, branding, certs, checks, hosts, network, notifications, scripts, system,
-                      users, widget)
+from .routers import (agent, alerts, auth, backups, branding, certs, checks, hosts, network, notifications, push, scripts,
+                      system, users, widget)
 from .security import hash_password
 from .ws import hub
 
@@ -120,7 +120,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="IT-Manager", lifespan=lifespan, docs_url="/api/docs", openapi_url="/api/openapi.json")
 for r in (auth, users, hosts, agent, certs, scripts, alerts, system, branding, notifications, widget, network, backups,
-          checks):
+          checks, push):
     app.include_router(r.router)
 
 
@@ -138,6 +138,16 @@ def health():
 if STATIC_DIR.exists():
     app.mount("/assets", StaticFiles(directory=STATIC_DIR / "assets"), name="assets")
 
+    @app.get("/manifest.webmanifest", include_in_schema=False)
+    def manifest():
+        """Lets browsers install the UI as an app (required for push on iOS)."""
+        b = branding.public_branding()
+        icon = b["urls"].get("favicon") or b["urls"].get("logo")
+        return JSONResponse({"name": b["name"], "short_name": b["name"][:12], "start_url": "/", "scope": "/",
+                             "display": "standalone", "theme_color": b["accent"], "background_color": "#0d1117",
+                             "icons": [{"src": icon, "sizes": "any"}] if icon else []},
+                            media_type="application/manifest+json")
+
     @app.get("/{path:path}", include_in_schema=False)
     def spa(path: str):
         if path.startswith("api/"):
@@ -154,4 +164,6 @@ if STATIC_DIR.exists():
         page = re.sub(r"<title>.*?</title>", f"<title>{html.escape(b['name'])}</title>", page, flags=re.S)
         if b["urls"].get("favicon"):
             page = re.sub(r'<link rel="icon" href="[^"]*" />', f'<link rel="icon" href="{b["urls"]["favicon"]}" />', page)
-        return page.replace("</head>", f'<meta name="theme-color" content="{html.escape(b["accent"])}" /></head>')
+        return page.replace("</head>", f'<meta name="theme-color" content="{html.escape(b["accent"])}" />'
+                                       '<link rel="manifest" href="/manifest.webmanifest" />'
+                                       '<meta name="apple-mobile-web-app-capable" content="yes" /></head>')

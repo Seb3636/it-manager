@@ -211,7 +211,7 @@ def _matches(route: MailRoute, kind: str, severity: str, hosts: list[Host], cert
 
 
 def _link(path: str | None) -> str | None:
-    base = get_setting("public_url")
+    base = get_setting("public_url") or get_setting("login_origin")
     return base.rstrip("/") + path if base and path else None
 
 
@@ -257,7 +257,11 @@ async def route_event(kind: str, severity: str, title: str, message: str, *, key
             except MailError:
                 pass
         if r.channel_ids:
-            delivered |= await send_channels(r, subject, text)
+            from .notify import Notice
+            notice = Notice(f"{prefix}{where + ': ' if where else ''}{title}", message, sev,
+                            key=f"ev{event_id}" if event_id else key, link=_link(path), reminder=reminder,
+                            facts=[f for f in facts if f[1]])
+            delivered |= await send_channels(r, subject, text, notice=notice)
         if not delivered:
             continue
         if event_id and not resolved:
@@ -270,18 +274,20 @@ async def route_event(kind: str, severity: str, title: str, message: str, *, key
                 db.commit()
 
 
-async def send_channels(route: MailRoute, subject: str, text: str) -> bool:
+async def send_channels(route: MailRoute, subject: str, text: str, notice=None) -> bool:
     """Deliver to the push/chat channels of a notification rule; every attempt is logged."""
     from ..models import NotifyChannel
-    from .notify import send
+    from .notify import Notice, send
     with session() as db:
         channels = db.query(NotifyChannel).filter(NotifyChannel.id.in_(route.channel_ids or []), NotifyChannel.enabled).all()
-    severity = "resolved" if subject.startswith("[Behoben]") else "critical" if subject.startswith("[Kritisch]") else "warning"
+    if notice is None:
+        severity = "resolved" if subject.startswith("[Behoben]") else "critical" if subject.startswith("[Kritisch]") else "warning"
+        notice = Notice(subject, text, severity, link=_link("/notifications"))
     ok = False
     for ch in channels:
         status, error = "sent", None
         try:
-            await send(ch, subject, text, severity)
+            await send(ch, notice)
             ok = True
         except Exception as e:  # noqa: BLE001
             status, error = "error", f"{e.__class__.__name__}: {e}"

@@ -17,8 +17,8 @@ const view = (loader, embed, extra) => defineAsyncComponent(async () => {
 const ITEMS = [
   { key: 'smtp', group: 'Benachrichtigung', ico: '✉', title: 'E-Mail (SMTP)', desc: 'Zentraler Mailserver für alle Benachrichtigungen', role: 'admin',
     comp: view(() => import('./Notifications.vue'), 'smtp') },
-  { key: 'channels', group: 'Benachrichtigung', ico: '➤', title: 'Benachrichtigungskanäle', desc: 'Push/Chat: ntfy, Gotify, Telegram, Webhook – Zuordnung unter Benachrichtigungen', role: 'admin',
-    comp: view(() => import('./Alerts.vue'), 'channels') },
+  { key: 'channels', group: 'Benachrichtigung', ico: '➤', title: 'Benachrichtigungskanäle', desc: 'Teams, Slack, Discord, Matrix, Signal, Telegram, ntfy, Browser-Push, Zammad, Syslog, Apprise …', role: 'admin',
+    comp: view(() => import('../components/Channels.vue')) },
   { key: 'api', group: 'Zugriff & Schnittstellen', ico: '⌘', title: 'API & Widgets', desc: 'Lesende API-Tokens für Homepage, Home Assistant, Grafana', role: 'admin',
     comp: view(() => import('./ApiTokens.vue')) },
   { key: 'sso', group: 'Zugriff & Schnittstellen', ico: '🔑', title: 'Single Sign-On (OIDC)', desc: 'Anmeldung über Authentik, Keycloak, Entra ID …', role: 'admin',
@@ -57,8 +57,7 @@ async function loadStatus() {
     smtp: smtp && st(!!smtp.server, smtp.server ? `${smtp.server}:${smtp.port}` : 'nicht eingerichtet', !smtp.server),
     channels: channels && (() => {
       const active = channels.filter(c => c.enabled)
-      const names = { ntfy: 'ntfy', gotify: 'Gotify', telegram: 'Telegram', webhook: 'Webhook' }
-      return st(active.length > 0, channels.length ? `${active.length} von ${channels.length} aktiv · ${[...new Set(channels.map(c => names[c.type] || c.type))].join(', ')}` : 'keine')
+      return st(active.length > 0, channels.length ? `${active.length} von ${channels.length} aktiv · ${[...new Set(channels.map(c => c.type_label || c.type))].join(', ')}` : 'keine')
     })(),
     api: tokens && st(tokens.length > 0, tokens.length ? `${tokens.length} Token · zuletzt ${tokens.some(t => t.last_used) ? 'benutzt' : 'unbenutzt'}` : 'keine Tokens'),
     sso: settings && st(!!settings.oidc?.enabled, settings.oidc?.enabled ? (settings.oidc.issuer || 'aktiv') : 'deaktiviert'),
