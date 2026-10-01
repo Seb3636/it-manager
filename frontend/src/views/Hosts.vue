@@ -121,7 +121,7 @@ async function runCmd() {
         <select v-model="form.monitor_mode"><option value="ssh">Agentless (SSH-Polling alle 30s)</option><option value="none">Kein Monitoring</option></select>
       </label>
       <label class="check full"><input v-model="form.install_agent" type="checkbox" /> Agent direkt installieren (Live-Metriken alle 10s, benötigt sudo)</label>
-      <p v-if="!credentials.length" class="hint full">Tipp: Lege zuerst unter <router-link to="/credentials">SSH-Zugänge</router-link> einen Schlüssel an.</p>
+      <p v-if="!credentials.length" class="hint full">Tipp: Lege zuerst unter <router-link to="/integrations/ssh">SSH-Zugänge</router-link> einen Schlüssel an.</p>
     </form>
     <template #foot><button @click="showAdd = false">Abbrechen</button><button class="primary" @click="save">Speichern</button></template>
   </Modal>

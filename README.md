@@ -31,6 +31,7 @@ Für den Betrieb hinter einem Reverse Proxy mit HTTPS: `ITM_COOKIE_SECURE=true` 
 | **Branding** | Name, Logos (hell/dunkel), Favicon, Akzent-/Sidebar-Farben, Schrift, Login-Seite, Fußzeile, Support-Link, ausblendbare Module, eigenes CSS – mit Live-Vorschau. |
 | **Widget-API** | Lesende API-Tokens und Endpunkte (`/api/widget/*`: summary, hosts, devices, certificates, alerts) für Homepage (customapi), Home Assistant, Grafana – inkl. YAML-Generator für Homepage. |
 | **Sicherheit** | Lokale Benutzer mit TOTP-2FA, OIDC/SSO (Authentik, Keycloak, …) mit Gruppen→Rollen-Mapping, Rollen viewer/operator/admin, Audit-Log, alle Secrets verschlüsselt (Fernet), SSH-Host-Key-Pinning (TOFU). |
+| **Integrationen** | Ein Menüpunkt für alle Anbindungen: SMTP, Benachrichtigungskanäle, API & Widgets, Single Sign-On, SSH-/SNMP-Zugänge, DNS-Provider, Verteilziele – mit Statusübersicht. |
 | **Backup** | Einstellungen → Backup: DB + ACME-Daten + Schlüssel als tar.gz. |
 
 ## Host einbinden
@@ -48,7 +49,7 @@ Der Agent aktualisiert sich selbst, sobald der Server eine neuere Version mitbri
 
 ## Homepage-Widget
 
-*Verwaltung → API & Widgets*: Token erzeugen, Widget im Generator zusammenklicken, YAML in `services.yaml` einfügen.
+*Verwaltung → Integrationen → API & Widgets*: Token erzeugen, Widget im Generator zusammenklicken, YAML in `services.yaml` einfügen.
 Läuft Homepage in einem Container mit **Macvlan**-Netz auf demselben Host wie ein Reverse Proxy, kann es dessen LAN-IP
 nicht erreichen – dann im Widget die direkte Adresse (`http://<ip>:8095`) verwenden.
 

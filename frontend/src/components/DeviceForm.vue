@@ -123,7 +123,7 @@ async function save() {
               <option :value="null">Individuell für dieses Gerät</option>
               <option v-for="c in creds" :key="c.id" :value="c.id">{{ c.name }} (v{{ c.version }}{{ c.v3_user ? `, ${c.v3_user}` : '' }})</option>
             </select>
-            <span class="hint">Profile verwaltest du unter <router-link to="/network-credentials">SNMP-Zugänge</router-link>.</span></label>
+            <span class="hint">Profile verwaltest du unter <router-link to="/integrations/snmp">SNMP-Zugänge</router-link>.</span></label>
           <div v-if="!form.credential_id" class="form two mt">
             <label class="field"><span>SNMP-Version</span><select v-model="form.version"><option value="2c">v2c (Community)</option><option value="3">v3 (Benutzer, verschlüsselt)</option></select></label>
             <label class="field"><span>Port (UDP)</span><input v-model.number="form.port" type="number" /></label>

@@ -144,7 +144,7 @@ function dl(fmt) {
           <button class="primary" :disabled="!targets.length" @click="openDep()">+ Ziel zuordnen</button>
         </div>
       </div>
-      <p v-if="!targets.length" class="muted">Zuerst unter <router-link to="/targets">Verteilziele</router-link> ein Ziel anlegen.</p>
+      <p v-if="!targets.length" class="muted">Zuerst unter <router-link to="/integrations/targets">Verteilziele</router-link> ein Ziel anlegen.</p>
       <div class="table-wrap"><table>
         <thead><tr><th>Ziel</th><th>Optionen</th><th>Status</th><th>Zuletzt</th><th></th></tr></thead>
         <tr v-for="d in cert.deployments" :key="d.id" :style="{ opacity: d.enabled ? 1 : .5 }">

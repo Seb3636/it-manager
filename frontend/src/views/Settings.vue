@@ -3,6 +3,8 @@ import { onMounted, ref } from 'vue'
 import { get, put } from '../api'
 import { toast } from '../store'
 
+// embed="sso": only the OIDC settings (used inside Integrationen)
+const props = defineProps({ embed: String })
 const s = ref(null)
 const eab = ref({ zerossl: { kid: '', hmac: '' }, googletrust: { kid: '', hmac: '' } })
 const origin = location.origin
@@ -23,6 +25,42 @@ async function save() {
 </script>
 
 <template>
+  <div v-if="embed === 'sso'">
+    <div v-if="s" class="grid g2">
+    <div class="card">
+      <div class="row between mb"><h2 style="margin:0">Single Sign-On (OIDC)</h2><button class="primary" @click="save">Speichern</button></div>
+      <div class="form">
+        <label class="check"><input v-model="s.oidc.enabled" type="checkbox" /> OIDC aktivieren</label>
+        <label class="field"><span>Issuer-URL</span><input v-model="s.oidc.issuer" placeholder="https://auth.example.com/application/o/itm/" /></label>
+        <div class="form two">
+          <label class="field"><span>Client-ID</span><input v-model="s.oidc.client_id" /></label>
+          <label class="field"><span>Client-Secret {{ s.oidc_secret_set ? '(gesetzt)' : '' }}</span><input v-model="s.oidc_client_secret" type="password" /></label>
+        </div>
+        <p class="hint">Redirect-URI beim IdP eintragen: <code>{{ (s.public_url || origin).replace(/\/$/, '') }}/api/auth/oidc/callback</code></p>
+        <div class="form two">
+          <label class="field"><span>Button-Beschriftung</span><input v-model="s.oidc.button_label" /></label>
+          <label class="field"><span>Scopes</span><input v-model="s.oidc.scopes" /></label>
+          <label class="field"><span>Claim Benutzername</span><input v-model="s.oidc.username_claim" /></label>
+          <label class="field"><span>Claim Gruppen</span><input v-model="s.oidc.groups_claim" /></label>
+          <label class="field"><span>Gruppe → Admin</span><input v-model="s.oidc.admin_group" /></label>
+          <label class="field"><span>Gruppe → Operator</span><input v-model="s.oidc.operator_group" /></label>
+          <label class="field"><span>Pflichtgruppe für Zugang (optional)</span><input v-model="s.oidc.required_group" /></label>
+          <label class="field"><span>Standardrolle</span><select v-model="s.oidc.default_role"><option>viewer</option><option>operator</option><option>admin</option></select></label>
+        </div>
+        <label class="check"><input v-model="s.oidc.auto_create" type="checkbox" /> Benutzer beim ersten Login automatisch anlegen</label>
+        <label class="check"><input v-model="s.oidc.sync_roles" type="checkbox" /> Rollen bei jedem Login aus Gruppen übernehmen</label>
+        <label class="check"><input v-model="s.oidc.link_existing" type="checkbox" /> Mit gleichnamigen lokalen Benutzern verknüpfen</label>
+        <label class="check"><input v-model="s.oidc.disable_local" type="checkbox" /> Lokalen Login deaktivieren (Admins können sich weiterhin lokal anmelden)</label>
+      </div>
+    </div>
+      <div class="card">
+        <h2>Hinweise</h2>
+        <p class="small">Getestet mit Authentik, Keycloak, Microsoft Entra ID und Zitadel. Beim IdP eine Anwendung vom Typ „OpenID Connect / Confidential“ anlegen und die Redirect-URI eintragen.</p>
+        <p class="small">Mit Gruppen-Zuordnung erhalten Benutzer beim Login automatisch die Rolle Admin, Operator oder Viewer. Ein lokaler Admin bleibt als Notzugang immer möglich.</p>
+      </div>
+    </div>
+  </div>
+  <template v-else>
   <div class="page-head"><h1>Einstellungen</h1><div class="spacer"></div><button v-if="s" class="primary" @click="save">Speichern</button></div>
   <div v-if="s" class="grid g2">
     <div class="col" style="gap:16px">
@@ -56,30 +94,10 @@ async function save() {
       </div>
     </div>
     <div class="card">
-      <h2>Single Sign-On (OIDC)</h2>
-      <div class="form">
-        <label class="check"><input v-model="s.oidc.enabled" type="checkbox" /> OIDC aktivieren</label>
-        <label class="field"><span>Issuer-URL</span><input v-model="s.oidc.issuer" placeholder="https://auth.example.com/application/o/itm/" /></label>
-        <div class="form two">
-          <label class="field"><span>Client-ID</span><input v-model="s.oidc.client_id" /></label>
-          <label class="field"><span>Client-Secret {{ s.oidc_secret_set ? '(gesetzt)' : '' }}</span><input v-model="s.oidc_client_secret" type="password" /></label>
-        </div>
-        <p class="hint">Redirect-URI beim IdP eintragen: <code>{{ (s.public_url || origin).replace(/\/$/, '') }}/api/auth/oidc/callback</code></p>
-        <div class="form two">
-          <label class="field"><span>Button-Beschriftung</span><input v-model="s.oidc.button_label" /></label>
-          <label class="field"><span>Scopes</span><input v-model="s.oidc.scopes" /></label>
-          <label class="field"><span>Claim Benutzername</span><input v-model="s.oidc.username_claim" /></label>
-          <label class="field"><span>Claim Gruppen</span><input v-model="s.oidc.groups_claim" /></label>
-          <label class="field"><span>Gruppe → Admin</span><input v-model="s.oidc.admin_group" /></label>
-          <label class="field"><span>Gruppe → Operator</span><input v-model="s.oidc.operator_group" /></label>
-          <label class="field"><span>Pflichtgruppe für Zugang (optional)</span><input v-model="s.oidc.required_group" /></label>
-          <label class="field"><span>Standardrolle</span><select v-model="s.oidc.default_role"><option>viewer</option><option>operator</option><option>admin</option></select></label>
-        </div>
-        <label class="check"><input v-model="s.oidc.auto_create" type="checkbox" /> Benutzer beim ersten Login automatisch anlegen</label>
-        <label class="check"><input v-model="s.oidc.sync_roles" type="checkbox" /> Rollen bei jedem Login aus Gruppen übernehmen</label>
-        <label class="check"><input v-model="s.oidc.link_existing" type="checkbox" /> Mit gleichnamigen lokalen Benutzern verknüpfen</label>
-        <label class="check"><input v-model="s.oidc.disable_local" type="checkbox" /> Lokalen Login deaktivieren (Admins können sich weiterhin lokal anmelden)</label>
-      </div>
+      <h2>Integrationen</h2>
+      <p class="muted small">SMTP-Server, Benachrichtigungskanäle, API-Tokens, Single Sign-On, SSH-/SNMP-Zugänge, DNS-Provider und Verteilziele findest du gesammelt unter Integrationen.</p>
+      <router-link to="/integrations" class="btn">⚙ Zu den Integrationen</router-link>
     </div>
   </div>
+  </template>
 </template>

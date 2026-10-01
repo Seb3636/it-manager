@@ -7,9 +7,11 @@ import Modal from '../components/Modal.vue'
 import { can, toast } from '../store'
 import { dt } from '../utils'
 
+// embed="smtp": only the SMTP settings (used inside Integrationen)
+const props = defineProps({ embed: String })
 const route = useRoute()
 const router = useRouter()
-const tab = ref(route.query.tab || 'routes')
+const tab = ref(props.embed || (route.query.tab === 'smtp' ? 'routes' : route.query.tab) || 'routes')
 const routes = ref([])
 const kinds = ref({})
 const hosts = ref([])
@@ -25,11 +27,11 @@ const recipientsText = ref('')
 const SEV = { info: 'Info und höher', warning: 'Warnung und höher', critical: 'Nur kritisch' }
 const HOST_KINDS = ['cpu', 'mem', 'disk', 'load', 'offline', 'service', 'container', 'updates', 'reboot', 'job_failed']
 const CERT_KINDS = ['cert_expiry', 'cert_error']
-const DEVICE_KINDS = ['switch_offline', 'port_down', 'port_errors', 'ping_latency', 'packet_loss', 'fw_service', 'fw_license', 'fw_vpn', 'fw_resource', 'fw_ha']
+const DEVICE_KINDS = ['switch_offline', 'port_down', 'port_errors', 'ping_latency', 'packet_loss', 'fw_service', 'fw_license', 'fw_vpn', 'fw_resource', 'fw_ha', 'fw_update']
 const GROUPS = [
   ['Hosts & Systeme', ['offline', 'cpu', 'mem', 'disk', 'load', 'service', 'container', 'updates', 'reboot']],
   ['Netzwerkgeräte', ['switch_offline', 'port_down', 'port_errors', 'ping_latency', 'packet_loss']],
-  ['Firewall (Sophos)', ['fw_service', 'fw_license', 'fw_vpn', 'fw_resource', 'fw_ha']],
+  ['Firewall (Sophos)', ['fw_service', 'fw_license', 'fw_vpn', 'fw_resource', 'fw_ha', 'fw_update']],
   ['Zertifikate', ['cert_expiry', 'cert_error']],
   ['Automatisierung', ['job_failed']],
 ]
@@ -117,21 +119,22 @@ function preset(p) {
 </script>
 
 <template>
+  <template v-if="!embed">
   <div class="page-head"><h1>E-Mail-Benachrichtigungen</h1><div class="spacer"></div>
+    <router-link v-if="can('admin')" to="/integrations/smtp" class="btn">⚙ SMTP-Server{{ smtp && !smtp.server ? ' (fehlt)' : '' }}</router-link>
     <button v-if="tab === 'routes' && can('admin')" class="primary" @click="open()">+ Empfängerregel</button></div>
 
   <div class="tabs">
     <button :class="{ active: tab === 'routes' }" @click="setTab('routes')">Empfängerregeln ({{ routes.length }})</button>
-    <button v-if="can('admin')" :class="{ active: tab === 'smtp' }" @click="setTab('smtp')">SMTP-Server
-      <span v-if="smtp && !smtp.server" class="badge warn" style="margin-left:4px">fehlt</span></button>
     <button v-if="can('operator')" :class="{ active: tab === 'log' }" @click="setTab('log')">Versandprotokoll</button>
   </div>
+  </template>
 
   <!-- ROUTES -->
   <template v-if="tab === 'routes'">
     <p class="muted">Jede Regel legt fest, <strong>welche Meldungen</strong> (Typ, Hosts, Zertifikate, Schwere) an <strong>welche Adressen</strong> gehen.
       Eine Meldung kann mehrere Regeln treffen. Die Erkennung selbst (Schwellwerte) stellst du unter <router-link to="/alerts">Alarme → Regeln</router-link> ein.</p>
-    <div v-if="smtp && !smtp.server" class="card mb" style="border-color:var(--warn)">Noch kein SMTP-Server eingerichtet – <a href="#" @click.prevent="setTab('smtp')">jetzt einrichten →</a></div>
+    <div v-if="smtp && !smtp.server" class="card mb" style="border-color:var(--warn)">Noch kein SMTP-Server eingerichtet – <router-link to="/integrations/smtp">unter Integrationen einrichten →</router-link></div>
     <div class="card table-wrap">
       <table>
         <thead><tr><th>Regel</th><th>Empfänger</th><th>Meldungen</th><th>Gilt für</th><th>Schwere</th><th>Optionen</th><th></th></tr></thead>
