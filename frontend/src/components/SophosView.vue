@@ -1,4 +1,5 @@
 <script setup>
+import Tag from './Tag.vue'
 import RefreshButton from './RefreshButton.vue'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { get, post, put } from '../api'
@@ -97,7 +98,7 @@ const pingHist = computed(() => history.value.filter(m => m.rtt != null || m.los
         <div class="row" style="gap:10px">
           <h1 style="margin:0">{{ dev.name }}</h1>
           <span class="badge" :class="dev.status === 'online' ? 'ok' : 'crit'">{{ dev.status === 'online' ? 'online' : 'nicht erreichbar' }}</span>
-          <span v-for="t in dev.tags" :key="t" class="tag">{{ t }}</span>
+          <Tag v-for="t in dev.tags" :key="t" :name="t" />
         </div>
         <div class="muted small" style="margin-top:4px">
           <strong>{{ fw.device_type || 'Sophos Firewall' }}</strong>

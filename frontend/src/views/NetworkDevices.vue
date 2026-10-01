@@ -1,4 +1,5 @@
 <script setup>
+import Tag from '../components/Tag.vue'
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { get } from '../api'
@@ -68,7 +69,7 @@ async function findMac() {
       <tr v-for="d in devices" :key="d.id" class="click" @click="$router.push(`/network/${d.id}`)">
         <td><span class="dot" :class="d.status"></span></td>
         <td><strong>{{ d.name }}</strong><div class="muted small">{{ d.sys_name || '' }}</div>
-          <span v-for="t in d.tags" :key="t" class="tag">{{ t }}</span></td>
+          <Tag v-for="t in d.tags" :key="t" :name="t" /></td>
         <td class="nowrap"><span :title="d.kind_label">{{ DEVICE_ICONS[d.kind] }}</span> {{ d.kind_label }}
           <span class="badge small" style="margin-left:4px">{{ d.method === 'ping' ? 'Ping' : 'SNMP' }}</span>
           <span v-if="d.integration" class="badge small">{{ { sophos: 'Sophos', proxmox: 'Proxmox', unifi: 'UniFi' }[d.integration] }}-API</span></td>

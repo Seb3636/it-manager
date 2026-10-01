@@ -1,4 +1,5 @@
 <script setup>
+import Tag from './Tag.vue'
 import RefreshButton from './RefreshButton.vue'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { get, post } from '../api'
@@ -59,7 +60,7 @@ const typeLabel = { WIRELESS: 'WLAN', WIRED: 'LAN', VPN: 'VPN', TELEPORT: 'Telep
         <div class="row" style="gap:10px">
           <h1 style="margin:0">{{ dev.name }}</h1>
           <span class="badge" :class="sum.api_ok ? 'ok' : 'crit'">{{ sum.api_ok ? 'verbunden' : 'API-Fehler' }}</span>
-          <span v-for="t in dev.tags" :key="t" class="tag">{{ t }}</span>
+          <Tag v-for="t in dev.tags" :key="t" :name="t" />
         </div>
         <div class="muted small" style="margin-top:4px">
           <strong>UniFi Network {{ sum.version || '' }}</strong> · Site <strong>{{ sum.site || '–' }}</strong>

@@ -1,4 +1,5 @@
 <script setup>
+import Tag from '../components/Tag.vue'
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { get, post } from '../api'
@@ -101,7 +102,7 @@ async function runCmd() {
           <td><span class="dot" :class="h.status"></span></td>
           <td><strong>{{ h.name }}</strong> <Activity :host-id="h.id" /><div class="muted small">{{ h.os }}</div></td>
           <td class="mono small">{{ h.address }}</td>
-          <td><span v-for="t in h.tags" :key="t" class="tag">{{ t }}</span></td>
+          <td><Tag v-for="t in h.tags" :key="t" :name="t" /></td>
           <td><span class="badge">{{ h.monitor_mode }}</span></td>
           <td><Bar :value="h.cpu" /></td>
           <td><Bar :value="h.mem" /></td>

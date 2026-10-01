@@ -10,7 +10,7 @@ from ..crypto import decrypt_json, encrypt_json
 from ..db import get_db, session
 from ..models import DeployTarget, NetMetric, NetworkDevice, SnmpCredential
 from ..security import audit, current_user, require
-from ..services import network, ping, proxmox, snmp, sophos, unifi
+from ..services import catalog, network, ping, proxmox, snmp, sophos, unifi
 
 router = APIRouter(prefix="/api/network", tags=["network"])
 
@@ -137,7 +137,7 @@ class DeviceIn(BaseModel):
 def _apply(d: NetworkDevice, data: DeviceIn):
     if data.method not in ("snmp", "ping"):
         raise HTTPException(400, "Methode muss snmp oder ping sein")
-    if data.kind not in network.KINDS:
+    if data.kind not in catalog.kinds():
         raise HTTPException(400, "Unbekannter Gerätetyp")
     if data.version not in ("2c", "3"):
         raise HTTPException(400, "SNMP-Version muss 2c oder 3 sein")
@@ -192,7 +192,8 @@ def _apply(d: NetworkDevice, data: DeviceIn):
 
 @router.get("/meta")
 def meta(_=Depends(current_user)):
-    return {"kinds": network.KINDS}
+    k = catalog.kinds()
+    return {"kinds": {key: v["label"] for key, v in k.items()}, "icons": {key: v["icon"] for key, v in k.items()}}
 
 
 @router.get("/devices")

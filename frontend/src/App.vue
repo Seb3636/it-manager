@@ -1,4 +1,5 @@
 <script setup>
+import { loadCatalog } from './utils'
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { get, post } from './api'
@@ -41,7 +42,7 @@ async function checkAuth() {
 onMounted(async () => { await router.isReady(); checkAuth() })
 
 watch(() => store.user, u => {
-  if (u) connectWs()
+  if (u) { connectWs(); loadCatalog() }
   else { disconnectWs(); if (store.authChecked && !route.meta.public) router.push('/login') }
 })
 watch(() => [store.authChecked, route.path], () => {

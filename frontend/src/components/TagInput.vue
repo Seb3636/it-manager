@@ -1,6 +1,8 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue'
 import { get } from '../api'
+import Tag from './Tag.vue'
+import { TAG_META } from '../utils'
 
 // Tags with suggestions: existing tags of hosts and network devices are offered on focus and filtered while typing.
 const props = defineProps({ modelValue: Array, placeholder: { type: String, default: 'Tag + Enter' }, suggestions: Array })
@@ -17,7 +19,7 @@ onMounted(async () => {
     get('/network/devices', { silent: true }).catch(() => [])])
   known.value = [...new Set([...hosts, ...devs].flatMap(x => x.tags || []))]
 })
-const pool = computed(() => props.suggestions || known.value)
+const pool = computed(() => props.suggestions || [...new Set([...known.value, ...Object.keys(TAG_META)])])
 const matches = computed(() => {
   const q = text.value.trim().toLowerCase()
   const rest = pool.value.filter(t => !props.modelValue.includes(t))
@@ -57,14 +59,15 @@ function remove(t) { emit('update:modelValue', props.modelValue.filter(x => x !=
 
 <template>
   <div class="tag-input">
-    <span v-for="t in modelValue" :key="t" class="tag" style="cursor:pointer" title="entfernen" @click.prevent="remove(t)">{{ t }} ✕</span>
+    <Tag v-for="t in modelValue" :key="t" :name="t" style="cursor:pointer" @click.prevent="remove(t)">{{ t }} ✕</Tag>
     <input v-model="text" :placeholder="modelValue.length ? '' : placeholder" @focus="open = true" @input="open = true; active = 0; navigated = false"
       @keydown.enter.prevent="onEnter" @keydown.,.prevent="addValue(text)" @keydown.tab="onTab"
       @keydown.down.prevent="move(1)" @keydown.up.prevent="move(-1)" @keydown.esc="open = false"
       @keydown.backspace="onBackspace" @blur="onBlur" />
     <div v-if="showList" class="tag-suggest">
       <div v-for="(t, i) in matches" :key="t" class="item" :class="{ active: i === active, nav: navigated }"
-        @mousedown.prevent="addValue(t)" @mouseenter="active = i">{{ t }}</div>
+        @mousedown.prevent="addValue(t)" @mouseenter="active = i"><Tag :name="t" />
+        <span v-if="TAG_META[t]?.description" class="muted small"> {{ TAG_META[t].description }}</span></div>
       <div class="hint-row">Klick oder ↑↓ + Enter übernimmt · Tab ergänzt · neuer Tag: tippen + Enter</div>
     </div>
   </div>

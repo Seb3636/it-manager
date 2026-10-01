@@ -1,4 +1,5 @@
 <script setup>
+import Tag from '../components/Tag.vue'
 import RefreshButton from '../components/RefreshButton.vue'
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -162,7 +163,7 @@ const macs = computed(() => (snap.value.macs || []).filter(m => !macFilter.value
       <h1 class="row"><span class="dot" :class="dev.status"></span>{{ dev.name }}</h1>
       <span class="badge">{{ DEVICE_ICONS[dev.kind] }} {{ dev.kind_label }}</span>
       <span class="muted mono small">{{ dev.address }}</span>
-      <span v-for="t in dev.tags" :key="t" class="tag">{{ t }}</span>
+      <Tag v-for="t in dev.tags" :key="t" :name="t" />
       <div class="spacer"></div>
       <span class="muted small">{{ isPing ? 'Ping' : 'SNMP' }} · alle {{ dev.interval }} s · {{ ago(dev.last_seen) }}</span>
       <RefreshButton v-if="can('operator')" :action="pollNow" title="Gerät jetzt abfragen" />

@@ -10,7 +10,7 @@ from ..crypto import decrypt_json
 from ..db import session
 from ..models import NetMetric, NetworkDevice, SnmpCredential
 from ..ws import hub
-from . import ping, proxmox, snmp, sophos, sophos_updates, unifi
+from . import catalog, ping, proxmox, snmp, sophos, sophos_updates, unifi
 
 log = logging.getLogger("itm.network")
 _polling: set[int] = set()
@@ -45,7 +45,7 @@ def device_summary(d: NetworkDevice) -> dict:
     pg = s.get("ping") or {}
     summary = {
         "id": d.id, "name": d.name, "address": d.address, "status": d.status, "tags": d.tags or [],
-        "kind": d.kind or "switch", "kind_label": KINDS.get(d.kind or "switch", d.kind), "method": d.method or "snmp",
+        "kind": d.kind or "switch", "kind_label": catalog.kind_label(d.kind or "switch"), "method": d.method or "snmp",
         "last_seen": d.last_seen, "last_error": d.last_error, "version": d.version,
         "sys_name": (s.get("system") or {}).get("name"), "model": (s.get("system") or {}).get("descr", "")[:120],
         "uptime": (s.get("system") or {}).get("uptime"),

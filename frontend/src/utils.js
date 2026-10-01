@@ -1,3 +1,5 @@
+import { reactive } from 'vue'
+
 export function bytes(n, digits = 1) {
   if (n == null) return '–'
   const u = ['B', 'KB', 'MB', 'GB', 'TB', 'PB']
@@ -41,7 +43,21 @@ export function speed(mbps) {
   if (!mbps) return '–'
   return mbps >= 1000 ? `${+(mbps / 1000).toFixed(1)}G` : `${mbps}M`
 }
-export const DEVICE_ICONS = { switch: '⇄', router: '⇆', firewall: '⛨', ap: '📶', printer: '🖶', camera: '◉', ups: '⚡', iot: '⌂', server: '▤', hypervisor: '▦', controller: '📶', other: '●' }
+// display-only master data (Einstellungen → Listen & Typen); defaults until /catalog/public is loaded
+export const DEVICE_ICONS = reactive({ switch: '⇄', router: '⇆', firewall: '⛨', ap: '◎', printer: '⎙', camera: '◉', ups: 'ϟ', iot: '⌂', server: '▤', hypervisor: '▦', controller: '⊞', other: '●' })
+export const KIND_LABELS = reactive({})
+export const TAG_META = reactive({})
+export async function loadCatalog() {
+  try {
+    const r = await fetch('/api/catalog/public', { credentials: 'same-origin' })
+    if (!r.ok) return
+    const c = await r.json()
+    for (const [k, v] of Object.entries(c.kinds)) { DEVICE_ICONS[k] = v.icon; KIND_LABELS[k] = v.label }
+    for (const k of Object.keys(TAG_META)) delete TAG_META[k]
+    Object.assign(TAG_META, c.tags)
+  } catch { /* keep defaults */ }
+}
+export const kindIcon = k => DEVICE_ICONS[k] || '●'
 export function ms(v) { return v == null ? '–' : `${v < 10 ? v.toFixed(1) : Math.round(v)} ms` }
 export function daysUntil(iso) {
   if (!iso) return null

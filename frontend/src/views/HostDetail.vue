@@ -1,4 +1,5 @@
 <script setup>
+import Tag from '../components/Tag.vue'
 import RefreshButton from '../components/RefreshButton.vue'
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -204,7 +205,7 @@ const tabs = computed(() => [
       <router-link to="/hosts" class="muted">Hosts /</router-link>
       <h1 class="row"><span class="dot" :class="host.status"></span>{{ host.name }}</h1>
       <span class="muted mono small">{{ host.address }}</span>
-      <span v-for="t in host.tags" :key="t" class="tag">{{ t }}</span>
+      <Tag v-for="t in host.tags" :key="t" :name="t" />
       <Activity :host-id="host.id" />
       <div class="spacer"></div>
       <span class="muted small">{{ host.monitor_mode === 'agent' ? 'Agent' : host.monitor_mode === 'ssh' ? 'SSH-Polling' : 'kein Monitoring' }} · {{ ago(host.last_seen) }}</span>

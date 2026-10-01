@@ -1,4 +1,5 @@
 <script setup>
+import Tag from './Tag.vue'
 import RefreshButton from './RefreshButton.vue'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { get, post, put } from '../api'
@@ -78,7 +79,7 @@ const cpuHist = computed(() => history.value.filter(m => m.cpu != null))
           <h1 style="margin:0">{{ dev.name }}</h1>
           <span class="badge" :class="sum.api_ok ? 'ok' : 'crit'">{{ sum.api_ok ? 'verbunden' : 'API-Fehler' }}</span>
           <span v-if="sum.quorate === false" class="badge crit">kein Quorum</span>
-          <span v-for="t in dev.tags" :key="t" class="tag">{{ t }}</span>
+          <Tag v-for="t in dev.tags" :key="t" :name="t" />
         </div>
         <div class="muted small" style="margin-top:4px">
           <strong>Proxmox VE {{ sum.version || '' }}</strong>
