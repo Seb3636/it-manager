@@ -4,7 +4,9 @@ import { useRoute, useRouter } from 'vue-router'
 import { del, get, post, put } from '../api'
 import Modal from '../components/Modal.vue'
 import DeviceForm from '../components/DeviceForm.vue'
+import ProxmoxView from '../components/ProxmoxView.vue'
 import SophosView from '../components/SophosView.vue'
+import UnifiView from '../components/UnifiView.vue'
 import MetricChart from '../components/MetricChart.vue'
 import { can, store, toast } from '../store'
 import { ago, DEVICE_ICONS, duration, ms, rate, speed } from '../utils'
@@ -131,9 +133,10 @@ const macs = computed(() => (snap.value.macs || []).filter(m => !macFilter.value
 
 <template>
   <div v-if="dev">
-    <template v-if="dev.integration === 'sophos'">
+    <template v-if="['sophos', 'proxmox', 'unifi'].includes(dev.integration)">
       <div class="small muted mb"><router-link to="/network" class="muted">Netzwerkgeräte</router-link> / {{ dev.name }}</div>
-      <SophosView :dev="dev" @changed="load" @edit="editing = true" @remove="remove" />
+      <component :is="{ sophos: SophosView, proxmox: ProxmoxView, unifi: UnifiView }[dev.integration]"
+        :dev="dev" @changed="load" @edit="editing = true" @remove="remove" />
     </template>
     <template v-else>
     <div class="page-head">

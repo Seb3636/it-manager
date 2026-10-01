@@ -30,6 +30,8 @@ const FIELDS = {
     ['out_rate', 'Traffic ↑', 'bytes', '/s'], ['vlans', 'VLANs', 'number'], ['rtt', 'Ping', 'float', ' ms'], ['loss', 'Verlust', 'percent'],
     ['cpu', 'CPU (Firewall)', 'percent'], ['mem', 'RAM (Firewall)', 'percent'], ['disk', 'Disk (Firewall)', 'percent'], ['links', 'Links (Firewall)', ''],
     ['services_down', 'Dienste aus', 'number'], ['license_min_days', 'Lizenz (Tage)', 'number'], ['live_users', 'Live-User', 'number'], ['firmware', 'Firmware', ''],
+    ['nodes', 'Nodes (Proxmox)', ''], ['guests', 'Gäste (Proxmox)', ''], ['storage_max', 'Storage max. (Proxmox)', 'percent'], ['backups_failed', 'Backup-Fehler', 'number'],
+    ['unifi_devices', 'Geräte (UniFi)', ''], ['clients', 'Clients (UniFi)', 'number'], ['firmware_updates', 'Firmware-Updates (UniFi)', 'number'],
   ],
   host: [
     ['status', 'Status', ''], ['cpu', 'CPU', 'percent'], ['mem', 'RAM', 'percent'], ['disk', 'Disk', 'percent'],

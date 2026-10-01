@@ -24,6 +24,10 @@ LABELS = {
     "fw_service": "Firewall-Dienst ausgefallen", "fw_license": "Firewall-Lizenz läuft ab",
     "fw_vpn": "VPN-Tunnel down", "fw_resource": "Firewall-Auslastung (CPU/RAM/Disk)", "fw_ha": "Firewall-HA gestört",
     "fw_update": "Firewall-Firmware-Update verfügbar",
+    "px_node": "Proxmox-Node offline / Quorum verloren", "px_guest": "Überwachte VM/Container gestoppt",
+    "px_storage": "Proxmox-Storage voll", "px_backup": "Proxmox-Backup fehlgeschlagen",
+    "px_disk": "Proxmox-Festplatte meldet Fehler (SMART)", "px_updates": "Proxmox-Updates verfügbar",
+    "ui_device": "UniFi-Gerät offline", "ui_firmware": "UniFi-Firmware-Update verfügbar",
 }
 
 
@@ -158,7 +162,8 @@ async def notify_event(kind: str, title: str, message: str, severity="warning", 
 
 
 SWITCH_KINDS = {"switch_offline", "port_down", "port_errors", "ping_latency", "packet_loss",
-                "fw_service", "fw_license", "fw_vpn", "fw_resource", "fw_ha", "fw_update"}
+                "fw_service", "fw_license", "fw_vpn", "fw_resource", "fw_ha", "fw_update",
+                "px_node", "px_guest", "px_storage", "px_backup", "px_disk", "px_updates", "ui_device", "ui_firmware"}
 DEVICE_KINDS = SWITCH_KINDS
 
 
@@ -200,6 +205,11 @@ async def evaluate_device(device_id: int):
                 # 100 % loss is covered by "nicht erreichbar"
                 results = [("", f"Paketverlust zu {d.name}: {v} % (Schwelle {rule.threshold:g} %)"
                             if v is not None and rule.threshold <= v < 100 else None)]
+            elif rule.kind.startswith(("px_", "ui_")):
+                want = "proxmox" if rule.kind.startswith("px_") else "unifi"
+                if d.integration != want or not ((s.get(want) or {}).get("api")):
+                    continue
+                results = (_proxmox_checks if want == "proxmox" else _unifi_checks)(rule, d, s)
             elif rule.kind.startswith("fw_"):
                 if d.integration != "sophos" or d.status != "online":
                     continue
@@ -228,7 +238,8 @@ async def evaluate_device(device_id: int):
             present = {f"sw{d.id}:{k}" for k, _ in results}
             if d.status == "online" or rule.kind == "switch_offline":
                 results += [(k.split(":", 1)[1], None) for k in open_keys if k not in present]
-            sev = "critical" if rule.kind in ("switch_offline", "port_down", "fw_service", "fw_vpn", "fw_ha") else "warning"
+            sev = "critical" if rule.kind in ("switch_offline", "port_down", "fw_service", "fw_vpn", "fw_ha",
+                                              "px_node", "px_guest", "px_disk", "ui_device") else "warning"
             if not results:
                 continue
             try:
@@ -285,4 +296,61 @@ def _firewall_checks(rule, d, s) -> list[tuple[str, str | None]]:
         if fw.get("ha_enabled") == 1:
             bad = fw.get("ha_state") == 4 or fw.get("ha_peer_state") in (0, 4)
             out.append(("ha", f"HA auf {d.name}: lokal {fw.get('ha_state_txt')}, Peer {fw.get('ha_peer_state_txt')}" if bad else None))
+    return out
+
+
+def _proxmox_checks(rule, d, s) -> list[tuple[str, str | None]]:
+    api = (s.get("proxmox") or {}).get("api") or {}
+    t = rule.threshold
+    out: list[tuple[str, str | None]] = []
+    if rule.kind == "px_node":
+        for n in api.get("nodes", []):
+            out.append((f"node:{n['name']}", f"Proxmox-Node {n['name']} ({d.name}) ist offline" if not n.get("online") else None))
+        cl = api.get("cluster")
+        if cl:
+            out.append(("quorum", f"Cluster {cl.get('name')} hat kein Quorum" if not cl.get("quorate") else None))
+    elif rule.kind == "px_guest":
+        watched = set(d.watched_names or [])
+        for g in api.get("guests", []):
+            if f"vm:{g['vmid']}" in watched:
+                kind = "VM" if g["type"] == "qemu" else "Container"
+                out.append((f"vm:{g['vmid']}", f"{kind} {g['vmid']} {g['name']} auf {g['node']} ist {g['status']}" if not g["running"] else None))
+    elif rule.kind == "px_storage":
+        for st in api.get("storages", []):
+            if st.get("percent") is not None:
+                out.append((f"st:{st['node']}:{st['name']}", f"Storage {st['name']} auf {st['node']} zu {st['percent']}% belegt "
+                            f"(Schwelle {t:g}%)" if st["percent"] >= t else None))
+    elif rule.kind == "px_backup":
+        latest: dict[str, dict] = {}
+        for b in api.get("backups", []):  # newest first
+            if b.get("end") and b.get("vmid") is not None:
+                latest.setdefault(f"{b['node']}:{b['vmid']}", b)
+        for key, b in latest.items():
+            out.append((f"bk:{key}", f"Backup von {b['vmid'] or 'Job'} auf {b['node']} fehlgeschlagen: {b['status']}" if not b["ok"] else None))
+    elif rule.kind == "px_disk":
+        for n in api.get("nodes", []):
+            for dk in n.get("disks", []):
+                bad = dk.get("health") not in (None, "", "PASSED", "OK", "UNKNOWN")
+                out.append((f"disk:{n['name']}:{dk.get('dev')}", f"Festplatte {dk.get('dev')} ({dk.get('model')}) auf {n['name']}: "
+                            f"SMART {dk.get('health')}" if bad else None))
+    elif rule.kind == "px_updates":
+        for n in api.get("nodes", []):
+            cnt = n.get("updates")
+            if cnt is not None:
+                out.append((f"upd:{n['name']}", f"{cnt} Updates auf Proxmox-Node {n['name']}"
+                            + (f" (pve-manager {n['pve_update']})" if n.get("pve_update") else "") if cnt >= max(t, 1) else None))
+    return out
+
+
+def _unifi_checks(rule, d, s) -> list[tuple[str, str | None]]:
+    api = (s.get("unifi") or {}).get("api") or {}
+    out: list[tuple[str, str | None]] = []
+    site = (api.get("site") or {}).get("name")
+    for x in api.get("devices", []):
+        if rule.kind == "ui_device":
+            out.append((f"dev:{x['id']}", f"UniFi-Gerät {x['name']} ({x.get('model')}, Site {site}) ist {x.get('state')}"
+                        if not x["online"] else None))
+        elif rule.kind == "ui_firmware":
+            out.append((f"fw:{x['id']}", f"Firmware-Update für {x['name']} ({x.get('model')}) verfügbar – installiert {x.get('firmware')}"
+                        if x.get("firmware_updatable") else None))
     return out

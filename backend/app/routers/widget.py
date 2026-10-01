@@ -158,6 +158,21 @@ def _device_widget(d) -> dict:
             f' · {s["watched_down"]} überwacht down' if s["watched_down"] else "")
     s["online"] = s["status"] == "online"
     s["ports"] = f'{s["ports_up"]}/{s["ports_total"]}' if s["ports_total"] else "–"
+    px = s.pop("proxmox", None)
+    if px:
+        s.update({"cpu": px["cpu"], "mem": px["mem"], "nodes": f'{px["nodes_online"]}/{px["nodes_total"]}',
+                  "guests": f'{px["guests_running"]}/{px["guests_total"]}', "vms": px["vms"], "containers": px["containers"],
+                  "storage_max": px["storage_max"], "updates": px["updates"], "backups_failed": px["backups_failed"],
+                  "pve_version": px["version"]})
+        if s["status"] == "online" and px["api_ok"]:
+            s["summary"] = f'{px["guests_running"]}/{px["guests_total"]} Gäste · CPU {px["cpu"]}% · RAM {px["mem"]}%'
+    ui = s.pop("unifi", None)
+    if ui:
+        s.update({"unifi_devices": f'{ui["devices_online"]}/{ui["devices_total"]}', "unifi_offline": len(ui["devices_offline"]),
+                  "clients": ui["clients"], "firmware_updates": len(ui["firmware_updates"]), "aps": ui["aps"],
+                  "unifi_version": ui["version"]})
+        if s["status"] == "online" and ui["api_ok"]:
+            s["summary"] = f'{ui["devices_online"]}/{ui["devices_total"]} Geräte · {ui["clients"]} Clients'
     so = s.pop("sophos", None)
     if so:  # flat fields for dashboards (Homepage mappings cannot address nested lists well)
         s.update({"cpu": so["cpu"], "mem": so["mem"], "disk": so["disk"], "firmware": so["firmware"],

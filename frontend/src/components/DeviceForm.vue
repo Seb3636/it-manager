@@ -6,7 +6,8 @@ import { DEVICE_ICONS } from '../utils'
 import Modal from './Modal.vue'
 import TagInput from './TagInput.vue'
 
-const props = defineProps({ device: Object })
+// preset: open the form for a new device with a vendor type preselected (sophos | proxmox | unifi)
+const props = defineProps({ device: Object, preset: String })
 const emit = defineEmits(['close', 'saved'])
 const d = props.device
 const kinds = ref({})
@@ -24,13 +25,23 @@ const form = ref({
   tags: d ? [...d.tags] : [], description: d?.description ?? '', interval: d?.interval ?? 60,
   integration: d?.integration || '', sophos_url: d?.integration_config?.url || '', sophos_user: d?.integration_config?.username || '',
   api_password: '', sophos_verify_tls: !!d?.integration_config?.verify_tls, sophos_from_target: null,
+  pve_url: d?.integration === 'proxmox' ? d.integration_config?.url : '', pve_token_id: d?.integration_config?.token_id || '',
+  pve_token_secret: '', pve_verify_tls: d?.integration === 'proxmox' && !!d.integration_config?.verify_tls, pve_from_target: null,
+  unifi_url: d?.integration === 'unifi' ? d.integration_config?.url : '', unifi_api_key: '',
+  unifi_site: d?.integration_config?.site || '', unifi_verify_tls: d?.integration === 'unifi' && !!d.integration_config?.verify_tls,
 })
+if (d?.integration === 'sophos') form.value.sophos_url = d.integration_config?.url || ''
+else form.value.sophos_url = ''
+const proxmoxTargets = ref([])
+const pveSource = ref(d?.integration === 'proxmox' ? 'keep' : 'manual')
+const sites = ref([])
 
-// "Sophos XGS" is offered as its own type: firewall + Sophos integration
+// vendor integrations are offered as their own device types
+const VENDOR_KIND = { sophos: 'firewall', proxmox: 'hypervisor', unifi: 'controller' }
 const type = computed({
-  get: () => (form.value.integration === 'sophos' ? 'sophos' : form.value.kind),
+  get: () => form.value.integration || form.value.kind,
   set: v => {
-    if (v === 'sophos') { form.value.kind = 'firewall'; form.value.integration = 'sophos' }
+    if (VENDOR_KIND[v]) { form.value.kind = VENDOR_KIND[v]; form.value.integration = v }
     else { form.value.kind = v; form.value.integration = '' }
     if (!d) {
       form.value.method = v === 'sophos' || SNMP_KINDS.includes(v) ? 'snmp' : 'ping'
@@ -38,7 +49,11 @@ const type = computed({
     }
   },
 })
+if (!d && props.preset) type.value = props.preset
 const isSophos = computed(() => form.value.integration === 'sophos')
+const isProxmox = computed(() => form.value.integration === 'proxmox')
+const isUnifi = computed(() => form.value.integration === 'unifi')
+const isVendor = computed(() => isProxmox.value || isUnifi.value)
 const apiSource = ref(d?.integration === 'sophos' ? 'keep' : 'target')
 
 onMounted(async () => {
@@ -47,7 +62,22 @@ onMounted(async () => {
   if (!d && creds.value.length) form.value.credential_id = creds.value[0].id
   if (can('admin')) sophosTargets.value = await get('/network/sophos-targets', { silent: true }).catch(() => [])
   if (!d && !sophosTargets.value.length) apiSource.value = 'manual'
+  if (can('admin')) proxmoxTargets.value = await get('/network/proxmox-targets', { silent: true }).catch(() => [])
 })
+watch(pveSource, v => { if (v !== 'target') form.value.pve_from_target = null })
+function usePveTarget(id) {
+  const t = proxmoxTargets.value.find(x => x.id === id)
+  form.value.pve_from_target = t ? id : null
+  if (t) { form.value.pve_url = t.url; form.value.pve_token_id = t.token_id; if (!form.value.address) form.value.address = new URL(t.url).hostname }
+}
+function hostFrom(url) { try { if (!form.value.address) form.value.address = new URL(url).hostname } catch {} }
+async function loadSites() {
+  busy.value = 'sites'
+  try {
+    sites.value = await post(`/network/unifi-sites${d ? `?device_id=${d.id}` : ''}`, form.value)
+    if (!form.value.unifi_site && sites.value.length) form.value.unifi_site = sites.value[0].id
+  } finally { busy.value = '' }
+}
 watch(apiSource, v => { if (v !== 'target') form.value.sophos_from_target = null })
 function useTarget(id) {
   const t = sophosTargets.value.find(x => x.id === id)
@@ -63,6 +93,7 @@ async function test() {
 }
 async function save() {
   if (isSophos.value && apiSource.value === 'target' && !form.value.sophos_from_target) return toast('Bitte ein Verteilziel wählen', 'error')
+  if (isProxmox.value && pveSource.value === 'target' && !form.value.pve_from_target) return toast('Bitte ein Verteilziel wählen', 'error')
   busy.value = 'save'
   try {
     const r = d ? await put(`/network/devices/${d.id}`, form.value) : await post('/network/devices', form.value)
@@ -81,6 +112,8 @@ async function save() {
         <label class="field"><span>Gerätetyp</span>
           <select v-model="type">
             <option value="sophos">⛨ Sophos XGS / SFOS Firewall</option>
+            <option value="proxmox">▦ Proxmox VE (Server / Cluster)</option>
+            <option value="unifi">📶 UniFi Site (Network-API)</option>
             <option disabled>──────────</option>
             <option v-for="(l, k) in kinds" :key="k" :value="k">{{ DEVICE_ICONS[k] }} {{ l }}</option>
           </select></label>
@@ -109,9 +142,48 @@ async function save() {
         <p class="hint">Auf der Sophos: <em>Backup &amp; firmware → API</em> aktivieren und die IP dieses Servers erlauben.</p>
       </fieldset>
 
+      <!-- PROXMOX -->
+      <fieldset v-if="isProxmox" class="block">
+        <legend>Proxmox-API <span class="muted small">– Nodes, VMs/Container, Storages, Backups, Updates, SMART, VM-Aktionen</span></legend>
+        <div class="row mb">
+          <label v-if="d?.integration === 'proxmox'" class="check"><input v-model="pveSource" type="radio" value="keep" /> Aktuellen Zugang behalten</label>
+          <label v-if="proxmoxTargets.length" class="check"><input v-model="pveSource" type="radio" value="target" /> Aus Zertifikats-Verteilziel übernehmen</label>
+          <label class="check"><input v-model="pveSource" type="radio" value="manual" /> Manuell eingeben</label>
+        </div>
+        <div v-if="pveSource === 'keep'" class="small muted">{{ form.pve_url }} · Token {{ form.pve_token_id }} · Secret {{ has('pve_token_secret') ? 'gespeichert' : 'fehlt' }}</div>
+        <label v-if="pveSource === 'target'" class="field"><span>Verteilziel</span>
+          <select :value="form.pve_from_target || ''" @change="usePveTarget(+$event.target.value)"><option value="">– wählen –</option>
+            <option v-for="t in proxmoxTargets" :key="t.id" :value="t.id">{{ t.name }} ({{ t.url }}, {{ t.token_id }})</option></select></label>
+        <div v-if="pveSource === 'manual'" class="form two">
+          <label class="field full"><span>URL (ein Node des Clusters genügt)</span><input v-model="form.pve_url" class="mono" placeholder="https://192.168.1.10:8006" @blur="hostFrom(form.pve_url)" /></label>
+          <label class="field"><span>Token-ID</span><input v-model="form.pve_token_id" class="mono" placeholder="monitoring@pve!itm" /></label>
+          <label class="field"><span>Token-Secret{{ has('pve_token_secret') ? ' (leer = unverändert)' : '' }}</span><input v-model="form.pve_token_secret" type="password" autocomplete="new-password" /></label>
+          <label class="check full"><input v-model="form.pve_verify_tls" type="checkbox" /> TLS-Zertifikat prüfen</label>
+        </div>
+        <p class="hint">In Proxmox: <em>Rechenzentrum → Berechtigungen → API-Token</em> anlegen (ohne „Privilege Separation“ oder mit eigener Rolle).
+          Lesend genügt die Rolle <strong>PVEAuditor</strong> auf „/“; für VM-Aktionen zusätzlich <strong>VM.PowerMgmt</strong>, für die Update-Liste <strong>Sys.Modify</strong>.</p>
+      </fieldset>
+
+      <!-- UNIFI -->
+      <fieldset v-if="isUnifi" class="block">
+        <legend>UniFi Network-API <span class="muted small">– Geräte, Firmware, Clients, Uplink-Traffic</span></legend>
+        <div class="form two">
+          <label class="field full"><span>Konsole / Controller</span><input v-model="form.unifi_url" class="mono" placeholder="https://192.168.1.1 (UDM/UCG/Cloud Key) oder https://controller:8443" @blur="hostFrom(form.unifi_url)" /></label>
+          <label class="field"><span>API-Key{{ has('unifi_api_key') ? ' (leer = unverändert)' : '' }}</span><input v-model="form.unifi_api_key" type="password" autocomplete="new-password" /></label>
+          <label class="field"><span>Site</span>
+            <div class="row" style="flex-wrap:nowrap">
+              <select v-if="sites.length" v-model="form.unifi_site"><option v-for="x in sites" :key="x.id" :value="x.id">{{ x.name }}</option></select>
+              <input v-else v-model="form.unifi_site" placeholder="leer = erste Site" />
+              <button type="button" :disabled="busy === 'sites'" @click="loadSites"><span v-if="busy === 'sites'" class="spin"></span>Sites laden</button>
+            </div></label>
+          <label class="check full"><input v-model="form.unifi_verify_tls" type="checkbox" /> TLS-Zertifikat prüfen</label>
+        </div>
+        <p class="hint">In UniFi Network: <em>Einstellungen → Control Plane → Integrationen</em> einen API-Key erstellen (Network ≥ 9.0). Mehrere Sites = je ein Gerät anlegen.</p>
+      </fieldset>
+
       <!-- Monitoring method (SNMP / ping) -->
       <fieldset class="block">
-        <legend>{{ isSophos ? '2 · SNMP (Sophos-MIB)' : 'Überwachung' }}
+        <legend>{{ isSophos ? '2 · SNMP (Sophos-MIB)' : isVendor ? 'Erreichbarkeit' : 'Überwachung' }}
           <span v-if="isSophos" class="muted small">– Firmware, CPU/RAM/Disk, Lizenzen, HA, Traffic, Update-Check</span></legend>
         <div class="row mb">
           <label class="check"><input v-model="form.method" type="radio" value="snmp" /> SNMP{{ isSophos ? ' (empfohlen)' : ' (Ports, VLANs, Traffic)' }}</label>

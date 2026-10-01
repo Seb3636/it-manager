@@ -8,9 +8,9 @@ import { can } from '../store'
 const props = defineProps({ tab: { type: String, default: '' } })
 const router = useRouter()
 
-const view = (loader, embed) => defineAsyncComponent(async () => {
+const view = (loader, embed, extra) => defineAsyncComponent(async () => {
   const comp = (await loader()).default
-  return embed ? { render: () => h(comp, { embed }) } : comp
+  return embed || extra ? { render: () => h(comp, { ...(embed ? { embed } : {}), ...(extra || {}) }) } : comp
 })
 
 // all integration services in one place; existing pages are reused (some in an embedded mode)
@@ -23,6 +23,12 @@ const ITEMS = [
     comp: view(() => import('./ApiTokens.vue')) },
   { key: 'sso', group: 'Zugriff & Schnittstellen', ico: '🔑', title: 'Single Sign-On (OIDC)', desc: 'Anmeldung über Authentik, Keycloak, Entra ID …', role: 'admin',
     comp: view(() => import('./Settings.vue'), 'sso') },
+  { key: 'sophos', group: 'Systeme & Netzwerk', ico: '⛨', title: 'Sophos Firewall', desc: 'XGS/SFOS per XML-API und SNMP', role: 'operator', module: 'network',
+    comp: view(() => import('../components/IntegrationDevices.vue'), null, { integration: 'sophos' }) },
+  { key: 'proxmox', group: 'Systeme & Netzwerk', ico: '▦', title: 'Proxmox VE', desc: 'Server/Cluster, VMs & Container per API-Token', role: 'operator', module: 'network',
+    comp: view(() => import('../components/IntegrationDevices.vue'), null, { integration: 'proxmox' }) },
+  { key: 'unifi', group: 'Systeme & Netzwerk', ico: '📶', title: 'UniFi Network', desc: 'Sites, Geräte und Clients per API-Key', role: 'operator', module: 'network',
+    comp: view(() => import('../components/IntegrationDevices.vue'), null, { integration: 'unifi' }) },
   { key: 'ssh', group: 'Zugangsdaten', ico: '⚿', title: 'SSH-Zugänge', desc: 'Schlüssel und Passwörter für Hosts', role: 'operator', module: 'hosts',
     comp: view(() => import('./Credentials.vue')) },
   { key: 'snmp', group: 'Zugangsdaten', ico: '⇄', title: 'SNMP-Zugänge', desc: 'v2c-Communities und v3-Benutzer für Netzwerkgeräte', role: 'operator', module: 'network',
@@ -40,10 +46,10 @@ const current = computed(() => items.value.find(i => i.key === props.tab))
 const status = ref({})
 async function loadStatus() {
   const q = (url) => get(url, { silent: true }).catch(() => null)
-  const [smtp, channels, tokens, settings, ssh, snmp, dns, targets] = await Promise.all([
+  const [smtp, channels, tokens, settings, ssh, snmp, dns, targets, devices] = await Promise.all([
     can('admin') ? q('/mail/smtp') : null, can('admin') ? q('/channels') : null, can('admin') ? q('/tokens') : null,
     can('admin') ? q('/settings') : null, can('operator') ? q('/credentials') : null, can('operator') ? q('/network/credentials') : null,
-    q('/dns'), q('/targets')])
+    q('/dns'), q('/targets'), q('/network/devices')])
   const st = (ok, text, warn = false) => ({ ok, text, warn })
   status.value = {
     smtp: smtp && st(!!smtp.server, smtp.server ? `${smtp.server}:${smtp.port}` : 'nicht eingerichtet', !smtp.server),
@@ -57,6 +63,11 @@ async function loadStatus() {
     ssh: ssh && st(ssh.length > 0, `${ssh.length} Zugang/Zugänge`, !ssh.length),
     snmp: snmp && st(snmp.length > 0, `${snmp.length} Profil(e)`),
     dns: dns && st(dns.length > 0, dns.length ? dns.map(d => d.code).join(', ') : 'keine', !dns.length),
+    ...Object.fromEntries(['sophos', 'proxmox', 'unifi'].map(k => {
+      const list = (devices || []).filter(d => d.integration === k)
+      const bad = list.filter(d => d[k]?.api_error || d.status !== 'online').length
+      return [k, devices && st(list.length > 0 && !bad, list.length ? `${list.length} verbunden${bad ? ` · ${bad} mit Fehler` : ''}` : 'nicht verbunden', bad > 0)]
+    })),
     targets: targets && st(targets.length > 0, targets.length ? `${targets.length} · ${[...new Set(targets.map(t => t.type))].join(', ')}` : 'keine'),
   }
 }

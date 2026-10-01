@@ -120,6 +120,20 @@ async function ack(a) { await post(`/events/${a.id}/ack`); a.acknowledged = true
           <td class="small nowrap">{{ DEVICE_ICONS[d.kind] }} {{ d.kind_label }}</td>
           <td class="small">
             <span v-if="d.status === 'offline'" class="badge crit">nicht erreichbar</span>
+            <template v-else-if="d.proxmox">
+              <span v-if="d.proxmox.api_error" class="badge crit" :title="d.proxmox.api_error">API-Fehler</span>
+              <template v-else>{{ d.proxmox.nodes_online }}/{{ d.proxmox.nodes_total }} Nodes · {{ d.proxmox.guests_running }}/{{ d.proxmox.guests_total }} Gäste
+                <span v-if="d.proxmox.cpu != null" class="muted"> · CPU {{ d.proxmox.cpu }}% · RAM {{ d.proxmox.mem }}%</span></template>
+              <span v-if="d.proxmox.watched_down.length" class="badge crit">{{ d.proxmox.watched_down.length }} überwacht gestoppt</span>
+              <span v-if="d.proxmox.backups_failed" class="badge crit">{{ d.proxmox.backups_failed }} Backup-Fehler</span>
+              <span v-if="d.proxmox.updates" class="badge warn">{{ d.proxmox.updates }} Updates</span>
+            </template>
+            <template v-else-if="d.unifi">
+              <span v-if="d.unifi.api_error" class="badge crit" :title="d.unifi.api_error">API-Fehler</span>
+              <template v-else>Site {{ d.unifi.site }} · {{ d.unifi.devices_online }}/{{ d.unifi.devices_total }} Geräte · {{ d.unifi.clients }} Clients</template>
+              <span v-if="d.unifi.devices_offline.length" class="badge crit">{{ d.unifi.devices_offline.length }} offline</span>
+              <span v-if="d.unifi.firmware_updates.length" class="badge warn">{{ d.unifi.firmware_updates.length }} Firmware</span>
+            </template>
             <template v-else-if="d.sophos">
               <span v-if="d.sophos.cpu != null">CPU {{ d.sophos.cpu }}% · RAM {{ d.sophos.mem }}%</span>
               <span v-else>{{ d.sophos.links_up }}/{{ d.sophos.links_total }} Links</span>

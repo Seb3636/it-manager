@@ -10,13 +10,15 @@ from ..crypto import decrypt_json
 from ..db import session
 from ..models import NetMetric, NetworkDevice, SnmpCredential
 from ..ws import hub
-from . import ping, snmp, sophos, sophos_updates
+from . import ping, proxmox, snmp, sophos, sophos_updates, unifi
 
 log = logging.getLogger("itm.network")
 _polling: set[int] = set()
 
 KINDS = {"switch": "Switch", "router": "Router", "firewall": "Firewall", "ap": "Access Point", "printer": "Drucker",
-         "camera": "Kamera", "ups": "USV", "iot": "IoT/Smart-Home", "server": "Server/Appliance", "other": "Sonstiges"}
+         "camera": "Kamera", "ups": "USV", "iot": "IoT/Smart-Home", "server": "Server/Appliance",
+         "hypervisor": "Hypervisor", "controller": "Controller", "other": "Sonstiges"}
+INTEGRATIONS = {"sophos": "Sophos Firewall", "proxmox": "Proxmox VE", "unifi": "UniFi Network"}
 
 
 def snmp_access(d: NetworkDevice) -> tuple[str, dict, str | None, str | None, str | None]:
@@ -56,11 +58,84 @@ def device_summary(d: NetworkDevice) -> dict:
         "in_rate": sum(p.get("in_rate") or 0 for p in ports) if ports else None,
         "out_rate": sum(p.get("out_rate") or 0 for p in ports) if ports else None,
         "rtt": pg.get("rtt_avg"), "loss": pg.get("loss"),
-        "integration": d.integration, **({"sophos": sophos_summary(d)} if d.integration == "sophos" else {}),
+        "integration": d.integration,
     }
-    if d.integration == "sophos":
-        summary["watched_down"] += len(summary["sophos"]["watched_down"])
+    fn = {"sophos": sophos_summary, "proxmox": proxmox_summary, "unifi": unifi_summary}.get(d.integration or "")
+    if fn:
+        summary[d.integration] = fn(d)
+        summary["watched_down"] += len(summary[d.integration].get("watched_down", []))
     return summary
+
+
+def proxmox_summary(d: NetworkDevice) -> dict:
+    px = (d.snapshot or {}).get("proxmox") or {}
+    api = px.get("api") or {}
+    nodes, guests = api.get("nodes", []), api.get("guests", [])
+    online = [n for n in nodes if n.get("online")]
+    watched = set(d.watched_names or [])
+    storages = [st for st in api.get("storages", []) if st.get("percent") is not None]
+    avg = lambda key: round(sum(n[key] for n in online if n.get(key) is not None) / len(online), 1) \
+        if online and any(n.get(key) is not None for n in online) else None  # noqa: E731
+    return {
+        "version": api.get("version"), "cluster": (api.get("cluster") or {}).get("name"),
+        "quorate": (api.get("cluster") or {}).get("quorate"),
+        "nodes_online": len(online), "nodes_total": len(nodes), "cpu": avg("cpu"), "mem": avg("mem"),
+        "guests_running": sum(1 for g in guests if g["running"]), "guests_total": len(guests),
+        "vms": sum(1 for g in guests if g["type"] == "qemu"), "containers": sum(1 for g in guests if g["type"] == "lxc"),
+        "watched_down": sorted(f'{g["vmid"]} {g["name"]}' for g in guests if f'vm:{g["vmid"]}' in watched and not g["running"]),
+        "storage_max": max((st["percent"] for st in storages), default=None),
+        "updates": sum(n.get("updates") or 0 for n in online),
+        "pve_update": next((n.get("pve_update") for n in online if n.get("pve_update")), None),
+        "backups_failed": sum(1 for b in api.get("backups", []) if not b["ok"] and b.get("end")),
+        "backups_ok": sum(1 for b in api.get("backups", []) if b["ok"]),
+        "disks_bad": sum(1 for n in online for dk in n.get("disks", []) if dk.get("health") not in (None, "", "PASSED", "OK", "UNKNOWN")),
+        "api_ok": bool(api) and not px.get("api_error"), "api_error": px.get("api_error"),
+    }
+
+
+def unifi_summary(d: NetworkDevice) -> dict:
+    ui = (d.snapshot or {}).get("unifi") or {}
+    api = ui.get("api") or {}
+    devs = api.get("devices", [])
+    return {
+        "version": api.get("version"), "site": (api.get("site") or {}).get("name"),
+        "devices_online": sum(1 for x in devs if x["online"]), "devices_total": len(devs),
+        "devices_offline": sorted(x["name"] for x in devs if not x["online"]),
+        "firmware_updates": sorted(x["name"] for x in devs if x.get("firmware_updatable")),
+        "aps": sum(1 for x in devs if "accessPoint" in (x.get("features") or [])),
+        "switches": sum(1 for x in devs if "switching" in (x.get("features") or [])),
+        "clients": api.get("clients_total"), "clients_by_type": api.get("clients_by_type") or {},
+        "api_ok": bool(api) and not ui.get("api_error"), "api_error": ui.get("api_error"),
+    }
+
+
+def proxmox_api(d: NetworkDevice) -> proxmox.Api | None:
+    cfg = d.integration_config or {}
+    if d.integration != "proxmox" or not cfg.get("url"):
+        return None
+    return proxmox.Api(cfg["url"], cfg.get("token_id", ""), decrypt_json(d.secrets).get("pve_token_secret", ""),
+                       bool(cfg.get("verify_tls", False)))
+
+
+def unifi_api(d: NetworkDevice) -> unifi.Api | None:
+    cfg = d.integration_config or {}
+    if d.integration != "unifi" or not cfg.get("url"):
+        return None
+    return unifi.Api(cfg["url"], decrypt_json(d.secrets).get("unifi_api_key", ""), cfg.get("site"),
+                     bool(cfg.get("verify_tls", False)))
+
+
+async def _collect_vendor(d: NetworkDevice, prev: dict) -> dict:
+    """Proxmox/UniFi API data; errors are recorded but never make the device 'offline' on their own."""
+    old = prev.get(d.integration) or {}
+    api = proxmox_api(d) if d.integration == "proxmox" else unifi_api(d)
+    if not api:
+        return {"api": None, "api_error": "Integration nicht konfiguriert"}
+    try:
+        mod = proxmox if d.integration == "proxmox" else unifi
+        return {"api": await asyncio.wait_for(mod.collect(api), 90), "api_error": None}
+    except Exception as e:  # noqa: BLE001
+        return {"api": old.get("api"), "api_error": str(e) or e.__class__.__name__}
 
 
 def license_days(lic: dict) -> int | None:
@@ -154,11 +229,17 @@ async def _collect(d: NetworkDevice, prev: dict) -> dict:
             sess.close()
     if d.integration == "sophos":
         snap["sophos"] = await _collect_sophos(d, prev, snap)
+    elif d.integration in ("proxmox", "unifi"):
+        snap[d.integration] = await _collect_vendor(d, prev)
     return snap
 
 
 def _store_metrics(d: NetworkDevice, snap: dict, now: datetime, db):
     fw = ((snap.get("sophos") or {}).get("snmp")) or {}
+    if d.integration == "proxmox" and (snap.get("proxmox") or {}).get("api"):
+        d_tmp = NetworkDevice(snapshot=snap, watched_names=[])
+        ps = proxmox_summary(d_tmp)
+        fw = {"cpu_percent": ps["cpu"], "mem_percent": ps["mem"]}
     if "ping" in snap:
         p = snap["ping"]
         db.add(NetMetric(device_id=d.id, ts=now, rtt=p.get("rtt_avg"), loss=p.get("loss"),

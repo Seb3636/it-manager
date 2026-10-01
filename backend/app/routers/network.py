@@ -10,7 +10,7 @@ from ..crypto import decrypt_json, encrypt_json
 from ..db import get_db, session
 from ..models import DeployTarget, NetMetric, NetworkDevice, SnmpCredential
 from ..security import audit, current_user, require
-from ..services import network, ping, snmp, sophos
+from ..services import network, ping, proxmox, snmp, sophos, unifi
 
 router = APIRouter(prefix="/api/network", tags=["network"])
 
@@ -29,7 +29,7 @@ def _check_v3(auth, priv):
 
 def _merge_secrets(current: str | None, data) -> str | None:
     sec = decrypt_json(current)
-    for k in ("community", "auth_password", "priv_password", "api_password"):
+    for k in ("community", "auth_password", "priv_password", "api_password", "pve_token_secret", "unifi_api_key"):
         v = getattr(data, k, None)
         if v:  # empty = keep
             sec[k] = v
@@ -121,6 +121,17 @@ class DeviceIn(BaseModel):
     api_password: str | None = None
     sophos_verify_tls: bool = False
     sophos_from_target: int | None = None
+    # Proxmox VE (API token)
+    pve_url: str | None = None
+    pve_token_id: str | None = None
+    pve_token_secret: str | None = None
+    pve_verify_tls: bool = False
+    pve_from_target: int | None = None
+    # UniFi Network (integration API key)
+    unifi_url: str | None = None
+    unifi_api_key: str | None = None
+    unifi_site: str | None = None
+    unifi_verify_tls: bool = False
 
 
 def _apply(d: NetworkDevice, data: DeviceIn):
@@ -136,7 +147,7 @@ def _apply(d: NetworkDevice, data: DeviceIn):
     d.version, d.v3_user, d.v3_auth, d.v3_priv = data.version, data.v3_user, data.v3_auth, data.v3_priv
     d.tags, d.description = data.tags, data.description
     d.interval = max(15 if data.method == "ping" else 30, min(data.interval, 3600))
-    if data.integration not in (None, "", "sophos"):
+    if data.integration not in (None, "", *network.INTEGRATIONS):
         raise HTTPException(400, "Unbekannte Integration")
     d.integration = data.integration or None
     if data.integration == "sophos" and data.sophos_from_target:
@@ -148,11 +159,32 @@ def _apply(d: NetworkDevice, data: DeviceIn):
         data.sophos_url, data.sophos_user = t.config.get("url"), t.config.get("username")
         data.sophos_verify_tls = bool(t.config.get("verify_tls", False))
         data.api_password = decrypt_json(t.secrets).get("password")
+    if data.integration == "proxmox" and data.pve_from_target:
+        # reuse the API token of an existing Proxmox certificate deploy target
+        with session() as db:
+            t = db.get(DeployTarget, data.pve_from_target)
+        if not t or t.type != "proxmox":
+            raise HTTPException(400, "Verteilziel nicht gefunden")
+        data.pve_url, data.pve_token_id = t.config.get("url"), t.config.get("token_id")
+        data.pve_verify_tls = bool(t.config.get("verify_tls", False))
+        data.pve_token_secret = decrypt_json(t.secrets).get("token_secret")
     if data.integration == "sophos":
         if not data.sophos_url or not data.sophos_url.startswith("https://"):
             raise HTTPException(400, "Sophos-URL muss mit https:// beginnen, z.B. https://192.168.250.254:4444")
         d.integration_config = {"url": data.sophos_url.rstrip("/"), "username": data.sophos_user or "",
                                 "verify_tls": data.sophos_verify_tls}
+    elif data.integration == "proxmox":
+        if not data.pve_url or not data.pve_url.startswith("https://"):
+            raise HTTPException(400, "Proxmox-URL muss mit https:// beginnen, z.B. https://192.168.1.10:8006")
+        if not data.pve_token_id or "!" not in data.pve_token_id:
+            raise HTTPException(400, "Token-ID im Format benutzer@realm!tokenname, z.B. monitoring@pve!itm")
+        d.integration_config = {"url": data.pve_url.rstrip("/"), "token_id": data.pve_token_id.strip(),
+                                "verify_tls": data.pve_verify_tls}
+    elif data.integration == "unifi":
+        if not data.unifi_url or not data.unifi_url.startswith(("https://", "http://")):
+            raise HTTPException(400, "UniFi-URL z.B. https://192.168.1.1 (UniFi OS) oder https://controller:8443")
+        d.integration_config = {"url": data.unifi_url.rstrip("/"), "site": (data.unifi_site or "").strip(),
+                                "verify_tls": data.unifi_verify_tls}
     else:
         d.integration_config = {}
     d.secrets = _merge_secrets(d.secrets, data)
@@ -201,6 +233,28 @@ async def test_device(data: DeviceIn, device_id: int | None = None, _=Depends(re
         return {"name": info.get("hostname") or "Sophos", "descr": f"API {info.get('api_version')}: "
                 f"{len(info['interfaces'])} Interfaces, {len(info['services'])} Dienste, "
                 f"{info['counts']['firewall_rules']} Regeln · {base}"}
+    if data.integration in ("proxmox", "unifi"):
+        d = NetworkDevice(secrets=None)
+        if device_id:
+            with session() as db:
+                d.secrets = _get(db, NetworkDevice, device_id).secrets
+        _apply(d, data)
+        try:
+            if data.integration == "proxmox":
+                info = await asyncio.wait_for(proxmox.collect(network.proxmox_api(d)), 90)
+                g = info["guests"]
+                descr = (f"PVE {info.get('version')}" + (f", Cluster {info['cluster']['name']}" if info.get("cluster") else "")
+                         + f": {len(info['nodes'])} Node(s), {sum(1 for x in g if x['type'] == 'qemu')} VMs, "
+                         f"{sum(1 for x in g if x['type'] == 'lxc')} Container, {len(info['storages'])} Storages")
+                name = (info.get("cluster") or {}).get("name") or ", ".join(n["name"] for n in info["nodes"])
+            else:
+                info = await asyncio.wait_for(unifi.collect(network.unifi_api(d)), 90)
+                descr = (f"Network {info.get('version')}, Site {info['site']['name']}: {len(info['devices'])} Geräte, "
+                         f"{info['clients_total']} Clients")
+                name = info["site"]["name"]
+        except Exception as e:  # noqa: BLE001
+            raise HTTPException(400, f"{network.INTEGRATIONS[data.integration]}: {e}")
+        return {"name": name, "descr": descr}
     if data.method == "ping":
         try:
             r = await ping.ping(data.address, count=3, timeout=1.5)
@@ -282,6 +336,58 @@ def device_metrics(did: int, hours: float = 6, port: int | None = None, db: Sess
                     "ports_up": avg("ports_up", min), "errors": avg("errors", sum), "rtt": avg("rtt"),
                     "loss": avg("loss", max)})
     return out
+
+
+@router.post("/unifi-sites")
+async def unifi_sites(data: DeviceIn, device_id: int | None = None, _=Depends(require("admin"))):
+    """List the sites of a UniFi console (for the site selection before saving)."""
+    key = data.unifi_api_key
+    if not key and device_id:
+        with session() as db:
+            key = decrypt_json(_get(db, NetworkDevice, device_id).secrets).get("unifi_api_key")
+    if not data.unifi_url or not key:
+        raise HTTPException(400, "URL und API-Key angeben")
+    try:
+        return await unifi.Api(data.unifi_url, key, verify_tls=data.unifi_verify_tls).sites()
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(400, f"UniFi: {e}")
+
+
+@router.get("/proxmox-targets")
+def proxmox_targets(db: Session = Depends(get_db), _=Depends(require("admin"))):
+    return [{"id": t.id, "name": t.name, "url": t.config.get("url"), "token_id": t.config.get("token_id")}
+            for t in db.scalars(select(DeployTarget).where(DeployTarget.type == "proxmox"))]
+
+
+class GuestActionIn(BaseModel):
+    node: str
+    type: str
+    vmid: int
+    action: str
+
+
+@router.post("/devices/{did}/proxmox/action")
+async def proxmox_action(did: int, data: GuestActionIn, db: Session = Depends(get_db), user=Depends(require("operator"))):
+    d = _get(db, NetworkDevice, did)
+    api = network.proxmox_api(d)
+    if not api:
+        raise HTTPException(400, "Keine Proxmox-Integration")
+    guests = (((d.snapshot or {}).get("proxmox") or {}).get("api") or {}).get("guests", [])
+    g = next((x for x in guests if x["vmid"] == data.vmid and x["node"] == data.node and x["type"] == data.type), None)
+    if not g:
+        raise HTTPException(404, "VM/Container nicht gefunden")
+    audit(user, f"proxmox_{data.action}", f"{d.name}/{data.node}/{data.vmid} {g['name']}")
+    try:
+        upid = await proxmox.guest_action(api, data.node, data.type, data.vmid, data.action)
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(400, f"Proxmox: {e}")
+    asyncio.create_task(_repoll_later(did))
+    return {"ok": True, "task": upid}
+
+
+async def _repoll_later(did: int):
+    await asyncio.sleep(4)
+    await network.poll(did)
 
 
 @router.get("/sophos-targets")
