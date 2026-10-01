@@ -1,4 +1,5 @@
 import asyncio
+import time
 import re
 import logging
 import secrets
@@ -105,16 +106,31 @@ def init_db():
         db.commit()
 
 
+BOOT_ID = f"{time.time():.0f}"  # changes on every restart – lets the browser tell a restart from a network blip
+
+
+async def _loop_watchdog():
+    """Logs when the event loop was blocked (> 1 s) – blocked loop = stalled pages and dropped live connections."""
+    while True:
+        t = time.monotonic()
+        await asyncio.sleep(0.5)
+        lag = time.monotonic() - t - 0.5
+        if lag > 1:
+            log.warning("Event-Loop war %.1f s blockiert", lag)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     init_db()
     hub.loop = asyncio.get_running_loop()
+    watchdog = asyncio.create_task(_loop_watchdog())
     scheduler.start()
     from .services.runner import resume_orphans
     await resume_orphans()
     from .services.backup import mark_interrupted
     mark_interrupted()
     yield
+    watchdog.cancel()
     scheduler.scheduler.shutdown(wait=False)
 
 
@@ -132,7 +148,7 @@ async def unhandled(request: Request, exc: Exception):
 
 @app.get("/api/health")
 def health():
-    return {"ok": True}
+    return {"ok": True, "boot": BOOT_ID}
 
 
 if STATIC_DIR.exists():

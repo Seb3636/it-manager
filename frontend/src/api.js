@@ -1,4 +1,4 @@
-import { markServerDown, store, toast } from './store'
+import { checkServer, markServerDown, store, toast } from './store'
 
 export class ApiError extends Error {}
 
@@ -12,7 +12,7 @@ export async function api(method, url, body, { silent = false } = {}) {
   try {
     r = await fetch('/api' + url, opts)
   } catch {
-    markServerDown()
+    checkServer() // banner only if the server really does not answer
     throw new ApiError('Server nicht erreichbar')
   }
   // 502/503/504 come from the reverse proxy while the container restarts

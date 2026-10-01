@@ -146,6 +146,10 @@ async def websocket(ws: WebSocket):
     await hub.connect(ws)
     try:
         while True:
-            await ws.receive_text()
+            # browser heartbeat: keeps reverse proxies from closing idle connections, lets both sides detect dead ones
+            if await ws.receive_text() == "ping":
+                await ws.send_text('{"event":"pong","data":null}')
     except WebSocketDisconnect:
+        pass
+    finally:
         hub.disconnect(ws)
