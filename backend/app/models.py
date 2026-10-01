@@ -346,3 +346,56 @@ class NetMetric(Base):
     cpu: Mapped[float | None] = mapped_column(Float)  # percent (firewalls via vendor MIB)
     mem: Mapped[float | None] = mapped_column(Float)
     loss: Mapped[float | None] = mapped_column(Float)  # percent
+
+
+class BackupTarget(Base):
+    """Where backups are stored: local | sftp | smb | webdav | s3."""
+    __tablename__ = "backup_targets"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(128))
+    type: Mapped[str] = mapped_column(String(16))
+    config: Mapped[dict] = mapped_column(JSON, default=dict)
+    secrets: Mapped[str | None] = mapped_column(Text)
+    host_id: Mapped[int | None] = mapped_column(ForeignKey("hosts.id", ondelete="SET NULL"))  # sftp via host credential
+    created: Mapped[datetime] = mapped_column(TS(), default=utcnow)
+
+
+class BackupJob(Base):
+    """What to back up (IT-Manager itself or host directories), when, where and how long to keep it."""
+    __tablename__ = "backup_jobs"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(128))
+    kind: Mapped[str] = mapped_column(String(16), default="itm")  # itm | host
+    host_id: Mapped[int | None] = mapped_column(ForeignKey("hosts.id", ondelete="CASCADE"))
+    paths: Mapped[list] = mapped_column(JSON, default=list)
+    excludes: Mapped[list] = mapped_column(JSON, default=list)
+    pre_command: Mapped[str | None] = mapped_column(Text)
+    post_command: Mapped[str | None] = mapped_column(Text)
+    include_metrics: Mapped[bool] = mapped_column(Boolean, default=False)
+    target_id: Mapped[int | None] = mapped_column(ForeignKey("backup_targets.id", ondelete="SET NULL"))
+    cron: Mapped[str | None] = mapped_column(String(64))
+    retention_count: Mapped[int] = mapped_column(Integer, default=14)
+    retention_days: Mapped[int] = mapped_column(Integer, default=0)
+    encrypt: Mapped[bool] = mapped_column(Boolean, default=True)
+    secrets: Mapped[str | None] = mapped_column(Text)  # encrypted json: {"password": ...}
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    last_run: Mapped[datetime | None] = mapped_column(TS())
+    last_status: Mapped[str | None] = mapped_column(String(16))
+    last_size: Mapped[int | None] = mapped_column(Integer)
+
+
+class BackupRun(Base):
+    __tablename__ = "backup_runs"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    job_id: Mapped[int | None] = mapped_column(ForeignKey("backup_jobs.id", ondelete="SET NULL"), index=True)
+    job_name: Mapped[str] = mapped_column(String(128))
+    target_id: Mapped[int | None] = mapped_column(ForeignKey("backup_targets.id", ondelete="SET NULL"))
+    target_name: Mapped[str | None] = mapped_column(String(128))
+    triggered_by: Mapped[str] = mapped_column(String(64), default="scheduler")
+    started: Mapped[datetime] = mapped_column(TS(), default=utcnow, index=True)
+    finished: Mapped[datetime | None] = mapped_column(TS())
+    status: Mapped[str] = mapped_column(String(16), default="running")  # running | success | failed
+    filename: Mapped[str | None] = mapped_column(String(255))
+    size: Mapped[int | None] = mapped_column(Integer)
+    encrypted: Mapped[bool] = mapped_column(Boolean, default=False)
+    log: Mapped[str | None] = mapped_column(Text)

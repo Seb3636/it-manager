@@ -66,6 +66,11 @@ async function ack(a) { await post(`/events/${a.id}/ack`); a.acknowledged = true
         <div class="sub" :style="{ color: net.watchedDown || net.online < net.total ? 'var(--crit)' : '' }">
           {{ net.total - net.online }} offline<template v-if="net.snmp"> · {{ net.up }}/{{ net.ports }} Ports</template>{{ net.watchedDown ? ` · ${net.watchedDown} überwacht down` : '' }}</div>
       </router-link>
+      <router-link v-if="data.stats.backup_jobs && !hidden('backup')" to="/backups" class="card stat" style="color:inherit;text-decoration:none">
+        <div class="label">Backups</div>
+        <div class="value" :style="{ color: data.stats.backup_failed ? 'var(--crit)' : 'var(--ok)' }">{{ data.stats.backup_ok }}<span class="muted" style="font-size:16px"> / {{ data.stats.backup_jobs }}</span></div>
+        <div class="sub" :style="{ color: data.stats.backup_failed ? 'var(--crit)' : '' }">{{ data.stats.backup_failed ? `${data.stats.backup_failed} fehlgeschlagen` : data.stats.backup_last_success ? `letzte Sicherung ${ago(data.stats.backup_last_success)}` : 'noch keine Sicherung' }}</div>
+      </router-link>
       <router-link v-if="!hidden('certificates')" to="/certificates" class="card stat" style="color:inherit;text-decoration:none">
         <div class="label">Zertifikate</div>
         <div class="value">{{ certs.length }}</div>

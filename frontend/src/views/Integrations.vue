@@ -33,6 +33,8 @@ const ITEMS = [
     comp: view(() => import('./Credentials.vue')) },
   { key: 'snmp', group: 'Zugangsdaten', ico: '⇄', title: 'SNMP-Zugänge', desc: 'v2c-Communities und v3-Benutzer für Netzwerkgeräte', role: 'operator', module: 'network',
     comp: view(() => import('./SnmpCredentials.vue')) },
+  { key: 'backup', group: 'Datensicherung', ico: '⛁', title: 'Backup-Ziele', desc: 'Lokal, SFTP, SMB, WebDAV/Nextcloud, S3', role: 'operator', module: 'backup',
+    comp: view(() => import('./Backups.vue'), 'targets') },
   { key: 'dns', group: 'Zertifikate', ico: '◎', title: 'DNS-Provider', desc: 'API-Zugänge für die ACME DNS-01-Challenge', role: 'viewer', module: 'certificates',
     comp: view(() => import('./DnsProviders.vue')) },
   { key: 'targets', group: 'Zertifikate', ico: '⇶', title: 'Verteilziele', desc: 'Sophos, Proxmox, Linux (SFTP), Webhook', role: 'viewer', module: 'certificates',
@@ -46,10 +48,10 @@ const current = computed(() => items.value.find(i => i.key === props.tab))
 const status = ref({})
 async function loadStatus() {
   const q = (url) => get(url, { silent: true }).catch(() => null)
-  const [smtp, channels, tokens, settings, ssh, snmp, dns, targets, devices] = await Promise.all([
+  const [smtp, channels, tokens, settings, ssh, snmp, dns, targets, devices, btargets] = await Promise.all([
     can('admin') ? q('/mail/smtp') : null, can('admin') ? q('/channels') : null, can('admin') ? q('/tokens') : null,
     can('admin') ? q('/settings') : null, can('operator') ? q('/credentials') : null, can('operator') ? q('/network/credentials') : null,
-    q('/dns'), q('/targets'), q('/network/devices')])
+    q('/dns'), q('/targets'), q('/network/devices'), can('operator') ? q('/backup/targets') : null])
   const st = (ok, text, warn = false) => ({ ok, text, warn })
   status.value = {
     smtp: smtp && st(!!smtp.server, smtp.server ? `${smtp.server}:${smtp.port}` : 'nicht eingerichtet', !smtp.server),
@@ -68,6 +70,7 @@ async function loadStatus() {
       const bad = list.filter(d => d[k]?.api_error || d.status !== 'online').length
       return [k, devices && st(list.length > 0 && !bad, list.length ? `${list.length} verbunden${bad ? ` · ${bad} mit Fehler` : ''}` : 'nicht verbunden', bad > 0)]
     })),
+    backup: btargets && st(btargets.length > 0, btargets.length ? btargets.map(t => t.type_label.split(' ')[0]).join(', ') : 'keine', !btargets.length),
     targets: targets && st(targets.length > 0, targets.length ? `${targets.length} · ${[...new Set(targets.map(t => t.type))].join(', ')}` : 'keine'),
   }
 }

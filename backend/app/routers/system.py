@@ -94,8 +94,18 @@ def dashboard(db: Session = Depends(get_db), _=Depends(current_user)):
             "jobs": db.scalar(select(func.count()).select_from(Job)),
             "failed_runs_24h": failed_runs,
             "devices_total": len(devices), "devices_online": sum(1 for d in devices if d["status"] == "online"),
+            **_backup_stats(db),
         },
     }
+
+
+def _backup_stats(db) -> dict:
+    from ..models import BackupJob
+    jobs = db.scalars(select(BackupJob).where(BackupJob.enabled)).all()
+    last_ok = max((j.last_run for j in jobs if j.last_status == "success" and j.last_run), default=None)
+    return {"backup_jobs": len(jobs), "backup_ok": sum(1 for j in jobs if j.last_status == "success"),
+            "backup_failed": sum(1 for j in jobs if j.last_status == "failed"),
+            "backup_never": sum(1 for j in jobs if not j.last_status), "backup_last_success": last_ok}
 
 
 @router.get("/audit")

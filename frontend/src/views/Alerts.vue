@@ -28,7 +28,7 @@ onMounted(load)
 const devices = ref([])
 const THRESH = { cpu: '%', mem: '%', disk: '%', load: '', updates: 'Anzahl', cert_expiry: 'Tage', port_errors: 'Fehler pro Abfrage', ping_latency: 'ms', packet_loss: '%', fw_license: 'Tage vorher', fw_resource: '%', px_storage: '%', px_updates: 'Anzahl' }
 const DEVICE_KINDS = ['switch_offline', 'port_down', 'port_errors', 'ping_latency', 'packet_loss', 'fw_service', 'fw_license', 'fw_vpn', 'fw_resource', 'fw_ha', 'fw_update', 'px_node', 'px_guest', 'px_storage', 'px_backup', 'px_disk', 'px_updates', 'ui_device', 'ui_firmware']
-const NO_SCOPE = ['cert_expiry', 'cert_error', 'job_failed']
+const NO_SCOPE = ['cert_expiry', 'cert_error', 'job_failed', 'backup_failed']
 const ruleName = id => rules.value.find(r => r.id === id)?.name
 
 function openRule(r) { rule.value = r ? { ...r, device_ids: r.device_ids || [] } : { name: '', kind: 'cpu', threshold: 90, host_ids: [], device_ids: [], tags: [], channel_ids: channels.value.map(c => c.id), enabled: true } }

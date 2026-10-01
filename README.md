@@ -34,7 +34,7 @@ Für den Betrieb hinter einem Reverse Proxy mit HTTPS: `ITM_COOKIE_SECURE=true` 
 | **Widget-API** | Lesende API-Tokens und Endpunkte (`/api/widget/*`: summary, hosts, devices, certificates, alerts) für Homepage (customapi), Home Assistant, Grafana – inkl. YAML-Generator für Homepage. |
 | **Sicherheit** | Lokale Benutzer mit TOTP-2FA, OIDC/SSO (Authentik, Keycloak, …) mit Gruppen→Rollen-Mapping, Rollen viewer/operator/admin, Audit-Log, alle Secrets verschlüsselt (Fernet), SSH-Host-Key-Pinning (TOFU). |
 | **Integrationen** | Ein Menüpunkt für alle Anbindungen: SMTP, Benachrichtigungskanäle, API & Widgets, Single Sign-On, SSH-/SNMP-Zugänge, DNS-Provider, Verteilziele – mit Statusübersicht. |
-| **Backup** | Einstellungen → Backup: DB + ACME-Daten + Schlüssel als tar.gz. |
+| **Backups** | Jobs für die IT-Manager-Konfiguration und für Server-Verzeichnisse (per SSH/tar, mit Ausschlüssen und Vorher-/Nachher-Befehl), Ziele lokal/SFTP/SMB/WebDAV (Nextcloud)/S3, Cron-Zeitplan, Aufbewahrung nach Anzahl/Alter, AES-256-GCM-Verschlüsselung, Verlauf, Alarm bei Fehlern, Download und Wiederherstellung per Klick. Notfall-Entschlüsselung ohne IT-Manager: `tools/decrypt_backup.py`. |
 
 ## Host einbinden
 

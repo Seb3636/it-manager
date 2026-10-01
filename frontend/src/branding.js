@@ -10,7 +10,7 @@ export const FONTS = {
 
 export const MODULES = {
   alerts: 'Monitoring (Alarme & E-Mail-Benachrichtigungen)', hosts: 'Hosts', network: 'Netzwerk (Switches & Ping-Geräte)', certificates: 'Zertifikate (inkl. DNS & Verteilziele)',
-  automation: 'Automatisierung (Skripte, Zeitpläne, Ausführungen)', audit: 'Audit-Log',
+  automation: 'Automatisierung (Skripte, Zeitpläne, Ausführungen)', backup: 'Backups', audit: 'Audit-Log',
 }
 
 export const branding = reactive({ name: 'IT-Manager', short_name: 'IT', accent: '#3b82f6', urls: {}, hidden_modules: [], default_theme: 'dark' })

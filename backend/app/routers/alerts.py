@@ -140,15 +140,17 @@ def delete_rule(rid: int, db: Session = Depends(get_db), user=Depends(require("a
 def event_target(key: str) -> dict:
     """Link to the affected object, derived from the event key (host3:…, sw2:…, cert1:…)."""
     from ..db import session
-    from ..models import Certificate, Host, NetworkDevice
+    from ..models import BackupJob, Certificate, Host, NetworkDevice
     prefix, _, _ = key.partition(":")
     for p, model, path, label in (("host", Host, "/hosts", "Host"), ("sw", NetworkDevice, "/network", "Gerät"),
-                                  ("cert", Certificate, "/certificates", "Zertifikat")):
+                                  ("cert", Certificate, "/certificates", "Zertifikat"),
+                                  ("bkjob", BackupJob, "/backups", "Backup-Job")):
         if prefix.startswith(p) and prefix[len(p):].isdigit():
             oid = int(prefix[len(p):])
             with session() as db:
                 obj = db.get(model, oid)
-            return {"type": label, "name": obj.name if obj else "(gelöscht)", "link": f"{path}/{oid}" if obj else None}
+            link = (f"{path}?job={oid}" if p == "bkjob" else f"{path}/{oid}") if obj else None
+            return {"type": label, "name": obj.name if obj else "(gelöscht)", "link": link}
     return {}
 
 

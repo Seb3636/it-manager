@@ -13,3 +13,5 @@ cryptography>=44
 python-multipart==0.0.*
 pydantic==2.*
 pysnmp==7.1.*
+smbprotocol==1.17.*
+minio==7.2.*

@@ -123,10 +123,19 @@ def widget_summary(db: Session = Depends(get_db), _=Depends(api_key)):
         "certs_error": sum(1 for c in certs if c["status"] == "error"),
         "cert_min_days": min(days) if days else None,
         **_network_summary(db),
+        **_backup_widget(db),
         "jobs_running": db.scalar(select(func.count()).select_from(JobRun).where(JobRun.status == "running")),
         "jobs_failed_24h": db.scalar(select(func.count()).select_from(JobRun).where(
             JobRun.started >= since, JobRun.status.in_(["failed", "partial"]))),
     }
+
+
+def _backup_widget(db) -> dict:
+    from .system import _backup_stats
+    b = _backup_stats(db)
+    age = (datetime.now(timezone.utc) - b["backup_last_success"]).total_seconds() / 3600 if b["backup_last_success"] else None
+    return {"backups": f'{b["backup_ok"]}/{b["backup_jobs"]}', "backups_failed": b["backup_failed"],
+            "backup_age_hours": round(age, 1) if age is not None else None}
 
 
 def _network_summary(db) -> dict:

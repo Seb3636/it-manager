@@ -21,6 +21,7 @@ const routes = [
   { path: '/settings', component: () => import('./views/Settings.vue') },
   { path: '/profile', component: () => import('./views/Profile.vue') },
   { path: '/branding', component: () => import('./views/Branding.vue') },
+  { path: '/backups', component: () => import('./views/Backups.vue') },
   { path: '/integrations/:tab?', component: () => import('./views/Integrations.vue'), props: true },
   // former standalone pages, now part of Integrationen
   { path: '/credentials', redirect: '/integrations/ssh' },

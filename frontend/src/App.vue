@@ -71,6 +71,7 @@ const NAV = [
   { to: '/runs', label: 'Ausführungen', ico: '☰', module: 'automation' },
   { section: 'Verwaltung', role: 'operator' },
   { to: '/integrations', label: 'Integrationen', ico: '⚙', role: 'operator' },
+  { to: '/backups', label: 'Backups', ico: '⛁', role: 'operator', module: 'backup' },
   { to: '/users', label: 'Benutzer', ico: '☺', role: 'admin' },
   { to: '/settings', label: 'Einstellungen', ico: '☷', role: 'admin' },
   { to: '/branding', label: 'Erscheinungsbild', ico: '◐', role: 'admin' },

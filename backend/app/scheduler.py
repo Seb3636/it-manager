@@ -51,9 +51,39 @@ def start():
     scheduler.add_job(mail.send_reminders, "interval", minutes=10, id="mail-reminders")
     scheduler.add_job(mail.prune_log, "cron", hour=4, minute=30, id="mail-log-prune")
     with session() as db:
+        from .models import BackupJob
+        for bj in db.scalars(select(BackupJob)).all():
+            try:
+                sync_backup_job(bj)
+            except Exception as e:  # noqa: BLE001
+                log.error("Backup-Job %s konnte nicht geplant werden: %s", bj.name, e)
         for job in db.scalars(select(Job)).all():
             try:
                 sync_job(job)
             except Exception as e:  # noqa: BLE001
                 log.error("Job %s konnte nicht geplant werden: %s", job.name, e)
     scheduler.start()
+
+
+# ------------------------------------------------------------------ backup jobs
+def _bkey(job_id: int) -> str:
+    return f"backup-{job_id}"
+
+
+def sync_backup_job(job):
+    from .services.backup import run_job as run_backup
+    if scheduler.get_job(_bkey(job.id)):
+        scheduler.remove_job(_bkey(job.id))
+    if job.enabled and job.cron:
+        scheduler.add_job(run_backup, CronTrigger.from_crontab(job.cron, timezone="Europe/Berlin"),
+                          args=[job.id], id=_bkey(job.id), name=f"Backup {job.name}")
+
+
+def remove_backup_job(job_id: int):
+    if scheduler.get_job(_bkey(job_id)):
+        scheduler.remove_job(_bkey(job_id))
+
+
+def next_run_backup(job_id: int):
+    j = scheduler.get_job(_bkey(job_id))
+    return j.next_run_time if j else None

@@ -23,7 +23,8 @@ const FIELDS = {
     ['alerts_critical', 'Kritisch', 'number'], ['reboot_required', 'Neustart nötig', 'number'], ['certs_expiring', 'Zertifikate < 21 T', 'number'],
     ['cert_min_days', 'Nächstes Zert. (Tage)', 'number'], ['jobs_failed_24h', 'Jobs fehlgeschl. 24h', 'number'], ['jobs_running', 'Aktionen laufen', 'number'],
     ['devices', 'Netzwerkgeräte online', ''], ['devices_offline', 'Geräte offline', 'number'], ['switches', 'Switches online', ''],
-    ['switch_watched_down', 'Überwachte Ports down', 'number'],
+    ['switch_watched_down', 'Überwachte Ports down', 'number'], ['backups', 'Backups ok', ''], ['backups_failed', 'Backups fehlgeschlagen', 'number'],
+    ['backup_age_hours', 'Letztes Backup (Std.)', 'float'],
   ],
   device: [
     ['status', 'Status', ''], ['ports', 'Ports aktiv', ''], ['watched_down', 'Überwacht down', 'number'], ['in_rate', 'Traffic ↓', 'bytes', '/s'],

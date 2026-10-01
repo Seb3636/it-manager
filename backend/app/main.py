@@ -15,7 +15,7 @@ from .db import Base, engine, migrate, session
 from .models import AlertRule, User
 import html
 
-from .routers import agent, alerts, auth, branding, certs, hosts, network, notifications, scripts, system, users, widget
+from .routers import agent, alerts, auth, backups, branding, certs, hosts, network, notifications, scripts, system, users, widget
 from .security import hash_password
 from .ws import hub
 
@@ -23,6 +23,7 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name
 logging.getLogger("apscheduler").setLevel(logging.WARNING)
 logging.getLogger("asyncssh").setLevel(logging.WARNING)
 logging.getLogger("httpx").setLevel(logging.WARNING)
+logging.getLogger("smbprotocol").setLevel(logging.WARNING)
 log = logging.getLogger("itm")
 
 DEFAULT_RULES = [
@@ -40,7 +41,8 @@ NEW_RULES = [("Netzwerkgerät nicht erreichbar", "switch_offline", 0), ("Überwa
              ("Proxmox-Node offline / Quorum verloren", "px_node", 0), ("Überwachte VM/Container gestoppt", "px_guest", 0),
              ("Proxmox-Storage > 90 %", "px_storage", 90), ("Proxmox-Backup fehlgeschlagen", "px_backup", 0),
              ("Proxmox-Festplatte meldet Fehler", "px_disk", 0), ("Proxmox-Updates verfügbar", "px_updates", 1),
-             ("UniFi-Gerät offline", "ui_device", 0), ("UniFi-Firmware-Update verfügbar", "ui_firmware", 0)]
+             ("UniFi-Gerät offline", "ui_device", 0), ("UniFi-Firmware-Update verfügbar", "ui_firmware", 0),
+             ("Backup fehlgeschlagen", "backup_failed", 0)]
 
 
 def init_db():
@@ -76,12 +78,14 @@ async def lifespan(app: FastAPI):
     scheduler.start()
     from .services.runner import resume_orphans
     await resume_orphans()
+    from .services.backup import mark_interrupted
+    mark_interrupted()
     yield
     scheduler.scheduler.shutdown(wait=False)
 
 
 app = FastAPI(title="IT-Manager", lifespan=lifespan, docs_url="/api/docs", openapi_url="/api/openapi.json")
-for r in (auth, users, hosts, agent, certs, scripts, alerts, system, branding, notifications, widget, network):
+for r in (auth, users, hosts, agent, certs, scripts, alerts, system, branding, notifications, widget, network, backups):
     app.include_router(r.router)
 
 

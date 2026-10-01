@@ -35,7 +35,7 @@ const GROUPS = [
   ['Proxmox VE', ['px_node', 'px_guest', 'px_storage', 'px_backup', 'px_disk', 'px_updates']],
   ['UniFi', ['ui_device', 'ui_firmware']],
   ['Zertifikate', ['cert_expiry', 'cert_error']],
-  ['Automatisierung', ['job_failed']],
+  ['Automatisierung & Backups', ['job_failed', 'backup_failed']],
 ]
 
 async function load() {

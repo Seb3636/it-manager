@@ -89,8 +89,9 @@ async function save() {
       </div>
       <div class="card">
         <h2>Backup</h2>
-        <p class="muted small">Datenbank, ACME-Konten/Zertifikate und Schlüssel zur Entschlüsselung der gespeicherten Zugangsdaten. Sicher aufbewahren!</p>
-        <a class="btn" href="/api/backup">⭳ Backup herunterladen</a>
+        <p class="muted small">Automatische, verschlüsselte Sicherungen auf NAS, Nextcloud, S3 usw. inkl. Wiederherstellung richtest du unter Backups ein.
+          Hier kannst du zusätzlich sofort eine unverschlüsselte Kopie herunterladen (enthält Zugangsdaten – sicher aufbewahren!).</p>
+        <div class="row"><router-link to="/backups" class="btn">⛁ Zu den Backups</router-link><a class="btn" href="/api/backup">⭳ Sofort herunterladen</a></div>
       </div>
     </div>
     <div class="card">

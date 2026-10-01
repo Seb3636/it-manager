@@ -28,6 +28,7 @@ LABELS = {
     "px_storage": "Proxmox-Storage voll", "px_backup": "Proxmox-Backup fehlgeschlagen",
     "px_disk": "Proxmox-Festplatte meldet Fehler (SMART)", "px_updates": "Proxmox-Updates verfügbar",
     "ui_device": "UniFi-Gerät offline", "ui_firmware": "UniFi-Firmware-Update verfügbar",
+    "backup_failed": "Backup fehlgeschlagen",
 }
 
 
@@ -354,3 +355,10 @@ def _unifi_checks(rule, d, s) -> list[tuple[str, str | None]]:
             out.append((f"fw:{x['id']}", f"Firmware-Update für {x['name']} ({x.get('model')}) verfügbar – installiert {x.get('firmware')}"
                         if x.get("firmware_updatable") else None))
     return out
+
+
+async def evaluate_backup(job_id: int, name: str, failed: bool, details: str):
+    with session() as db:
+        for rule in db.scalars(select(AlertRule).where(AlertRule.enabled, AlertRule.kind == "backup_failed")).all():
+            err = details.split("FEHLER:")[-1].strip()[:400] if failed else ""
+            await _apply(db, rule, [("", f"Backup „{name}“ fehlgeschlagen: {err}" if failed else None)], f"bkjob{job_id}", "critical")
