@@ -12,6 +12,8 @@ export const store = reactive({
   toasts: [],
   wsConnected: false,
   listeners: {},
+  checkTick: 0, // bumped on every check result (debounced reloads in views)
+  checkHosts: new Set(),
 })
 
 let toastId = 0
@@ -57,7 +59,8 @@ export function connectWs() {
   }
   ws.onmessage = e => {
     const { event, data } = JSON.parse(e.data)
-    if (event === 'host') store.hosts[data.id] = data
+    if (event === 'host') store.hosts[data.id] = { ...(store.hosts[data.id] || {}), ...data }
+    if (event === 'check') { store.checkHosts.add(data.host_id); store.checkTick++ }
     if (event === 'netdev') store.netdevs[data.id] = data
     if (event === 'jobrun_output') store.activity[data.host_id] = { ...(store.activity[data.host_id] || {}), run_id: data.id, progress: data.progress }
     if (event === 'jobrun_host') delete store.activity[data.host_id]

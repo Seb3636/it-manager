@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { get, post } from '../api'
 import Activity from '../components/Activity.vue'
@@ -25,6 +25,13 @@ async function load() {
   if (can('operator')) credentials.value = await get('/credentials')
 }
 onMounted(load)
+let checkTimer
+watch(() => store.checkTick, () => {
+  clearTimeout(checkTimer)
+  checkTimer = setTimeout(async () => {
+    for (const h of await get('/hosts', { silent: true })) if (store.hosts[h.id]) store.hosts[h.id].checks = h.checks
+  }, 2000)
+})
 
 const allTags = computed(() => [...new Set(Object.values(store.hosts).flatMap(h => h.tags))].sort())
 const hosts = computed(() => Object.values(store.hosts)
@@ -85,7 +92,7 @@ async function runCmd() {
     <table>
       <thead><tr>
         <th v-if="can('operator')" style="width:30px"><input type="checkbox" @change="toggleAll" /></th>
-        <th></th><th>Name</th><th>Adresse</th><th>Tags</th><th>Modus</th><th style="width:120px">CPU</th><th style="width:120px">RAM</th><th style="width:120px">Disk</th><th>Updates</th><th>Zuletzt</th>
+        <th></th><th>Name</th><th>Adresse</th><th>Tags</th><th>Modus</th><th style="width:120px">CPU</th><th style="width:120px">RAM</th><th style="width:120px">Disk</th><th>Updates</th><th>Checks</th><th>Zuletzt</th>
       </tr></thead>
       <tbody>
         <tr v-for="h in hosts" :key="h.id" class="click" @click="$router.push(`/hosts/${h.id}`)">
@@ -99,9 +106,16 @@ async function runCmd() {
           <td><Bar :value="h.mem" /></td>
           <td><Bar :value="h.disk" :warn="80" /></td>
           <td><span v-if="h.updates" class="badge warn">{{ h.updates }}</span><span v-else class="muted">–</span></td>
+          <td class="nowrap" @click.stop="$router.push(`/hosts/${h.id}?tab=checks`)">
+            <template v-if="h.checks">
+              <span v-if="h.checks.crit" class="badge crit" title="kritisch">{{ h.checks.crit }}</span>
+              <span v-if="h.checks.warn" class="badge warn" title="Warnung">{{ h.checks.warn }}</span>
+              <span v-if="h.checks.unknown" class="badge" title="unbekannt">{{ h.checks.unknown }}</span>
+              <span v-if="h.checks.ok" class="badge ok" title="OK">{{ h.checks.ok }}</span>
+            </template><span v-else class="muted">–</span></td>
           <td class="small muted nowrap" :title="h.last_error">{{ h.status === 'offline' ? 'offline' : ago(h.last_seen) }}</td>
         </tr>
-        <tr v-if="!hosts.length"><td colspan="11" class="empty">Keine Hosts</td></tr>
+        <tr v-if="!hosts.length"><td colspan="12" class="empty">Keine Hosts</td></tr>
       </tbody>
     </table>
   </div>

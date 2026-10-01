@@ -15,7 +15,8 @@ from .db import Base, engine, migrate, session
 from .models import AlertRule, User
 import html
 
-from .routers import agent, alerts, auth, backups, branding, certs, hosts, network, notifications, scripts, system, users, widget
+from .routers import (agent, alerts, auth, backups, branding, certs, checks, hosts, network, notifications, scripts, system,
+                      users, widget)
 from .security import hash_password
 from .ws import hub
 
@@ -42,7 +43,7 @@ NEW_RULES = [("Netzwerkgerät nicht erreichbar", "switch_offline", 0), ("Überwa
              ("Proxmox-Storage > 90 %", "px_storage", 90), ("Proxmox-Backup fehlgeschlagen", "px_backup", 0),
              ("Proxmox-Festplatte meldet Fehler", "px_disk", 0), ("Proxmox-Updates verfügbar", "px_updates", 1),
              ("UniFi-Gerät offline", "ui_device", 0), ("UniFi-Firmware-Update verfügbar", "ui_firmware", 0),
-             ("Backup fehlgeschlagen", "backup_failed", 0)]
+             ("Backup fehlgeschlagen", "backup_failed", 0), ("Eigener Check nicht OK", "check", 0)]
 
 
 def unify_notifications():
@@ -118,7 +119,8 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="IT-Manager", lifespan=lifespan, docs_url="/api/docs", openapi_url="/api/openapi.json")
-for r in (auth, users, hosts, agent, certs, scripts, alerts, system, branding, notifications, widget, network, backups):
+for r in (auth, users, hosts, agent, certs, scripts, alerts, system, branding, notifications, widget, network, backups,
+          checks):
     app.include_router(r.router)
 
 

@@ -28,6 +28,7 @@ LABELS = {
     "px_disk": "Proxmox-Festplatte meldet Fehler (SMART)", "px_updates": "Proxmox-Updates verfügbar",
     "ui_device": "UniFi-Gerät offline", "ui_firmware": "UniFi-Firmware-Update verfügbar",
     "backup_failed": "Backup fehlgeschlagen",
+    "check": "Eigener Check nicht OK",
 }
 
 
@@ -125,6 +126,46 @@ async def evaluate_host(host_id: int):
                 await _apply(db, rule, results, f"host{host.id}", sev)
             except Exception:
                 log.exception("Alert-Auswertung fehlgeschlagen")
+
+
+async def evaluate_checks(host_id: int):
+    """Rules of kind "check": one event per check and host while it is warn/crit (unknown keeps the state)."""
+    from ..models import CheckResult, HostCheck
+    with session() as db:
+        host = db.get(Host, host_id)
+        if not host:
+            return
+        rules = db.scalars(select(AlertRule).where(AlertRule.enabled, AlertRule.kind == "check")).all()
+        if not rules:
+            return
+        rows = db.execute(select(CheckResult, HostCheck).join(HostCheck, HostCheck.id == CheckResult.check_id)
+                          .where(CheckResult.host_id == host_id)).all()
+        for rule in rules:
+            if not _applies(rule, host):
+                continue
+            # threshold 1 = only critical results raise an alarm
+            levels = ("crit",) if (rule.threshold or 0) >= 1 else ("warn", "crit")
+            open_keys = set(db.scalars(select(AlertEvent.key).where(
+                AlertEvent.rule_id == rule.id, AlertEvent.resolved.is_(None),
+                AlertEvent.key.like(f"host{host.id}:check%"))).all())
+            seen = set()
+            for cr, chk in rows:
+                key = f"check{chk.id}"
+                seen.add(f"host{host.id}:{key}")
+                if cr.status == "unknown":
+                    continue
+                bad = chk.enabled and cr.status in levels
+                text = cr.output or cr.status
+                if cr.value is not None and chk.unit and text.strip().replace(".", "", 1).isdigit():
+                    text = f"{cr.value:g} {chk.unit}"
+                msg = (f"Check „{chk.name}“ auf {host.name}: {text}"[:500]) if bad else None
+                try:
+                    await _apply(db, rule, [(key, msg)], f"host{host.id}", "critical" if cr.status == "crit" else "warning")
+                except Exception:
+                    log.exception("Check-Alarm fehlgeschlagen")
+            # checks that were deleted or no longer apply
+            for k in open_keys - seen:
+                await _apply(db, rule, [(k.split(":", 1)[1], None)], f"host{host.id}")
 
 
 async def evaluate_certs():

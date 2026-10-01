@@ -126,6 +126,8 @@ const deviceKind = computed(() => rule.value && DEVICE_KINDS.includes(rule.value
     <form class="form two" @submit.prevent="saveRule">
       <label class="field"><span>Name</span><input v-model="rule.name" required /></label>
       <label class="field"><span>Typ</span><select v-model="rule.kind"><option v-for="(l, k) in kinds" :key="k" :value="k">{{ l }}</option></select></label>
+      <label v-if="rule.kind === 'check'" class="field"><span>Alarm bei</span>
+        <select v-model.number="rule.threshold"><option :value="0">Warnung und Kritisch</option><option :value="1">nur Kritisch</option></select></label>
       <label v-if="THRESH[rule.kind] !== undefined" class="field"><span>Schwelle ({{ THRESH[rule.kind] || 'Wert' }})</span><input v-model.number="rule.threshold" type="number" step="any" /></label>
       <div v-if="scopeKind" class="full"><div class="hint">Einschränken auf (leer = alle {{ deviceKind ? 'Netzwerkgeräte' : 'Hosts' }}):</div>
         <ScopeSelect v-model:host-ids="rule.host_ids" v-model:device-ids="rule.device_ids" v-model:tags="rule.tags"

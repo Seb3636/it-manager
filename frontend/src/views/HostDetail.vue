@@ -9,7 +9,7 @@ import Modal from '../components/Modal.vue'
 import TagInput from '../components/TagInput.vue'
 import Terminal from '../components/Terminal.vue'
 import { can, showRun, store, toast } from '../store'
-import { ago, bytes, duration, rate } from '../utils'
+import { ago, bytes, duration, fmtValue, rate } from '../utils'
 
 const props = defineProps({ id: String })
 const route = useRoute()
@@ -163,8 +163,31 @@ async function remove() {
 }
 async function pollNow() { await act('poll', () => post(`/hosts/${props.id}/poll`)); load() }
 
+// custom checks
+const checkRows = ref([])
+const checkOpen = ref(null) // check_id with expanded history
+const checkHist = ref([])
+const checkHours = ref(24)
+async function loadChecks() { checkRows.value = await get(`/hosts/${props.id}/checks`, { silent: true }).catch(() => []) }
+onMounted(loadChecks)
+let checkTimer
+watch(() => store.checkTick, () => {
+  if (!store.checkHosts.has(Number(props.id))) return
+  clearTimeout(checkTimer)
+  checkTimer = setTimeout(() => { store.checkHosts.delete(Number(props.id)); loadChecks(); if (checkOpen.value) loadHist() }, 1500)
+})
+async function runChecks() { checkRows.value = await act('checks', () => post(`/hosts/${props.id}/checks/run`)) }
+async function loadHist() { checkHist.value = await get(`/hosts/${props.id}/checks/${checkOpen.value}/history?hours=${checkHours.value}`) }
+function toggleHist(r) { checkOpen.value = checkOpen.value === r.check_id ? null : r.check_id; if (checkOpen.value) loadHist() }
+watch(checkHours, () => checkOpen.value && loadHist())
+const pinnedChecks = computed(() => checkRows.value.filter(r => r.pinned))
+const checkCounts = computed(() => checkRows.value.reduce((a, r) => ({ ...a, [r.status]: (a[r.status] || 0) + 1 }), {}))
+const CHECK_STATUS = { ok: 'OK', warn: 'Warnung', crit: 'Kritisch', unknown: 'Unbekannt', pending: 'ausstehend' }
+const fmtVal = fmtValue
+const histUptime = computed(() => checkHist.value.length ? Math.round(checkHist.value.filter(h => h.status === 'ok').length / checkHist.value.length * 1000) / 10 : null)
+
 const tabs = computed(() => [
-  ['overview', 'Übersicht'], ['docker', `Docker (${containers.value.length})`],
+  ['overview', 'Übersicht'], ['checks', `Checks${checkRows.value.length ? ` (${checkRows.value.length})` : ''}`], ['docker', `Docker (${containers.value.length})`],
   ...(can('operator') ? [['services', 'Dienste'], ['logs', 'Logs'], ['updates', 'Updates'], ['exec', 'Befehl'], ['terminal', 'Terminal']] : []),
   ...(can('admin') ? [['settings', 'Einstellungen']] : []),
 ])
@@ -228,6 +251,19 @@ const tabs = computed(() => [
           </table>
         </div>
       </div>
+      <div v-if="pinnedChecks.length" class="card mb">
+        <div class="row between mb"><h2 style="margin:0">Checks</h2>
+          <a href="#" class="small" @click.prevent="tab = 'checks'">alle anzeigen →</a></div>
+        <div class="grid g4">
+          <div v-for="r in pinnedChecks" :key="r.check_id" class="card stat click" style="padding:10px 12px;border-left:3px solid"
+            :style="{ borderLeftColor: { ok: 'var(--ok)', warn: 'var(--warn)', crit: 'var(--crit)' }[r.status] || 'var(--border)' }"
+            :title="r.output" @click="tab = 'checks'; toggleHist(r)">
+            <div class="label">{{ r.name }}</div>
+            <div class="value" style="font-size:18px">{{ r.value != null ? fmtVal(r.value, r.unit) : CHECK_STATUS[r.status] }}</div>
+            <div class="sub" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">{{ r.output || '–' }}</div>
+          </div>
+        </div>
+      </div>
       <div class="card">
         <div class="row between mb"><h2 style="margin:0">Verlauf</h2>
           <select v-model.number="hours" style="width:auto"><option :value="1">1 h</option><option :value="6">6 h</option><option :value="24">24 h</option><option :value="168">7 Tage</option><option :value="336">14 Tage</option></select>
@@ -240,6 +276,44 @@ const tabs = computed(() => [
         </div>
         <div v-else class="empty">Noch keine Messwerte</div>
       </div>
+    </template>
+
+    <!-- CHECKS -->
+    <template v-if="tab === 'checks'">
+      <div class="row mb">
+        <span v-for="s in ['crit', 'warn', 'unknown', 'pending', 'ok']" :key="s"><span v-if="checkCounts[s]" class="badge" :class="['ok', 'warn', 'crit'].includes(s) ? s : ''">{{ checkCounts[s] }} {{ CHECK_STATUS[s] }}</span> </span>
+        <div class="spacer"></div>
+        <router-link to="/checks" class="btn">Checks verwalten</router-link>
+        <button v-if="can('operator') && checkRows.length" :disabled="busy === 'checks'" @click="runChecks"><span v-if="busy === 'checks'" class="spin"></span>Alle jetzt prüfen</button>
+      </div>
+      <div class="card table-wrap"><table>
+        <thead><tr><th>Status</th><th>Check</th><th>Wert</th><th>Ausgabe</th><th>Geprüft</th><th>Status seit</th></tr></thead>
+        <template v-for="r in checkRows" :key="r.check_id">
+          <tr class="click" @click="toggleHist(r)">
+            <td><span class="badge" :class="['ok', 'warn', 'crit'].includes(r.status) ? r.status : ''">{{ CHECK_STATUS[r.status] }}</span></td>
+            <td><strong>{{ r.name }}</strong><div v-if="r.description" class="muted small">{{ r.description }}</div></td>
+            <td class="nowrap"><strong>{{ fmtVal(r.value, r.unit) || '–' }}</strong>
+              <div v-if="r.warn != null || r.crit != null" class="muted small">{{ r.compare === 'lt' ? '<' : '>' }} {{ r.warn ?? '–' }} / {{ r.crit ?? '–' }}</div></td>
+            <td class="small" style="max-width:420px"><div style="white-space:pre-wrap;max-height:4.5em;overflow:hidden">{{ r.output || '' }}</div></td>
+            <td class="small muted nowrap">{{ r.ts ? ago(r.ts) : '–' }}</td>
+            <td class="small muted nowrap">{{ r.since ? ago(r.since) : '–' }}</td>
+          </tr>
+          <tr v-if="checkOpen === r.check_id"><td colspan="6" style="background:var(--bg)">
+            <div class="row mb"><strong class="small">Verlauf</strong>
+              <select v-model.number="checkHours" style="width:auto"><option :value="6">6 h</option><option :value="24">24 h</option><option :value="168">7 Tage</option><option :value="336">14 Tage</option></select>
+              <span v-if="histUptime != null" class="muted small">{{ histUptime }} % der Prüfungen OK ({{ checkHist.length }})</span></div>
+            <MetricChart v-if="checkHist.some(h => h.value != null)" :data="checkHist" :format="v => fmtVal(v, r.unit) || '–'"
+              :series="[{ key: 'value', label: r.name, color: '#3b82f6' }]" style="height:180px" />
+            <div class="row" style="gap:1px;height:14px;flex-wrap:nowrap;overflow:hidden" title="Statusverlauf">
+              <span v-for="(h, i) in checkHist" :key="i" style="flex:1;min-width:1px;height:100%"
+                :style="{ background: { ok: 'var(--ok)', warn: 'var(--warn)', crit: 'var(--crit)' }[h.status] || 'var(--muted)' }"></span>
+            </div>
+            <pre v-if="r.output" class="mt" style="max-height:220px">{{ r.output }}</pre>
+          </td></tr>
+        </template>
+        <tr v-if="!checkRows.length"><td colspan="6" class="empty">Für diesen Host gibt es keine Checks.
+          <router-link v-if="can('admin')" to="/checks">Check anlegen →</router-link></td></tr>
+      </table></div>
     </template>
 
     <!-- DOCKER -->

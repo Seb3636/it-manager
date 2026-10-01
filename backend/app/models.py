@@ -401,3 +401,49 @@ class BackupRun(Base):
     size: Mapped[int | None] = mapped_column(Integer)
     encrypted: Mapped[bool] = mapped_column(Boolean, default=False)
     log: Mapped[str | None] = mapped_column(Text)
+
+
+class HostCheck(Base):
+    """User-defined check that runs on all hosts in its scope (host ids and/or tags; empty = all hosts)."""
+    __tablename__ = "host_checks"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(128))
+    description: Mapped[str | None] = mapped_column(Text)
+    type: Mapped[str] = mapped_column(String(16))  # command | service | process | file | http | tcp
+    config: Mapped[dict] = mapped_column(JSON, default=dict)
+    host_ids: Mapped[list] = mapped_column(JSON, default=list)
+    tags: Mapped[list] = mapped_column(JSON, default=list)
+    interval: Mapped[int] = mapped_column(Integer, default=300)  # seconds
+    timeout: Mapped[int] = mapped_column(Integer, default=30)
+    sudo: Mapped[bool] = mapped_column(Boolean, default=False)
+    unit: Mapped[str | None] = mapped_column(String(16))
+    warn: Mapped[float | None] = mapped_column(Float)
+    crit: Mapped[float | None] = mapped_column(Float)
+    compare: Mapped[str] = mapped_column(String(4), default="gt")  # gt: high values are bad | lt: low values are bad
+    pinned: Mapped[bool] = mapped_column(Boolean, default=True)  # show on the host overview
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    created: Mapped[datetime] = mapped_column(TS(), default=utcnow)
+
+
+class CheckResult(Base):
+    """Latest result per check and host."""
+    __tablename__ = "check_results"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    check_id: Mapped[int] = mapped_column(ForeignKey("host_checks.id", ondelete="CASCADE"), index=True)
+    host_id: Mapped[int] = mapped_column(ForeignKey("hosts.id", ondelete="CASCADE"), index=True)
+    status: Mapped[str] = mapped_column(String(8))  # ok | warn | crit | unknown
+    value: Mapped[float | None] = mapped_column(Float)
+    output: Mapped[str | None] = mapped_column(Text)
+    duration_ms: Mapped[int | None] = mapped_column(Integer)
+    ts: Mapped[datetime] = mapped_column(TS())
+    since: Mapped[datetime | None] = mapped_column(TS())  # current status since
+
+
+class CheckMetric(Base):
+    __tablename__ = "check_metrics"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    check_id: Mapped[int] = mapped_column(ForeignKey("host_checks.id", ondelete="CASCADE"), index=True)
+    host_id: Mapped[int] = mapped_column(ForeignKey("hosts.id", ondelete="CASCADE"), index=True)
+    ts: Mapped[datetime] = mapped_column(TS(), index=True)
+    status: Mapped[str] = mapped_column(String(8))
+    value: Mapped[float | None] = mapped_column(Float)

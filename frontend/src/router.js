@@ -5,6 +5,7 @@ const routes = [
   { path: '/reset-password', component: () => import('./views/ResetPassword.vue'), meta: { public: true } },
   { path: '/', component: () => import('./views/Dashboard.vue') },
   { path: '/hosts', component: () => import('./views/Hosts.vue') },
+  { path: '/checks', component: () => import('./views/Checks.vue') },
   { path: '/hosts/:id', component: () => import('./views/HostDetail.vue'), props: true },
   { path: '/network', component: () => import('./views/NetworkDevices.vue') },
   { path: '/network/:id', component: () => import('./views/DeviceDetail.vue'), props: true },

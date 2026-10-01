@@ -32,7 +32,7 @@ const HOST_KINDS = ['cpu', 'mem', 'disk', 'load', 'offline', 'service', 'contain
 const CERT_KINDS = ['cert_expiry', 'cert_error']
 const DEVICE_KINDS = ['switch_offline', 'port_down', 'port_errors', 'ping_latency', 'packet_loss', 'fw_service', 'fw_license', 'fw_vpn', 'fw_resource', 'fw_ha', 'fw_update', 'px_node', 'px_guest', 'px_storage', 'px_backup', 'px_disk', 'px_updates', 'ui_device', 'ui_firmware']
 const GROUPS = [
-  ['Hosts & Systeme', ['offline', 'cpu', 'mem', 'disk', 'load', 'service', 'container', 'updates', 'reboot']],
+  ['Hosts & Systeme', ['offline', 'cpu', 'mem', 'disk', 'load', 'service', 'container', 'updates', 'reboot', 'check']],
   ['Netzwerkgeräte', ['switch_offline', 'port_down', 'port_errors', 'ping_latency', 'packet_loss']],
   ['Firewall (Sophos)', ['fw_service', 'fw_license', 'fw_vpn', 'fw_resource', 'fw_ha', 'fw_update']],
   ['Proxmox VE', ['px_node', 'px_guest', 'px_storage', 'px_backup', 'px_disk', 'px_updates']],

@@ -113,7 +113,9 @@ def _host(db: Session, hid: int) -> Host:
 
 @router.get("/hosts")
 def list_hosts(db: Session = Depends(get_db), _=Depends(current_user)):
-    return [monitor.host_summary(h) for h in db.scalars(select(Host).order_by(Host.name))]
+    from ..services.checks import summary_by_host
+    sums = summary_by_host()
+    return [{**monitor.host_summary(h), "checks": sums.get(h.id)} for h in db.scalars(select(Host).order_by(Host.name))]
 
 
 @router.post("/hosts")

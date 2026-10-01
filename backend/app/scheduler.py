@@ -50,6 +50,9 @@ def start():
     from .services import mail
     scheduler.add_job(mail.send_reminders, "interval", minutes=10, id="mail-reminders")
     scheduler.add_job(mail.prune_log, "cron", hour=4, minute=30, id="mail-log-prune")
+    from .services import checks
+    scheduler.add_job(checks.run_due, "interval", seconds=15, id="host-checks")
+    scheduler.add_job(checks.prune, "cron", hour=4, minute=40, id="host-checks-prune")
     with session() as db:
         from .models import BackupJob
         for bj in db.scalars(select(BackupJob)).all():

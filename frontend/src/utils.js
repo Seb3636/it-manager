@@ -47,3 +47,11 @@ export function daysUntil(iso) {
   if (!iso) return null
   return Math.round((new Date(iso + 'T00:00:00') - new Date(new Date().toDateString())) / 86400000)
 }
+
+// check values: numbers without trailing zeros; ages in minutes become hours/days
+export function fmtValue(v, unit) {
+  if (v == null) return ''
+  const num = x => (Number.isInteger(x) ? String(x) : x.toFixed(x < 10 ? 2 : 1).replace(/\.?0+$/, '')).replace('.', ',')
+  if (unit === 'min' && v >= 120) return v >= 2880 ? `${num(v / 1440)} Tage` : `${num(v / 60)} h`
+  return `${num(v)}${unit ? ' ' + unit : ''}`
+}
