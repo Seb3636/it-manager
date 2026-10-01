@@ -161,7 +161,8 @@ fi
 
 def _wrapper(inner: str, tag: str) -> str:
     log = f"{RUN_DIR}/{tag}.log"
-    body = f'{inner}\necho "{EXIT_MARK}$?" >> "$0"'
+    # subshell: an `exit` in the command must not skip writing the exit code
+    body = f'(\n{inner}\n)\necho "{EXIT_MARK}$?" >> "$0"'
     return f"""mkdir -p {RUN_DIR} && chmod 700 {RUN_DIR}
 find {RUN_DIR} -type f -mtime +14 -delete 2>/dev/null
 LOG={shlex.quote(log)}; : > "$LOG"
@@ -233,31 +234,34 @@ class _Filter:
             await self.on_chunk("".join(out))
 
 
-# Runs on the host that runs IT-Manager itself: an apt upgrade of docker/containerd (or needrestart restarting
-# docker.service after a library update) would restart every container – including IT-Manager mid-run.
-# Docker packages are held for the duration of the run and needrestart is suspended; the trap releases the hold.
-SELF_GUARD = r"""if [ "$(id -u)" = 0 ] && command -v apt-mark >/dev/null 2>&1; then
+# Docker packages are never part of regular updates (own action "Docker aktualisieren"): every run holds the
+# installed docker/containerd/runc packages for its duration; the trap releases only what it held.
+DOCKER_PKGS = "dpkg-query -W -f='${Package} ${Status}\\n' 'docker*' 'containerd*' 'runc' 'moby-*' 2>/dev/null | awk '/ok installed/{print $1}'"
+DOCKER_HOLD = r"""if [ "$(id -u)" = 0 ] && command -v apt-mark >/dev/null 2>&1; then
   ITM_HELD=""
-  for p in docker-ce docker-ce-cli docker-ce-rootless-extras docker-buildx-plugin docker-compose-plugin containerd.io containerd docker.io runc; do
-    if dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -q "ok installed" && ! apt-mark showhold | grep -qx "$p"; then ITM_HELD="$ITM_HELD $p"; fi
+  for p in $(""" + DOCKER_PKGS + r"""); do
+    apt-mark showhold | grep -qx "$p" || ITM_HELD="$ITM_HELD $p"
   done
   if [ -n "$ITM_HELD" ]; then
-    apt-mark hold $ITM_HELD >/dev/null && echo ">>> Hinweis: IT-Manager läuft auf diesem Host – Docker-Pakete bleiben während des Laufs unverändert:$ITM_HELD"
+    apt-mark hold $ITM_HELD >/dev/null && echo ">>> Docker-Pakete bleiben unverändert (eigener Befehl „Docker aktualisieren“):$ITM_HELD"
     trap 'apt-mark unhold $ITM_HELD >/dev/null' EXIT
   fi
 fi
-export NEEDRESTART_SUSPEND=1 NEEDRESTART_MODE=l
 """
+# On the host that runs IT-Manager itself, needrestart must not restart services (docker, systemd-networkd …) mid-run.
+SELF_GUARD = "export NEEDRESTART_SUSPEND=1 NEEDRESTART_MODE=l\n"
 
 
 async def run_detached(host: Host, tag: str, *, command: str | None = None, script: str | None = None,
                        interpreter: str = "bash", sudo: bool = False, timeout: int = 3600, env: dict | None = None,
-                       on_chunk=None, on_pid=None, self_guard: bool = False) -> Result:
+                       on_chunk=None, on_pid=None, self_guard: bool = False, hold_docker: bool = True) -> Result:
     conn = await connect(host)
     try:
         exports = "".join(f"export {k}={shlex.quote(str(v))}\n" for k, v in (env or {}).items())
         if self_guard:
             exports = SELF_GUARD + exports
+        if hold_docker:
+            exports = DOCKER_HOLD + exports
         if script is not None:
             path = f"/tmp/.itm-{secrets.token_hex(8)}"
             async with conn.start_sftp_client() as sftp:

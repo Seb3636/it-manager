@@ -215,6 +215,7 @@ UPDATE_SCRIPTS = {
     "refresh": f"& {q(AGENT)} -ScanUpdates; exit $LASTEXITCODE",
     "upgrade": f"& {q(AGENT)} -InstallUpdates; exit $LASTEXITCODE",
     "security": f"& {q(AGENT)} -InstallUpdates -SecurityOnly; exit $LASTEXITCODE",
+    "docker": "'Docker-Aktualisierung wird unter Windows nicht unterstützt (Docker Desktop aktualisiert sich selbst)'",
     "reboot": "shutdown.exe /r /t 60 /c 'Geplanter Neustart (IT-Manager)'; 'Neustart in 60 Sekunden'",
 }
 
