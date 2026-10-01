@@ -302,6 +302,8 @@ def update_device(did: int, data: DeviceIn, db: Session = Depends(get_db), user=
 @router.delete("/devices/{did}")
 def delete_device(did: int, db: Session = Depends(get_db), user=Depends(require("admin"))):
     d = _get(db, NetworkDevice, did)
+    from ..models import PortLink
+    db.query(PortLink).filter(PortLink.target_type == "device", PortLink.target_id == did).delete()
     db.delete(d)
     db.commit()
     audit(user, "netdev_deleted", d.name)

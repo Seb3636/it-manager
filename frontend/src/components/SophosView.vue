@@ -6,9 +6,12 @@ import { can, on, toast } from '../store'
 import { ago, daysUntil, duration, ms, rate, speed } from '../utils'
 import Gauge from './Gauge.vue'
 import MetricChart from './MetricChart.vue'
+import PortTarget from './PortTarget.vue'
 
-const props = defineProps({ dev: Object })
-const emit = defineEmits(['changed', 'edit', 'remove'])
+const props = defineProps({ dev: Object, links: Object })
+const emit = defineEmits(['changed', 'edit', 'remove', 'link'])
+const linkOf = i => props.links?.ports?.[i.hardware || i.name]
+const cableable = i => ['Port', 'LAG'].includes(i.type)
 
 const so = computed(() => props.dev.snapshot?.sophos || {})
 const api = computed(() => so.value.api || {})
@@ -170,7 +173,7 @@ const pingHist = computed(() => history.value.filter(m => m.rtt != null || m.los
 
       <div v-if="tab === 'interfaces'" class="table-wrap">
         <table>
-          <thead><tr><th></th><th>Interface</th><th>Zone</th><th>IP-Adresse</th><th>Link</th><th class="right">↓ / ↑</th></tr></thead>
+          <thead><tr><th></th><th>Interface</th><th>Zone</th><th>IP-Adresse</th><th>Angeschlossen</th><th>Link</th><th class="right">↓ / ↑</th></tr></thead>
           <tr v-for="i in interfaces" :key="i.name" :style="{ opacity: i.connected || watched.has(i.name) ? 1 : .55 }">
             <td style="width:28px"><button v-if="can('operator')" class="ghost sm" :title="watched.has(i.name) ? 'Überwachung beenden' : 'Link überwachen (Alarm bei Ausfall)'"
               @click="toggleWatch(i.name)">{{ watched.has(i.name) ? '★' : '☆' }}</button></td>
@@ -178,6 +181,8 @@ const pingHist = computed(() => history.value.filter(m => m.rtt != null || m.los
               <div class="muted small mono">{{ i.hardware }}</div></td>
             <td><span v-if="i.zone" class="tag">{{ i.zone }}</span></td>
             <td class="mono small">{{ i.ip || '–' }}</td>
+            <td class="small"><template v-if="cableable(i)"><PortTarget :t="linkOf(i)?.target" :label="linkOf(i)?.label" />
+              <button v-if="can('operator')" class="ghost sm" @click="emit('link', { name: i.hardware || i.name, lldp: null })">{{ linkOf(i) ? '✎' : '＋' }}</button></template></td>
             <td class="small nowrap">{{ i.connected ? `${speed(i.speed)} ${i.duplex === 'half' ? 'HALF' : ''}` : 'kein Link' }}</td>
             <td class="mono small right nowrap">{{ i.snmp ? `${rate(i.snmp.in_rate)} / ${rate(i.snmp.out_rate)}` : '–' }}</td>
           </tr>

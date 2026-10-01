@@ -155,6 +155,8 @@ def update_host(hid: int, data: HostIn, db: Session = Depends(get_db), user=Depe
 @router.delete("/hosts/{hid}")
 def delete_host(hid: int, db: Session = Depends(get_db), user=Depends(require("admin"))):
     h = _host(db, hid)
+    from ..models import PortLink
+    db.query(PortLink).filter(PortLink.target_type == "host", PortLink.target_id == hid).delete()
     db.delete(h)
     db.commit()
     audit(user, "host_deleted", h.name)

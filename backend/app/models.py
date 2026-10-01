@@ -459,3 +459,17 @@ class PushSubscription(Base):
     agent: Mapped[str | None] = mapped_column(String(255))
     created: Mapped[datetime] = mapped_column(TS(), default=utcnow)
     last_ok: Mapped[datetime | None] = mapped_column(TS())
+
+
+class PortLink(Base):
+    """Documented cabling: what is plugged into a port of a switch/firewall (a host, another device or free text).
+    Device-to-device links with target_port are shown on both devices' port lists."""
+    __tablename__ = "port_links"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    device_id: Mapped[int] = mapped_column(ForeignKey("network_devices.id", ondelete="CASCADE"), index=True)
+    port: Mapped[str] = mapped_column(String(128))  # interface name (ifName / Sophos hardware name) – stable across reboots
+    target_type: Mapped[str] = mapped_column(String(8))  # host | device | other
+    target_id: Mapped[int | None] = mapped_column(Integer, index=True)
+    target_port: Mapped[str | None] = mapped_column(String(128))  # port on the target device (uplinks)
+    label: Mapped[str | None] = mapped_column(String(255))  # free text or note
+    created: Mapped[datetime] = mapped_column(TS(), default=utcnow)

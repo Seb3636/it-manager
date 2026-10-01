@@ -9,6 +9,9 @@ import ProxmoxView from '../components/ProxmoxView.vue'
 import SophosView from '../components/SophosView.vue'
 import UnifiView from '../components/UnifiView.vue'
 import MetricChart from '../components/MetricChart.vue'
+import ConnectedTo from '../components/ConnectedTo.vue'
+import PortLinkEditor from '../components/PortLinkEditor.vue'
+import PortTarget from '../components/PortTarget.vue'
 import { can, store, toast } from '../store'
 import { ago, DEVICE_ICONS, duration, ms, rate, speed } from '../utils'
 
@@ -36,10 +39,23 @@ async function loadHistory() {
 }
 async function load() {
   dev.value = await get(`/network/devices/${props.id}`)
-  if (route.query.port) selected.value = +route.query.port
+  if (route.query.port) {
+    // ?port= is an interface name (port links) or an ifIndex (MAC search)
+    const q = String(route.query.port)
+    const p = (dev.value.snapshot?.ports || []).find(x => x.name === q)
+    selected.value = p ? p.index : +q
+  }
   loadHistory()
 }
 onMounted(load)
+
+// cabling: what is plugged into which port (both directions)
+const links = ref({ ports: {}, connected_to: [] })
+async function loadLinks() { links.value = await get(`/network/devices/${props.id}/links`) }
+onMounted(loadLinks)
+const editLink = ref(null) // { port, current, lldp }
+function openLink(p) { editLink.value = { port: p.name, current: links.value.ports[p.name], lldp: p.lldp } }
+function linkSaved(r) { links.value = r; editLink.value = null }
 watch(hours, loadHistory)
 watch(selected, loadHistory)
 const isPing = computed(() => dev.value?.method === 'ping')
@@ -82,7 +98,7 @@ function portTitle(p) {
   return [`${p.name}${p.alias ? ' – ' + p.alias : ''}`, `Status: ${p.oper} (admin ${p.admin})`,
     p.oper === 'up' ? `Speed: ${speed(p.speed)} ${p.duplex || ''}` : '', p.pvid ? `PVID: ${p.pvid}` : '',
     p.tagged?.length ? `Tagged: ${p.tagged.join(', ')}` : '', p.lldp ? `Nachbar: ${p.lldp.sys_name} (${p.lldp.port_id})` : '',
-    p.macs ? `${p.macs} MAC(s)` : ''].filter(Boolean).join('\n')
+    p.macs ? `${p.macs} MAC(s)` : '', links.value.ports[p.name] ? `Angeschlossen: ${links.value.ports[p.name].target.name}` : ''].filter(Boolean).join('\n')
 }
 
 const tablePorts = computed(() => allPorts.value
@@ -137,7 +153,8 @@ const macs = computed(() => (snap.value.macs || []).filter(m => !macFilter.value
     <template v-if="['sophos', 'proxmox', 'unifi'].includes(dev.integration)">
       <div class="small muted mb"><router-link to="/network" class="muted">Netzwerkgeräte</router-link> / {{ dev.name }}</div>
       <component :is="{ sophos: SophosView, proxmox: ProxmoxView, unifi: UnifiView }[dev.integration]"
-        :dev="dev" @changed="load" @edit="editing = true" @remove="remove" />
+        :dev="dev" :links="links" @changed="load" @edit="editing = true" @remove="remove" @link="openLink" />
+      <ConnectedTo :device-id="dev.id" class="mt" />
     </template>
     <template v-else>
     <div class="page-head">
@@ -165,6 +182,7 @@ const macs = computed(() => (snap.value.macs || []).filter(m => !macFilter.value
         <div class="card stat"><div class="label">Zuletzt erreichbar</div><div class="value" style="font-size:18px">{{ ago(dev.last_seen) }}</div>
           <div class="sub">{{ dev.description }}</div></div>
       </div>
+      <ConnectedTo :device-id="dev.id" class="mb" />
       <div class="card mb">
         <div class="row between mb"><h2 style="margin:0">Verlauf</h2>
           <select v-model.number="hours" style="width:auto"><option :value="1">1 h</option><option :value="6">6 h</option><option :value="24">24 h</option><option :value="168">7 Tage</option><option :value="336">14 Tage</option></select></div>
@@ -226,6 +244,9 @@ const macs = computed(() => (snap.value.macs || []).filter(m => !macFilter.value
         </div>
         <div class="grid g3 mt small">
           <table>
+            <tr><td class="muted">Angeschlossen</td><td><PortTarget :t="links.ports[sel.name]?.target" :label="links.ports[sel.name]?.label" />
+              <span v-if="!links.ports[sel.name]" class="muted">–</span>
+              <button v-if="can('operator')" class="ghost sm" @click="openLink(sel)">{{ links.ports[sel.name] ? '✎' : '＋ zuordnen' }}</button></td></tr>
             <tr><td class="muted">Status</td><td><span class="badge" :class="sel.oper === 'up' ? 'ok' : sel.admin === 'down' ? '' : 'crit'">{{ sel.oper }}</span> admin {{ sel.admin }}</td></tr>
             <tr><td class="muted">Speed/Duplex</td><td>{{ speed(sel.speed) }} {{ sel.duplex || '' }}</td></tr>
             <tr><td class="muted">Seit</td><td>{{ sinceChange(sel) }}</td></tr>
@@ -250,6 +271,7 @@ const macs = computed(() => (snap.value.macs || []).filter(m => !macFilter.value
       </div>
     </div>
 
+    <ConnectedTo :device-id="dev.id" class="mb" />
     <div class="card mb">
       <div class="row between mb"><h2 style="margin:0">Verlauf{{ sel && portHistory.length ? ` – Port ${sel.name}` : '' }}</h2>
         <div class="row"><span v-if="sel && !watched.has(sel.index)" class="hint">Port-Verlauf wird für überwachte Ports (★) aufgezeichnet.</span>
@@ -282,12 +304,15 @@ const macs = computed(() => (snap.value.macs || []).filter(m => !macFilter.value
       </div>
       <div class="card table-wrap">
         <table>
-          <thead><tr><th></th><th>Port</th><th>Beschreibung</th><th>Status</th><th>Speed</th><th>PVID / Untagged</th><th>Tagged</th><th>↓ / ↑</th><th>Fehler</th><th>Nachbar (LLDP)</th><th>MACs</th><th>Seit</th></tr></thead>
+          <thead><tr><th></th><th>Port</th><th>Beschreibung</th><th>Angeschlossen</th><th>Status</th><th>Speed</th><th>PVID / Untagged</th><th>Tagged</th><th>↓ / ↑</th><th>Fehler</th><th>Nachbar (LLDP)</th><th>MACs</th><th>Seit</th></tr></thead>
           <tr v-for="p in tablePorts" :key="p.index" class="click" :style="{ opacity: p.admin === 'down' ? .5 : 1 }" @click="selected = p.index">
             <td @click.stop><button v-if="can('operator')" class="ghost sm" :title="watched.has(p.index) ? 'Überwachung beenden' : 'Link überwachen'"
               @click="toggleWatch(p)">{{ watched.has(p.index) ? '★' : '☆' }}</button></td>
             <td class="nowrap"><strong>{{ p.name }}</strong> <span v-if="p.poe === 'liefert'" title="PoE aktiv">⚡</span></td>
             <td class="small">{{ p.alias }}</td>
+            <td class="small" @click.stop><PortTarget :t="links.ports[p.name]?.target" :label="links.ports[p.name]?.label" />
+              <button v-if="can('operator')" class="ghost sm" :title="links.ports[p.name] ? 'Zuordnung ändern' : 'Angeschlossenes Gerät zuordnen'"
+                @click="openLink(p)">{{ links.ports[p.name] ? '✎' : '＋' }}</button></td>
             <td><span class="badge" :class="p.oper === 'up' ? 'ok' : p.admin === 'down' ? '' : 'crit'">{{ p.admin === 'down' ? 'deaktiviert' : p.oper }}</span></td>
             <td class="nowrap small">{{ p.oper === 'up' ? `${speed(p.speed)} ${p.duplex === 'half' ? 'HALF' : ''}` : '–' }}</td>
             <td class="small">{{ p.pvid ?? '–' }}<span v-if="p.untagged.length && !(p.untagged.length === 1 && p.untagged[0] === p.pvid)" class="muted"> ({{ p.untagged.join(', ') }})</span></td>
@@ -361,6 +386,8 @@ const macs = computed(() => (snap.value.macs || []).filter(m => !macFilter.value
 
     </template>
     <DeviceForm v-if="editing" :device="dev" @close="editing = false" @saved="editing = false; load()" />
+    <PortLinkEditor v-if="editLink" :device-id="dev.id" :port="editLink.port" :current="editLink.current" :lldp="editLink.lldp"
+      @close="editLink = null" @saved="linkSaved" />
   </div>
   <div v-else class="empty"><span class="spin"></span></div>
 </template>

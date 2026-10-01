@@ -9,6 +9,7 @@ import MetricChart from '../components/MetricChart.vue'
 import Modal from '../components/Modal.vue'
 import TagInput from '../components/TagInput.vue'
 import Terminal from '../components/Terminal.vue'
+import ConnectedTo from '../components/ConnectedTo.vue'
 import { can, showRun, store, toast } from '../store'
 import { ago, bytes, duration, fmtValue, rate } from '../utils'
 
@@ -255,6 +256,7 @@ const tabs = computed(() => [
           </table>
         </div>
       </div>
+      <ConnectedTo :host-id="host.id" class="mb" />
       <div v-if="pinnedChecks.length" class="card mb">
         <div class="row between mb"><h2 style="margin:0">Checks</h2>
           <a href="#" class="small" @click.prevent="tab = 'checks'">alle anzeigen →</a></div>
