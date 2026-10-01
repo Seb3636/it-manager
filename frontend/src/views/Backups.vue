@@ -77,7 +77,9 @@ const DEFAULTS = {
   smb: { server: '', share: '', path: 'it-manager', username: '', encrypt: false },
   webdav: { url: 'https://cloud.example.de/remote.php/dav/files/USER/Backups/IT-Manager', username: '', verify_tls: true },
   s3: { endpoint: 's3.eu-central-003.backblazeb2.com', bucket: '', prefix: 'it-manager', region: '', secure: true },
+  email: { recipients: '', max_mb: 20, subject: 'Backup' },
 }
+const targetType = id => targets.value.find(t => t.id === id)?.type
 function openTarget(t) {
   testMsg.value = ''
   editTarget.value = t ? { ...t, config: { ...t.config }, secrets: {}, sftpMode: t.host_id ? 'host' : 'own' }
@@ -244,7 +246,7 @@ const isConfigFile = f => /\.tar\.gz(\.enc)?$/.test(f.name)
         <table v-else-if="browse.target_id" class="small">
           <tr v-for="f in browse.files.filter(isConfigFile)" :key="f.name"><td class="mono">{{ f.name }}</td><td>{{ bytes(f.size) }}</td>
             <td class="right"><button class="sm primary" @click="startRestore(f)">Wiederherstellen…</button></td></tr>
-          <tr v-if="!browse.files.length"><td class="muted">Keine Dateien</td></tr>
+          <tr v-if="!browse.files.length"><td class="muted">{{ targetType(browse.target_id) === 'email' ? 'E-Mail-Sicherungen: Anhang aus dem Postfach rechts hochladen.' : 'Keine Dateien' }}</td></tr>
         </table>
       </div>
       <div class="card">
@@ -267,7 +269,7 @@ const isConfigFile = f => /\.tar\.gz(\.enc)?$/.test(f.name)
       <tr v-for="f in browse.files" :key="f.name"><td class="mono">{{ f.name }}</td><td>{{ bytes(f.size) }}</td><td class="nowrap">{{ f.mtime ? dt(new Date(f.mtime * 1000)) : '–' }}</td>
         <td class="right nowrap"><button v-if="can('admin')" class="sm" @click="download(f)">⭳ Download</button>
           <button v-if="can('admin') && isConfigFile(f)" class="sm" @click="startRestore(f)">Wiederherstellen…</button></td></tr>
-      <tr v-if="!browse.files.length"><td colspan="4" class="muted">Keine Dateien</td></tr>
+      <tr v-if="!browse.files.length"><td colspan="4" class="muted">{{ targetType(browse.target_id) === 'email' ? 'Sicherungen per E-Mail liegen im Postfach der Empfänger.' : 'Keine Dateien' }}</td></tr>
     </table>
   </Modal>
 
@@ -302,6 +304,7 @@ const isConfigFile = f => /\.tar\.gz(\.enc)?$/.test(f.name)
       <label class="field"><span>Vorlage</span><select @change="editJob.cron = $event.target.value"><option value="">–</option><option v-for="(c, l) in PRESETS" :key="l" :value="c">{{ l }}</option></select></label>
       <label class="field"><span>Anzahl Sicherungen behalten (0 = alle)</span><input v-model.number="editJob.retention_count" type="number" min="0" /></label>
       <label class="field"><span>Maximales Alter in Tagen (0 = unbegrenzt)</span><input v-model.number="editJob.retention_days" type="number" min="0" /></label>
+      <p v-if="targetType(editJob.target_id) === 'email'" class="hint full" style="color:var(--warn)">Ziel E-Mail: Verschlüsselung ist Pflicht, die Aufbewahrungsregel gilt nicht (Postfach wird nicht aufgeräumt).</p>
       <label class="check full"><input v-model="editJob.encrypt" type="checkbox" /> Verschlüsseln (AES-256-GCM) – dringend empfohlen, die Konfiguration enthält Zugangsdaten</label>
       <label v-if="editJob.encrypt" class="field full"><span>Backup-Passwort{{ editJob.password_set ? ' (gesetzt – leer lassen = unverändert)' : ' (mind. 10 Zeichen)' }}</span>
         <div class="row" style="flex-wrap:nowrap"><input v-model="editJob.password" :type="editJob.showPw ? 'text' : 'password'" autocomplete="new-password" class="mono" />
@@ -361,6 +364,15 @@ const isConfigFile = f => /\.tar\.gz(\.enc)?$/.test(f.name)
         <label class="field"><span>Secret Key{{ hasSecret('secret_key') ? ' (gesetzt)' : '' }}</span><input v-model="editTarget.secrets.secret_key" type="password" autocomplete="new-password" /></label>
         <label class="check full"><input v-model="editTarget.config.secure" type="checkbox" /> HTTPS</label>
         <p class="hint full">Funktioniert mit AWS S3, Hetzner Object Storage, Backblaze B2, Wasabi, MinIO, Garage, SeaweedFS. Tipp: Bucket mit Objektsperre/Versionierung schützt vor Ransomware.</p>
+      </template>
+      <template v-if="editTarget.type === 'email'">
+        <label class="field full"><span>Empfänger (mehrere mit Komma)</span><input v-model="editTarget.config.recipients" placeholder="backup@firma.de, it@firma.de" /></label>
+        <label class="field"><span>Max. Größe pro Mail (MB)</span><input v-model.number="editTarget.config.max_mb" type="number" min="1" /></label>
+        <label class="field"><span>Betreff-Präfix</span><input v-model="editTarget.config.subject" /></label>
+        <p class="hint full">Versand über den zentralen SMTP-Server (<router-link to="/integrations/smtp">Integrationen → E-Mail</router-link>). Viele Mailserver nehmen nur 10–25 MB an –
+          geeignet für die IT-Manager-Konfiguration, für große Server-Sicherungen besser NAS/S3 verwenden. Verschlüsselung ist bei diesem Ziel Pflicht;
+          alte Sicherungen werden nicht automatisch gelöscht. Zum Wiederherstellen den Anhang speichern und unter „Wiederherstellen“ hochladen.
+          „Verbindung testen“ verschickt eine kleine Test-Mail.</p>
       </template>
       <div class="full row"><button type="button" :disabled="busy === 'test'" @click="testTarget"><span v-if="busy === 'test'" class="spin"></span>Verbindung testen</button>
         <span v-if="testMsg" class="small" style="color:var(--ok)">{{ testMsg }}</span></div>

@@ -154,6 +154,12 @@ def _apply_job(j: BackupJob, data: JobIn):
             CronTrigger.from_crontab(data.cron)
         except ValueError as e:
             raise HTTPException(400, f"Ungültiger Cron-Ausdruck: {e}")
+    if data.target_id:
+        from ..db import session as _session
+        with _session() as db:
+            tgt = db.get(BackupTarget, data.target_id)
+        if tgt and tgt.type == "email" and not data.encrypt:
+            raise HTTPException(400, "Für das Ziel E-Mail ist Verschlüsselung Pflicht – die Sicherung läuft über fremde Mailserver")
     sec = decrypt_json(j.secrets)
     if data.password:
         if len(data.password) < 10:

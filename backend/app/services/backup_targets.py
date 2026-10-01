@@ -17,7 +17,7 @@ from ..db import session
 from ..models import BackupTarget, Host
 
 TYPES = {"local": "Lokaler Ordner", "sftp": "SFTP / SSH", "smb": "SMB / Windows-Freigabe", "webdav": "WebDAV / Nextcloud",
-         "s3": "S3-kompatibel (MinIO, Hetzner, Wasabi, AWS)"}
+         "s3": "S3-kompatibel (MinIO, Hetzner, Wasabi, AWS)", "email": "E-Mail (Anhang)"}
 
 
 class TargetError(Exception):
@@ -300,7 +300,60 @@ class S3(Backend):
         await asyncio.to_thread(self._wrap, lambda: self._client().remove_object(self.cfg["bucket"], self.prefix + name))
 
 
-BACKENDS = {"local": Local, "sftp": Sftp, "smb": Smb, "webdav": WebDav, "s3": S3}
+# ------------------------------------------------------------------ e-mail
+class Email(Backend):
+    """Sends the backup as attachment via the central SMTP server. A mailbox cannot be listed or cleaned up,
+    so retention does not apply and restores happen via file upload."""
+
+    @property
+    def recipients(self) -> list[str]:
+        return [a.strip() for a in str(self.cfg.get("recipients", "")).replace(";", ",").replace("\n", ",").split(",") if a.strip()]
+
+    async def put(self, local, name):
+        from .mail import MailError, _html, send_mail
+        if not self.recipients:
+            raise TargetError("Keine Empfänger angegeben")
+        size = os.path.getsize(local)
+        limit = float(self.cfg.get("max_mb") or 20) * 1024 * 1024
+        if size > limit:
+            raise TargetError(f"Sicherung ist {size / 1048576:.2f} MB groß – Limit für E-Mail-Versand {limit / 1048576:g} MB "
+                              "(Limit erhöhen, falls der Mailserver größere Anhänge annimmt, oder ein anderes Ziel nutzen)")
+        with open(local, "rb") as f:
+            data = f.read()
+        text = (f"Anbei die automatische Sicherung {name} ({size / 1048576:.2f} MB).\n\n"
+                "Wiederherstellen: IT-Manager → Backups → Wiederherstellen → Datei hochladen (mit Backup-Passwort).")
+        prefix = self.cfg.get("subject") or "Backup"
+        try:
+            await send_mail(self.recipients, f"{prefix}: {name}", text,
+                            _html(f"Sicherung {name}", text, "info", [("Größe", f"{size / 1048576:.2f} MB"), ("Datei", name)], None),
+                            route=f"Backup-Ziel: {self.t.name}", attachments=[(name, data)])
+        except MailError as e:
+            raise TargetError(f"E-Mail-Versand fehlgeschlagen: {e}") from e
+
+    async def get(self, name, local):
+        raise TargetError("Sicherungen per E-Mail liegen im Postfach – Datei dort speichern und unter Wiederherstellen hochladen")
+
+    async def list(self):
+        return []
+
+    async def delete(self, name):
+        return None
+
+    async def test(self) -> str:
+        from .mail import smtp_config
+        if not smtp_config()[0].get("server"):
+            raise TargetError("Kein zentraler SMTP-Server eingerichtet (Integrationen → E-Mail)")
+        import tempfile
+        with tempfile.NamedTemporaryFile("wb", delete=False, suffix=".txt") as f:
+            f.write(b"IT-Manager: Test des Backup-Ziels per E-Mail")
+        try:
+            await self.put(f.name, "itm-backup-test.txt")
+        finally:
+            os.unlink(f.name)
+        return f"Test-Mail mit Anhang an {', '.join(self.recipients)} gesendet"
+
+
+BACKENDS = {"local": Local, "sftp": Sftp, "smb": Smb, "webdav": WebDav, "s3": S3, "email": Email}
 
 
 def backend(t: BackupTarget) -> Backend:
@@ -315,5 +368,6 @@ def describe(t: BackupTarget) -> str:
     return {"local": c.get("path") or "/data/backups",
             "sftp": f"{c.get('username', '')}@{c.get('host', '')}:{c.get('path', '')}" if not t.host_id else f"Host #{t.host_id}:{c.get('path', '')}",
             "smb": f"\\\\{c.get('server', '')}\\{c.get('share', '')}\\{c.get('path', '')}",
-            "webdav": c.get("url", ""), "s3": f"{c.get('endpoint', '')}/{c.get('bucket', '')}/{c.get('prefix', '')}"}.get(t.type, "")
+            "webdav": c.get("url", ""), "s3": f"{c.get('endpoint', '')}/{c.get('bucket', '')}/{c.get('prefix', '')}",
+            "email": f"✉ {c.get('recipients', '')} (max. {c.get('max_mb') or 20} MB)"}.get(t.type, "")
 

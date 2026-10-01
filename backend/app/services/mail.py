@@ -142,7 +142,7 @@ def _text_footer() -> str:
 
 
 async def send_mail(recipients: list[str], subject: str, text: str, html_body: str | None = None,
-                    route: str | None = None) -> None:
+                    route: str | None = None, attachments: list[tuple[str, bytes]] | None = None) -> None:
     cfg, password = smtp_config()
     status, error = "sent", None
     try:
@@ -165,6 +165,8 @@ async def send_mail(recipients: list[str], subject: str, text: str, html_body: s
                 data, subtype, _, _ = logo
                 msg.get_payload()[1].add_related(data, "image", subtype, cid=f"<{LOGO_CID}>", disposition="inline",
                                                  filename=f"logo.{subtype.replace('jpeg', 'jpg')}")
+        for fname, data in attachments or []:
+            msg.add_attachment(data, maintype="application", subtype="octet-stream", filename=fname)
         await asyncio.to_thread(_send_sync, cfg, password, msg)
     except Exception as e:  # noqa: BLE001
         status, error = "error", f"{e.__class__.__name__}: {e}"
