@@ -182,6 +182,13 @@ def _device_widget(d) -> dict:
                   "unifi_version": ui["version"]})
         if s["status"] == "online" and ui["api_ok"]:
             s["summary"] = f'{ui["devices_online"]}/{ui["devices_total"]} Geräte · {ui["clients"]} Clients'
+    fb = s.pop("fritzbox", None)
+    if fb:
+        s.update({"internet": "verbunden" if fb["connected"] else "getrennt", "external_ip": fb["ipv4"],
+                  "download": fb["rate_down"], "upload": fb["rate_up"], "clients": fb["hosts_active"],
+                  "fritzos": fb["firmware"], "update": fb["update"]})
+        if s["status"] == "online" and fb["api_ok"]:
+            s["summary"] = f'Internet {"✓" if fb["connected"] else "✕"} · {fb["hosts_active"]} Geräte aktiv'
     so = s.pop("sophos", None)
     if so:  # flat fields for dashboards (Homepage mappings cannot address nested lists well)
         s.update({"cpu": so["cpu"], "mem": so["mem"], "disk": so["disk"], "firmware": so["firmware"],

@@ -27,6 +27,7 @@ LABELS = {
     "px_storage": "Proxmox-Storage voll", "px_backup": "Proxmox-Backup fehlgeschlagen",
     "px_disk": "Proxmox-Festplatte meldet Fehler (SMART)", "px_updates": "Proxmox-Updates verfügbar",
     "ui_device": "UniFi-Gerät offline", "ui_firmware": "UniFi-Firmware-Update verfügbar",
+    "fb_wan": "FRITZ!Box: Internet getrennt", "fb_update": "FRITZ!OS-Update verfügbar",
     "backup_failed": "Backup fehlgeschlagen",
     "check": "Eigener Check nicht OK",
 }
@@ -198,7 +199,8 @@ async def notify_event(kind: str, title: str, message: str, severity="warning", 
 
 SWITCH_KINDS = {"switch_offline", "port_down", "port_errors", "ping_latency", "packet_loss",
                 "fw_service", "fw_license", "fw_vpn", "fw_resource", "fw_ha", "fw_update",
-                "px_node", "px_guest", "px_storage", "px_backup", "px_disk", "px_updates", "ui_device", "ui_firmware"}
+                "px_node", "px_guest", "px_storage", "px_backup", "px_disk", "px_updates", "ui_device", "ui_firmware",
+                "fb_wan", "fb_update"}
 DEVICE_KINDS = SWITCH_KINDS
 
 
@@ -245,6 +247,18 @@ async def evaluate_device(device_id: int):
                 if d.integration != want or not ((s.get(want) or {}).get("api")):
                     continue
                 results = (_proxmox_checks if want == "proxmox" else _unifi_checks)(rule, d, s)
+            elif rule.kind.startswith("fb_"):
+                fb = (s.get("fritzbox") or {}).get("api")
+                if d.integration != "fritzbox" or not fb or d.status != "online" or (s.get("fritzbox") or {}).get("api_error"):
+                    continue
+                if rule.kind == "fb_wan":
+                    w = fb.get("wan") or {}
+                    results = [("", f"{d.name}: Internetverbindung getrennt ({w.get('access_type') or 'WAN'}"
+                                    f"{', kein Link' if not w.get('linked') else ''})" if not w.get("connected") else None)]
+                else:
+                    u = fb.get("update") or {}
+                    results = [("", f"{d.name}: FRITZ!OS-Update {u.get('version') or ''} verfügbar (installiert {fb.get('firmware')})"
+                                if u.get("available") else None)]
             elif rule.kind.startswith("fw_"):
                 if d.integration != "sophos" or d.status != "online":
                     continue

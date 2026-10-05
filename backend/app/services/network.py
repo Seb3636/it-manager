@@ -10,7 +10,7 @@ from ..crypto import decrypt_json
 from ..db import session
 from ..models import NetMetric, NetworkDevice, SnmpCredential
 from ..ws import hub
-from . import catalog, ping, proxmox, snmp, sophos, sophos_updates, unifi
+from . import catalog, fritzbox, ping, proxmox, snmp, sophos, sophos_updates, unifi
 
 log = logging.getLogger("itm.network")
 _polling: set[int] = set()
@@ -18,7 +18,7 @@ _polling: set[int] = set()
 KINDS = {"switch": "Switch", "router": "Router", "firewall": "Firewall", "ap": "Access Point", "printer": "Drucker",
          "camera": "Kamera", "ups": "USV", "iot": "IoT/Smart-Home", "server": "Server/Appliance",
          "hypervisor": "Hypervisor", "controller": "Controller", "other": "Sonstiges"}
-INTEGRATIONS = {"sophos": "Sophos Firewall", "proxmox": "Proxmox VE", "unifi": "UniFi Network"}
+INTEGRATIONS = {"sophos": "Sophos Firewall", "proxmox": "Proxmox VE", "unifi": "UniFi Network", "fritzbox": "AVM FRITZ!Box"}
 
 
 def snmp_access(d: NetworkDevice) -> tuple[str, dict, str | None, str | None, str | None]:
@@ -60,7 +60,8 @@ def device_summary(d: NetworkDevice) -> dict:
         "rtt": pg.get("rtt_avg"), "loss": pg.get("loss"),
         "integration": d.integration,
     }
-    fn = {"sophos": sophos_summary, "proxmox": proxmox_summary, "unifi": unifi_summary}.get(d.integration or "")
+    fn = {"sophos": sophos_summary, "proxmox": proxmox_summary, "unifi": unifi_summary,
+          "fritzbox": fritz_summary}.get(d.integration or "")
     if fn:
         summary[d.integration] = fn(d)
         summary["watched_down"] += len(summary[d.integration].get("watched_down", []))
@@ -107,6 +108,28 @@ def unifi_summary(d: NetworkDevice) -> dict:
         "clients": api.get("clients_total"), "clients_by_type": api.get("clients_by_type") or {},
         "api_ok": bool(api) and not ui.get("api_error"), "api_error": ui.get("api_error"),
     }
+
+
+def fritz_summary(d: NetworkDevice) -> dict:
+    fb = (d.snapshot or {}).get("fritzbox") or {}
+    api = fb.get("api") or {}
+    w = api.get("wan") or {}
+    hosts = api.get("hosts") or []
+    return {
+        "model": api.get("model"), "firmware": api.get("firmware"),
+        "connected": w.get("connected"), "ipv4": w.get("ipv4"), "access_type": w.get("access_type"),
+        "rate_down": w.get("rate_down"), "rate_up": w.get("rate_up"), "max_down": w.get("max_down"), "max_up": w.get("max_up"),
+        "hosts_active": sum(1 for h in hosts if h.get("active")), "hosts_total": len(hosts),
+        "wlan_clients": sum(x.get("clients") or 0 for x in api.get("wlans") or []),
+        "update": (api.get("update") or {}).get("version") if (api.get("update") or {}).get("available") else None,
+        "api_ok": bool(api) and not fb.get("api_error"), "api_error": fb.get("api_error"),
+    }
+
+
+async def fritz_collect(d: NetworkDevice) -> dict:
+    cfg = d.integration_config or {}
+    return await fritzbox.collect(d.address, cfg.get("user") or "", decrypt_json(d.secrets).get("fritz_password", ""),
+                                  bool(cfg.get("tls")))
 
 
 def proxmox_api(d: NetworkDevice) -> proxmox.Api | None:
@@ -231,6 +254,12 @@ async def _collect(d: NetworkDevice, prev: dict) -> dict:
         snap["sophos"] = await _collect_sophos(d, prev, snap)
     elif d.integration in ("proxmox", "unifi"):
         snap[d.integration] = await _collect_vendor(d, prev)
+    elif d.integration == "fritzbox":
+        old = prev.get("fritzbox") or {}
+        try:
+            snap["fritzbox"] = {"api": await asyncio.wait_for(fritz_collect(d), 90), "api_error": None}
+        except Exception as e:  # noqa: BLE001
+            snap["fritzbox"] = {"api": old.get("api"), "api_error": str(e) or e.__class__.__name__}
     return snap
 
 
@@ -242,8 +271,10 @@ def _store_metrics(d: NetworkDevice, snap: dict, now: datetime, db):
         fw = {"cpu_percent": ps["cpu"], "mem_percent": ps["mem"]}
     if "ping" in snap:
         p = snap["ping"]
+        w = (((snap.get("fritzbox") or {}).get("api") or {}).get("wan") or {}) if not (snap.get("fritzbox") or {}).get("api_error") else {}
         db.add(NetMetric(device_id=d.id, ts=now, rtt=p.get("rtt_avg"), loss=p.get("loss"),
-                         cpu=fw.get("cpu_percent"), mem=fw.get("mem_percent")))
+                         cpu=fw.get("cpu_percent"), mem=fw.get("mem_percent"),
+                         in_rate=w.get("rate_down"), out_rate=w.get("rate_up")))
         return
     ports = [p for p in snap.get("ports", []) if p.get("physical")]
     if not any(p.get("in_rate") is not None for p in ports) and not fw:

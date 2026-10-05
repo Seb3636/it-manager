@@ -29,6 +29,8 @@ const form = ref({
   pve_token_secret: '', pve_verify_tls: d?.integration === 'proxmox' && !!d.integration_config?.verify_tls, pve_from_target: null,
   unifi_url: d?.integration === 'unifi' ? d.integration_config?.url : '', unifi_api_key: '',
   unifi_site: d?.integration_config?.site || '', unifi_verify_tls: d?.integration === 'unifi' && !!d.integration_config?.verify_tls,
+  fritz_user: d?.integration === 'fritzbox' ? d.integration_config?.user || '' : '', fritz_password: '',
+  fritz_tls: d?.integration === 'fritzbox' && !!d.integration_config?.tls,
 })
 if (d?.integration === 'sophos') form.value.sophos_url = d.integration_config?.url || ''
 else form.value.sophos_url = ''
@@ -37,14 +39,14 @@ const pveSource = ref(d?.integration === 'proxmox' ? 'keep' : 'manual')
 const sites = ref([])
 
 // vendor integrations are offered as their own device types
-const VENDOR_KIND = { sophos: 'firewall', proxmox: 'hypervisor', unifi: 'controller' }
+const VENDOR_KIND = { sophos: 'firewall', proxmox: 'hypervisor', unifi: 'controller', fritzbox: 'router' }
 const type = computed({
   get: () => form.value.integration || form.value.kind,
   set: v => {
     if (VENDOR_KIND[v]) { form.value.kind = VENDOR_KIND[v]; form.value.integration = v }
     else { form.value.kind = v; form.value.integration = '' }
     if (!d) {
-      form.value.method = v === 'sophos' || SNMP_KINDS.includes(v) ? 'snmp' : 'ping'
+      form.value.method = v === 'sophos' || (SNMP_KINDS.includes(v) && !VENDOR_KIND[v]) ? 'snmp' : 'ping'
       form.value.interval = form.value.method === 'ping' ? 30 : 60
     }
   },
@@ -53,7 +55,8 @@ if (!d && props.preset) type.value = props.preset
 const isSophos = computed(() => form.value.integration === 'sophos')
 const isProxmox = computed(() => form.value.integration === 'proxmox')
 const isUnifi = computed(() => form.value.integration === 'unifi')
-const isVendor = computed(() => isProxmox.value || isUnifi.value)
+const isFritz = computed(() => form.value.integration === 'fritzbox')
+const isVendor = computed(() => isProxmox.value || isUnifi.value || isFritz.value)
 const apiSource = ref(d?.integration === 'sophos' ? 'keep' : 'target')
 
 onMounted(async () => {
@@ -114,6 +117,7 @@ async function save() {
             <option value="sophos">⛨ Sophos XGS / SFOS Firewall</option>
             <option value="proxmox">▦ Proxmox VE (Server / Cluster)</option>
             <option value="unifi">📶 UniFi Site (Network-API)</option>
+            <option value="fritzbox">⇆ AVM FRITZ!Box (TR-064)</option>
             <option disabled>──────────</option>
             <option v-for="(l, k) in kinds" :key="k" :value="k">{{ DEVICE_ICONS[k] }} {{ l }}</option>
           </select></label>
@@ -179,6 +183,18 @@ async function save() {
           <label class="check full"><input v-model="form.unifi_verify_tls" type="checkbox" /> TLS-Zertifikat prüfen</label>
         </div>
         <p class="hint">In UniFi Network: <em>Einstellungen → Control Plane → Integrationen</em> einen API-Key erstellen (Network ≥ 9.0). Mehrere Sites = je ein Gerät anlegen.</p>
+      </fieldset>
+
+      <!-- FRITZ!Box -->
+      <fieldset v-if="isFritz" class="block">
+        <legend>FRITZ!Box (TR-064) <span class="muted small">– Internet, Traffic, DSL, WLAN, Geräte im Netz, Portfreigaben, Smart Home, Ereignisse, Updates</span></legend>
+        <div class="form two">
+          <label class="field"><span>Benutzer</span><input v-model="form.fritz_user" autocomplete="off" placeholder="itm-monitor" /></label>
+          <label class="field"><span>Passwort{{ has('fritz_password') ? ' (leer = unverändert)' : '' }}</span><input v-model="form.fritz_password" type="password" autocomplete="new-password" /></label>
+          <label class="check full"><input v-model="form.fritz_tls" type="checkbox" /> verschlüsselt (Port 49443 statt 49000)</label>
+        </div>
+        <p class="hint">Auf der FRITZ!Box: <em>Heimnetz → Netzwerk → Netzwerkeinstellungen → „Zugriff für Anwendungen zulassen“</em> und unter
+          <em>System → FRITZ!Box-Benutzer</em> einen eigenen Benutzer mit dem Recht „FRITZ!Box Einstellungen“ anlegen. Die IP-Adresse oben ist die der FRITZ!Box.</p>
       </fieldset>
 
       <!-- Monitoring method (SNMP / ping) -->

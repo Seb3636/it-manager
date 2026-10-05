@@ -29,7 +29,8 @@ def _check_v3(auth, priv):
 
 def _merge_secrets(current: str | None, data) -> str | None:
     sec = decrypt_json(current)
-    for k in ("community", "auth_password", "priv_password", "api_password", "pve_token_secret", "unifi_api_key"):
+    for k in ("community", "auth_password", "priv_password", "api_password", "pve_token_secret", "unifi_api_key",
+              "fritz_password"):
         v = getattr(data, k, None)
         if v:  # empty = keep
             sec[k] = v
@@ -132,6 +133,10 @@ class DeviceIn(BaseModel):
     unifi_api_key: str | None = None
     unifi_site: str | None = None
     unifi_verify_tls: bool = False
+    # AVM FRITZ!Box (TR-064)
+    fritz_user: str | None = None
+    fritz_password: str | None = None
+    fritz_tls: bool = False
 
 
 def _apply(d: NetworkDevice, data: DeviceIn):
@@ -185,6 +190,8 @@ def _apply(d: NetworkDevice, data: DeviceIn):
             raise HTTPException(400, "UniFi-URL z.B. https://192.168.1.1 (UniFi OS) oder https://controller:8443")
         d.integration_config = {"url": data.unifi_url.rstrip("/"), "site": (data.unifi_site or "").strip(),
                                 "verify_tls": data.unifi_verify_tls}
+    elif data.integration == "fritzbox":
+        d.integration_config = {"user": (data.fritz_user or "").strip(), "tls": data.fritz_tls}
     else:
         d.integration_config = {}
     d.secrets = _merge_secrets(d.secrets, data)
@@ -234,6 +241,20 @@ async def test_device(data: DeviceIn, device_id: int | None = None, _=Depends(re
         return {"name": info.get("hostname") or "Sophos", "descr": f"API {info.get('api_version')}: "
                 f"{len(info['interfaces'])} Interfaces, {len(info['services'])} Dienste, "
                 f"{info['counts']['firewall_rules']} Regeln · {base}"}
+    if data.integration == "fritzbox":
+        d = NetworkDevice(secrets=None)
+        if device_id:
+            with session() as db:
+                d.secrets = _get(db, NetworkDevice, device_id).secrets
+        _apply(d, data)
+        try:
+            info = await asyncio.wait_for(network.fritz_collect(d), 90)
+        except Exception as e:  # noqa: BLE001
+            raise HTTPException(400, f"FRITZ!Box: {e}")
+        w = info["wan"]
+        return {"name": info.get("model") or "FRITZ!Box", "descr": (
+            f"{info.get('model')} · FRITZ!OS {info.get('firmware')} · Internet {'verbunden' if w['connected'] else 'getrennt'}"
+            f"{' (' + w['ipv4'] + ')' if w.get('ipv4') else ''} · {sum(1 for h in info['hosts'] if h['active'])} aktive Geräte")}
     if data.integration in ("proxmox", "unifi"):
         d = NetworkDevice(secrets=None)
         if device_id:

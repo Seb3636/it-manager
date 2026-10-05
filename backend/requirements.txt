@@ -17,3 +17,4 @@ smbprotocol==1.17.*
 minio==7.2.*
 apprise==1.9.*
 pywebpush==2.*
+fritzconnection==1.15.*

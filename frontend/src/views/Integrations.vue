@@ -25,6 +25,8 @@ const ITEMS = [
     comp: view(() => import('../components/IntegrationDevices.vue'), null, { integration: 'proxmox' }) },
   { key: 'unifi', group: 'Hersteller-Schnittstellen', ico: '📶', title: 'UniFi Network', desc: 'Sites, Geräte und Clients per API-Key', role: 'operator', module: 'network',
     comp: view(() => import('../components/IntegrationDevices.vue'), null, { integration: 'unifi' }) },
+  { key: 'fritzbox', group: 'Hersteller-Schnittstellen', ico: '⇆', title: 'AVM FRITZ!Box', desc: 'Internet, WLAN, Geräte, DSL & Updates per TR-064', role: 'operator', module: 'network',
+    comp: view(() => import('../components/IntegrationDevices.vue'), null, { integration: 'fritzbox' }) },
   { key: 'ssh', group: 'Zugangsdaten', ico: '⚿', title: 'SSH-Zugänge', desc: 'Schlüssel und Passwörter für Hosts', role: 'operator', module: 'hosts',
     comp: view(() => import('./Credentials.vue')) },
   { key: 'snmp', group: 'Zugangsdaten', ico: '⇄', title: 'SNMP-Zugänge', desc: 'v2c-Communities und v3-Benutzer für Netzwerkgeräte', role: 'operator', module: 'network',
@@ -53,7 +55,7 @@ async function loadStatus() {
     api: tokens && st(tokens.length > 0, tokens.length ? `${tokens.length} Token · zuletzt ${tokens.some(t => t.last_used) ? 'benutzt' : 'unbenutzt'}` : 'keine Tokens'),
     ssh: ssh && st(ssh.length > 0, `${ssh.length} Zugang/Zugänge`, !ssh.length),
     snmp: snmp && st(snmp.length > 0, `${snmp.length} Profil(e)`),
-    ...Object.fromEntries(['sophos', 'proxmox', 'unifi'].map(k => {
+    ...Object.fromEntries(['sophos', 'proxmox', 'unifi', 'fritzbox'].map(k => {
       const list = (devices || []).filter(d => d.integration === k)
       const bad = list.filter(d => d[k]?.api_error || d.status !== 'online').length
       return [k, devices && st(list.length > 0 && !bad, list.length ? `${list.length} verbunden${bad ? ` · ${bad} mit Fehler` : ''}` : 'nicht verbunden', bad > 0)]

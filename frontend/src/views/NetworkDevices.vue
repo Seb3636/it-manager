@@ -72,7 +72,7 @@ async function findMac() {
           <Tag v-for="t in d.tags" :key="t" :name="t" /></td>
         <td class="nowrap"><span :title="d.kind_label">{{ DEVICE_ICONS[d.kind] }}</span> {{ d.kind_label }}
           <span class="badge small" style="margin-left:4px">{{ d.method === 'ping' ? 'Ping' : 'SNMP' }}</span>
-          <span v-if="d.integration" class="badge small">{{ { sophos: 'Sophos', proxmox: 'Proxmox', unifi: 'UniFi' }[d.integration] }}-API</span></td>
+          <span v-if="d.integration" class="badge small">{{ { sophos: 'Sophos', proxmox: 'Proxmox', unifi: 'UniFi', fritzbox: 'FRITZ!Box' }[d.integration] }}-API</span></td>
         <td class="mono small">{{ d.address }}</td>
         <td class="small">
           <template v-if="d.proxmox">
@@ -82,6 +82,12 @@ async function findMac() {
             <span v-if="d.proxmox.watched_down.length" class="badge crit">{{ d.proxmox.watched_down.length }} überwacht gestoppt</span>
             <span v-if="d.proxmox.backups_failed" class="badge crit">{{ d.proxmox.backups_failed }} Backup-Fehler</span>
             <span v-if="d.proxmox.updates" class="badge warn">{{ d.proxmox.updates }} Updates</span>
+          </template>
+          <template v-else-if="d.fritzbox">
+            <span v-if="d.fritzbox.api_error" class="badge crit" :title="d.fritzbox.api_error">API-Fehler</span>
+            <template v-else>Internet <span class="badge small" :class="d.fritzbox.connected ? 'ok' : 'crit'">{{ d.fritzbox.connected ? 'verbunden' : 'getrennt' }}</span>
+              · {{ d.fritzbox.hosts_active }} Geräte</template>
+            <span v-if="d.fritzbox.update" class="badge warn">Update {{ d.fritzbox.update }}</span>
           </template>
           <template v-else-if="d.unifi">
             <span v-if="d.unifi.api_error" class="badge crit" :title="d.unifi.api_error">API-Fehler</span>

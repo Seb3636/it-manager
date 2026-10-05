@@ -44,6 +44,7 @@ NEW_RULES = [("Netzwerkgerät nicht erreichbar", "switch_offline", 0), ("Überwa
              ("Proxmox-Storage > 90 %", "px_storage", 90), ("Proxmox-Backup fehlgeschlagen", "px_backup", 0),
              ("Proxmox-Festplatte meldet Fehler", "px_disk", 0), ("Proxmox-Updates verfügbar", "px_updates", 1),
              ("UniFi-Gerät offline", "ui_device", 0), ("UniFi-Firmware-Update verfügbar", "ui_firmware", 0),
+             ("FRITZ!Box: Internet getrennt", "fb_wan", 0), ("FRITZ!OS-Update verfügbar", "fb_update", 0),
              ("Backup fehlgeschlagen", "backup_failed", 0), ("Eigener Check nicht OK", "check", 0)]
 
 
