@@ -87,7 +87,12 @@ async def channel(ws: WebSocket):
                 h.agent_version = hello["version"]
             db.commit()
             hub.publish("host", monitor.host_summary(h))
-        await link.send(t="welcome", interval=monitor.AGENT_INTERVAL, agent_version=agent_version())
+        if hello.get("platform") == "windows":
+            from ..services.windows import agent_version as win_version
+            latest = win_version()
+        else:
+            latest = agent_version()
+        await link.send(t="welcome", interval=monitor.AGENT_INTERVAL, agent_version=latest)
         while True:
             m = json.loads(await ws.receive_text())
             if m.get("t") == "report":
@@ -182,6 +187,42 @@ def enroll(data: EnrollIn, request: Request):
 
 def _server_url(request: Request) -> str:
     return (get_setting("agent_server_url") or get_setting("public_url") or str(request.base_url)).rstrip("/")
+
+
+@router.get("/install.ps1", response_class=PlainTextResponse)
+def install_ps1(request: Request):
+    """Windows installer (PowerShell as administrator):
+    & ([scriptblock]::Create((irm <url>/api/agent/install.ps1))) -Token <TOKEN> [-Insecure]"""
+    url = _server_url(request)
+    return f"""param([Parameter(Mandatory=$true)][string]$Token, [switch]$Insecure)
+# IT-Manager agent installer for Windows – registers this computer with an enrollment token
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+$Url = '{url}'
+$admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+if (-not $admin) {{ Write-Host 'Bitte PowerShell als Administrator ausführen' -ForegroundColor Red; return }}
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+if ($Insecure) {{ [Net.ServicePointManager]::ServerCertificateValidationCallback = {{ $true }} }}
+$Base = Join-Path $env:ProgramData 'ITManager'
+New-Item -ItemType Directory -Force -Path $Base | Out-Null
+$agent = Join-Path $Base 'itm-agent.ps1'
+$code = (Invoke-WebRequest -Uri "$Url/api/agent/script?platform=windows" -UseBasicParsing).Content
+if ($code -notmatch '\$VERSION = "') {{ Write-Host 'Agent konnte nicht geladen werden' -ForegroundColor Red; return }}
+[IO.File]::WriteAllText($agent, $code, (New-Object Text.UTF8Encoding $true))
+$args2 = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $agent, '-Enroll', $Url, '-Token', $Token)
+if ($Insecure) {{ $args2 += '-Insecure' }}
+& powershell.exe @args2
+if ($LASTEXITCODE -ne 0) {{ return }}
+$cfg = Join-Path $Base 'agent.json'
+$a = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument ('-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + $agent + '" -Config "' + $cfg + '"')
+$t1 = New-ScheduledTaskTrigger -AtStartup
+$t2 = New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes 5) -RepetitionDuration (New-TimeSpan -Days 3650)
+$s = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Seconds 0) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1)
+Register-ScheduledTask -TaskPath '\ITManager\' -TaskName 'Agent' -Action $a -Trigger $t1,$t2 -Settings $s -User 'SYSTEM' -RunLevel Highest -Force | Out-Null
+Stop-ScheduledTask -TaskPath '\ITManager\' -TaskName 'Agent' -ErrorAction SilentlyContinue
+Start-ScheduledTask -TaskPath '\ITManager\' -TaskName 'Agent'
+Write-Host '>>> IT-Manager-Agent installiert und gestartet (geplante Aufgabe \ITManager\Agent)' -ForegroundColor Green
+"""
 
 
 @router.get("/install.sh", response_class=PlainTextResponse)

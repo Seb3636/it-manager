@@ -41,6 +41,9 @@ def commands(request: Request, token: str) -> dict:
     return {
         "linux": f"curl -fsSL {url}/api/agent/install.sh | sudo sh -s -- {token}",
         "linux_insecure": f"curl -kfsSL {url}/api/agent/install.sh | sudo sh -s -- {token} --insecure",
+        "windows": f"& ([scriptblock]::Create((irm {url}/api/agent/install.ps1))) -Token {token}",
+        "windows_insecure": ("[Net.ServicePointManager]::ServerCertificateValidationCallback = {$true}; "
+                             f"& ([scriptblock]::Create((irm {url}/api/agent/install.ps1))) -Token {token} -Insecure"),
         "server_url": url, "https": url.startswith("https"),
     }
 

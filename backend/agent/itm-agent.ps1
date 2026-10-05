@@ -6,9 +6,10 @@
   itm-agent.ps1 -ScanUpdates          search Windows Update, write cache (runs as SYSTEM task)
   itm-agent.ps1 -InstallUpdates [-SecurityOnly]   download + install pending updates (as SYSTEM)
 #>
-param([switch]$Once, [string]$Config, [switch]$ScanUpdates, [switch]$InstallUpdates, [switch]$SecurityOnly)
+param([switch]$Once, [string]$Config, [switch]$ScanUpdates, [switch]$InstallUpdates, [switch]$SecurityOnly,
+      [string]$Enroll, [string]$Token, [switch]$Insecure)
 
-$VERSION = "1.0.0"
+$VERSION = "1.1.0"
 $ErrorActionPreference = "SilentlyContinue"
 $ProgressPreference = "SilentlyContinue"
 try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}
@@ -168,12 +169,254 @@ function Invoke-InstallUpdates([bool]$securityOnly) {
   $script:rc = [int]($failed -gt 0)
 }
 
+
+# ------------------------------------------------------------------ channel (outbound WebSocket to the server)
+# C# 5 (compiles with the .NET Framework compiler used by Add-Type in Windows PowerShell 5.1)
+$ChannelSource = @'
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Net;
+using System.Net.Security;
+using System.Net.WebSockets;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+using System.Text;
+using System.Threading;
+
+public static class ItmChannel {
+    static string url, token, version; static bool verifyTls, allow;
+    public static string Pin; public static volatile bool Connected; public static volatile string Latest;
+    public static volatile int Interval = 10;
+    static ClientWebSocket ws; static readonly object sendLock = new object();
+    static readonly Dictionary<string, Proc> procs = new Dictionary<string, Proc>();
+    static bool IsWin { get { return Path.DirectorySeparatorChar == '\\'; } }
+
+    public static void Start(string u, string t, bool verify, string pin, bool allowCommands, string ver) {
+        url = u.TrimEnd('/'); token = t; verifyTls = verify; Pin = pin; allow = allowCommands; version = ver;
+        try { ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12; } catch {}
+        ServicePointManager.ServerCertificateValidationCallback = Validate;
+        var th = new Thread(Run); th.IsBackground = true; th.Start();
+    }
+
+    static bool Validate(object s, X509Certificate cert, X509Chain chain, SslPolicyErrors errors) {
+        if (verifyTls) return errors == SslPolicyErrors.None;
+        string fp;
+        using (var sha = SHA256.Create()) fp = BitConverter.ToString(sha.ComputeHash(cert.GetRawCertData())).Replace("-", "").ToLowerInvariant();
+        if (string.IsNullOrEmpty(Pin)) { Pin = fp; return true; }  // trust on first use
+        return Pin == fp;
+    }
+
+    static void Run() {
+        int delay = 2;
+        while (true) {
+            try {
+                ws = new ClientWebSocket();
+                ws.Options.SetRequestHeader("Authorization", "Bearer " + token);
+                ws.Options.KeepAliveInterval = TimeSpan.FromSeconds(20);
+                string wsUrl = (url.StartsWith("https") ? "wss" : "ws") + url.Substring(url.IndexOf(':')) + "/api/agent/ws";
+                ws.ConnectAsync(new Uri(wsUrl), CancellationToken.None).Wait();
+                Send("{\"t\":\"hello\",\"version\":" + J(version) + ",\"platform\":\"windows\",\"allow_commands\":" + (allow ? "true" : "false") + "}");
+                Connected = true; delay = 2;
+                var buf = new byte[65536]; var msg = new MemoryStream();
+                while (ws.State == WebSocketState.Open) {
+                    var r = ws.ReceiveAsync(new ArraySegment<byte>(buf), CancellationToken.None).Result;
+                    if (r.MessageType == WebSocketMessageType.Close) break;
+                    msg.Write(buf, 0, r.Count);
+                    if (r.EndOfMessage) { Handle(Encoding.UTF8.GetString(msg.ToArray())); msg.SetLength(0); }
+                }
+            } catch (Exception e) { Console.Error.WriteLine("channel: " + e.GetBaseException().Message); }
+            Connected = false;
+            lock (procs) { foreach (var p in procs.Values) p.Kill(); procs.Clear(); }
+            try { ws.Dispose(); } catch {}
+            Thread.Sleep(delay * 1000); delay = Math.Min(delay * 2, 60);
+        }
+    }
+
+    public static void Send(string text) {
+        var data = Encoding.UTF8.GetBytes(text);
+        lock (sendLock) { ws.SendAsync(new ArraySegment<byte>(data), WebSocketMessageType.Text, true, CancellationToken.None).Wait(); }
+    }
+
+    public static bool Report(string json) {
+        if (!Connected) return false;
+        try { Send("{\"t\":\"report\",\"data\":" + json + "}"); return true; } catch { Connected = false; return false; }
+    }
+
+    static void Handle(string text) {
+        var m = Json.Parse(text); string t = m.Get("t"), id = m.Get("id");
+        if (t == "welcome") { int i; if (int.TryParse(m.Get("interval"), out i)) Interval = i; Latest = m.Get("agent_version"); return; }
+        if ((t == "spawn" || t == "write") && !allow) {
+            Send(t == "spawn" ? "{\"t\":\"exit\",\"id\":" + id + ",\"code\":126}"
+                              : "{\"t\":\"res\",\"id\":" + id + ",\"ok\":false,\"error\":\"Befehle sind auf diesem Host deaktiviert\"}");
+            return;
+        }
+        if (t == "spawn") { var th = new Thread(() => Spawn(m)); th.IsBackground = true; th.Start(); return; }
+        if (t == "write") { var th = new Thread(() => Write(m)); th.IsBackground = true; th.Start(); return; }
+        Proc p; lock (procs) procs.TryGetValue(id ?? "", out p);
+        if (p == null) return;
+        try {
+            if (t == "stdin") p.Input(Convert.FromBase64String(m.Get("d")));
+            else if (t == "eof") p.Eof();
+            else if (t == "kill") p.Kill();
+        } catch (Exception e) { Console.Error.WriteLine("proc " + id + ": " + e.Message); }
+    }
+
+    static void Write(Json m) {
+        string id = m.Get("id");
+        try {
+            string path = m.Get("path"); string dir = Path.GetDirectoryName(path);
+            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+            string tmp = path + ".itm-tmp";
+            File.WriteAllBytes(tmp, Convert.FromBase64String(m.Get("d") ?? ""));
+            if (File.Exists(path)) File.Delete(path);
+            File.Move(tmp, path);
+            Send("{\"t\":\"res\",\"id\":" + id + ",\"ok\":true}");
+        } catch (Exception e) { Send("{\"t\":\"res\",\"id\":" + id + ",\"ok\":false,\"error\":" + J(e.Message) + "}"); }
+    }
+
+    static void Spawn(Json m) {
+        string id = m.Get("id");
+        Proc p;
+        try { p = new Proc(m.Get("cmd"), m.Get("pty") == "true", m.Get("merge") == "true", id); }
+        catch (Exception e) {
+            Out(id, "e", Encoding.UTF8.GetBytes("start failed: " + e.Message + "\n"));
+            Send("{\"t\":\"exit\",\"id\":" + id + ",\"code\":127}"); return;
+        }
+        lock (procs) procs[id] = p;
+        int code = p.Run();
+        lock (procs) procs.Remove(id);
+        try { Send("{\"t\":\"exit\",\"id\":" + id + ",\"code\":" + code + "}"); } catch {}
+    }
+
+    public static void Out(string id, string stream, byte[] data) {
+        try { Send("{\"t\":\"out\",\"id\":" + id + ",\"s\":\"" + stream + "\",\"d\":\"" + Convert.ToBase64String(data) + "\"}"); } catch {}
+    }
+
+    public static string J(string s) {
+        if (s == null) return "null";
+        var sb = new StringBuilder("\"");
+        foreach (char c in s) {
+            if (c == '"' || c == '\\') sb.Append('\\').Append(c);
+            else if (c < 0x20) sb.AppendFormat("\\u{0:x4}", (int)c);
+            else sb.Append(c);
+        }
+        return sb.Append('"').ToString();
+    }
+
+    public class Proc {
+        Process p; string id; bool pty, merge; StringBuilder line = new StringBuilder();
+        public Proc(string cmd, bool pty, bool merge, string id) {
+            this.id = id; this.pty = pty; this.merge = merge;
+            var si = new ProcessStartInfo();
+            if (pty) {  // no ConPTY: a PowerShell over pipes with a simple line editor (echo, backspace, enter)
+                si.FileName = IsWin ? "powershell.exe" : "/bin/sh";
+                si.Arguments = IsWin ? "-NoLogo -NoProfile -ExecutionPolicy Bypass -Command -" : "-i";
+            } else if (IsWin && cmd.StartsWith("powershell ", StringComparison.OrdinalIgnoreCase)) {
+                si.FileName = "powershell.exe"; si.Arguments = cmd.Substring(11);
+            } else if (IsWin) {
+                si.FileName = "cmd.exe"; si.Arguments = "/d /s /c \"" + cmd + "\"";
+            } else {
+                si.FileName = "/bin/sh"; si.Arguments = "-c \"" + cmd.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"";
+            }
+            si.UseShellExecute = false; si.CreateNoWindow = true;
+            si.RedirectStandardInput = true; si.RedirectStandardOutput = true; si.RedirectStandardError = true;
+            p = Process.Start(si);
+            if (pty) Out(id, "o", Encoding.UTF8.GetBytes("IT-Manager: PowerShell über den Agent (" + Environment.MachineName + ")\r\nPS> "));
+        }
+        void Pump(Stream s, string stream) {
+            var buf = new byte[65536]; int n;
+            while ((n = s.Read(buf, 0, buf.Length)) > 0) {
+                var data = new byte[n]; Array.Copy(buf, data, n);
+                if (pty) data = Encoding.UTF8.GetBytes(Encoding.UTF8.GetString(data).Replace("\r\n", "\n").Replace("\n", "\r\n"));
+                Out(id, merge || pty ? "o" : stream, data);
+            }
+        }
+        public int Run() {
+            var t1 = new Thread(() => Pump(p.StandardOutput.BaseStream, "o"));
+            var t2 = new Thread(() => Pump(p.StandardError.BaseStream, "e"));
+            t1.Start(); t2.Start(); t1.Join(); t2.Join();
+            p.WaitForExit();
+            return p.ExitCode;
+        }
+        public void Input(byte[] data) {
+            if (!pty) { p.StandardInput.BaseStream.Write(data, 0, data.Length); p.StandardInput.BaseStream.Flush(); return; }
+            foreach (char c in Encoding.UTF8.GetString(data)) {
+                if (c == '\r' || c == '\n') {
+                    Out(id, "o", Encoding.UTF8.GetBytes("\r\n"));
+                    var b = Encoding.UTF8.GetBytes(line.ToString() + "\n");
+                    p.StandardInput.BaseStream.Write(b, 0, b.Length); p.StandardInput.BaseStream.Flush();
+                    line.Clear();
+                } else if (c == '\x7f' || c == '\b') {
+                    if (line.Length > 0) { line.Length--; Out(id, "o", Encoding.UTF8.GetBytes("\b \b")); }
+                } else if (c == '\x03') { line.Clear(); Out(id, "o", Encoding.UTF8.GetBytes("^C\r\nPS> ")); }
+                else if (c >= ' ') { line.Append(c); Out(id, "o", Encoding.UTF8.GetBytes(c.ToString())); }
+            }
+        }
+        public void Eof() { p.StandardInput.Close(); }
+        public void Kill() {
+            try {
+                if (IsWin) { var k = Process.Start(new ProcessStartInfo("taskkill", "/T /F /PID " + p.Id) { CreateNoWindow = true, UseShellExecute = false }); k.WaitForExit(10000); }
+                else p.Kill();
+            } catch {}
+        }
+    }
+
+    // minimal parser for the flat JSON objects the server sends
+    public class Json {
+        Dictionary<string, string> d = new Dictionary<string, string>();
+        public string Get(string k) { string v; return d.TryGetValue(k, out v) ? v : null; }
+        public static Json Parse(string s) {
+            var j = new Json(); int i = s.IndexOf('{') + 1;
+            while (i < s.Length) {
+                i = Skip(s, i); if (i >= s.Length || s[i] == '}') break;
+                if (s[i] == ',') { i++; continue; }
+                string key = Str(s, ref i); i = Skip(s, i) + 1; i = Skip(s, i);
+                string val;
+                if (s[i] == '"') val = Str(s, ref i);
+                else { int st = i; while (i < s.Length && s[i] != ',' && s[i] != '}') i++; val = s.Substring(st, i - st).Trim(); if (val == "null") val = null; }
+                j.d[key] = val;
+            }
+            return j;
+        }
+        static int Skip(string s, int i) { while (i < s.Length && char.IsWhiteSpace(s[i])) i++; return i; }
+        static string Str(string s, ref int i) {
+            var sb = new StringBuilder(); i++;
+            while (s[i] != '"') {
+                if (s[i] == '\\') {
+                    i++; char c = s[i];
+                    if (c == 'n') sb.Append('\n'); else if (c == 'r') sb.Append('\r'); else if (c == 't') sb.Append('\t');
+                    else if (c == 'u') { sb.Append((char)Convert.ToInt32(s.Substring(i + 1, 4), 16)); i += 4; }
+                    else sb.Append(c);
+                } else sb.Append(s[i]);
+                i++;
+            }
+            i++; return sb.ToString();
+        }
+    }
+}
+'@
+
+function Save-Config($cfgPath, $cfg) {
+  ($cfg | ConvertTo-Json -Compress) | Set-Content -Path $cfgPath -Encoding UTF8
+  icacls $cfgPath /inheritance:r /grant:r '*S-1-5-18:F' '*S-1-5-32-544:F' | Out-Null
+}
+
 function Invoke-Loop($cfgPath) {
   $cfg = Get-Content $cfgPath -Raw | ConvertFrom-Json
   [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-  if ($cfg.verify_tls -eq $false) { [Net.ServicePointManager]::ServerCertificateValidationCallback = { $true } }
-  $url = $cfg.url.TrimEnd("/") + "/api/agent/report"
   $interval = [int]$cfg.interval; if ($interval -lt 5) { $interval = 10 }
+  $channel = $false
+  if ($cfg.channel -ne $false) {
+    try {
+      if (-not ('ItmChannel' -as [type])) { Add-Type -TypeDefinition $ChannelSource -Language CSharp }
+      $allow = -not ($cfg.allow_commands -eq $false)
+      [ItmChannel]::Start($cfg.url, $cfg.token, ($cfg.verify_tls -ne $false), [string]$cfg.pin, $allow, $VERSION)
+      $channel = $true
+      for ($i = 0; $i -lt 20 -and -not [ItmChannel]::Connected; $i++) { Start-Sleep -Milliseconds 500 }
+    } catch { Write-Error "Kanal nicht verfügbar: $_" }
+  } elseif ($cfg.verify_tls -eq $false) { [Net.ServicePointManager]::ServerCertificateValidationCallback = { $true } }
   $prev = Get-NetBytes
   Start-Sleep -Seconds 1
   while ($true) {
@@ -181,11 +424,18 @@ function Invoke-Loop($cfgPath) {
     try {
       $r = Get-Snapshot $prev
       $prev = $r.net
-      $body = [Text.Encoding]::UTF8.GetBytes(($r.snap | ConvertTo-Json -Depth 6 -Compress))
-      $resp = Invoke-RestMethod -Uri $url -Method Post -Body $body -ContentType "application/json; charset=utf-8" `
-        -Headers @{ Authorization = "Bearer $($cfg.token)" } -TimeoutSec 20 -UseBasicParsing
-      if ($resp.interval) { $interval = [int]$resp.interval }
-      if ($resp.agent_version -and $resp.agent_version -ne $VERSION -and $cfg.auto_update -ne $false) {
+      $json = $r.snap | ConvertTo-Json -Depth 6 -Compress
+      $latest = $null
+      if ($channel -and [ItmChannel]::Report($json)) {
+        $interval = [ItmChannel]::Interval; $latest = [ItmChannel]::Latest
+        if ([ItmChannel]::Pin -and [ItmChannel]::Pin -ne $cfg.pin) { $cfg | Add-Member -Force pin ([ItmChannel]::Pin); Save-Config $cfgPath $cfg }
+      } else {
+        $resp = Invoke-RestMethod -Uri ($cfg.url.TrimEnd("/") + "/api/agent/report") -Method Post -Body ([Text.Encoding]::UTF8.GetBytes($json)) `
+          -ContentType "application/json; charset=utf-8" -Headers @{ Authorization = "Bearer $($cfg.token)" } -TimeoutSec 20 -UseBasicParsing
+        if ($resp.interval) { $interval = [int]$resp.interval }
+        $latest = $resp.agent_version
+      }
+      if ($latest -and $latest -ne $VERSION -and $cfg.auto_update -ne $false) {
         # self-update: fetch the new script, replace it and exit – the scheduled task restarts the agent
         $new = Invoke-WebRequest -Uri ($cfg.url.TrimEnd("/") + "/api/agent/script?platform=windows") -UseBasicParsing -TimeoutSec 30
         if ($new.Content -match '\$VERSION = "') {
@@ -199,6 +449,29 @@ function Invoke-Loop($cfgPath) {
   }
 }
 
+function Invoke-Enroll($url, $token, [bool]$insecure) {
+  [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+  if ($insecure) { [Net.ServicePointManager]::ServerCertificateValidationCallback = { $true } }
+  $os = Get-CimInstance Win32_OperatingSystem
+  $ip = (Get-NetIPConfiguration | Where-Object { $_.IPv4DefaultGateway } | Select-Object -First 1).IPv4Address.IPAddress
+  $body = @{ token = $token; hostname = $env:COMPUTERNAME; fqdn = ([Net.Dns]::GetHostEntry($env:COMPUTERNAME)).HostName
+             machine_id = (Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Cryptography").MachineGuid; platform = "windows"
+             os = $os.Caption; ip = $ip; version = $VERSION } | ConvertTo-Json
+  try {
+    $r = Invoke-RestMethod -Uri ($url.TrimEnd("/") + "/api/agent/enroll") -Method Post -Body ([Text.Encoding]::UTF8.GetBytes($body)) `
+      -ContentType "application/json; charset=utf-8" -UseBasicParsing -TimeoutSec 30
+  } catch {
+    $msg = $_.ErrorDetails.Message; try { $msg = ($msg | ConvertFrom-Json).detail } catch {}
+    Write-Host "Registrierung fehlgeschlagen: $msg" -ForegroundColor Red; exit 2
+  }
+  New-Item -ItemType Directory -Force -Path $Base | Out-Null
+  $cfg = [pscustomobject]@{ url = $url.TrimEnd("/"); token = $r.agent_token; interval = $r.interval; verify_tls = -not $insecure
+                            channel = $true; allow_commands = -not $r.monitor_only; auto_update = $true }
+  Save-Config (Join-Path $Base "agent.json") $cfg
+  $note = if ($r.pending) { " – wartet auf Freigabe im IT-Manager" } else { "" }
+  Write-Host "Registriert als $($r.name) (Host $($r.host_id))$note" -ForegroundColor Green
+}
+
 if ($ScanUpdates) {
   $r = Invoke-ScanUpdates
   if ($r.error) { Write-Output "Fehler bei der Suche: $($r.error)"; exit 1 }
@@ -207,6 +480,7 @@ if ($ScanUpdates) {
   exit 0
 }
 if ($InstallUpdates) { $script:rc = 1; Invoke-InstallUpdates $SecurityOnly.IsPresent; exit $script:rc }
+if ($Enroll) { Invoke-Enroll $Enroll $Token $Insecure.IsPresent; exit 0 }
 if ($Config) { Invoke-Loop $Config; exit 0 }
 # default / -Once: two network samples one second apart
 $n = Get-NetBytes

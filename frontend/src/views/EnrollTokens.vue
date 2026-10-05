@@ -86,13 +86,19 @@ const stateClass = s => ({ aktiv: 'ok', aufgebraucht: '', abgelaufen: '', widerr
     <div class="field"><span>Linux (als root bzw. mit sudo ausführen)</span>
       <div class="row" style="flex-wrap:nowrap"><pre class="small" style="flex:1;margin:0;white-space:pre-wrap;word-break:break-all">{{ created.commands.linux }}</pre>
         <button @click="copy(created.commands.linux)">Kopieren</button></div></div>
-    <div v-if="created.commands.https" class="field mt"><span>Bei selbstsigniertem Zertifikat (Zertifikat wird bei der Registrierung festgenagelt)</span>
+    <div class="field mt"><span>Windows (PowerShell als Administrator, Windows 10/11 bzw. Server 2016+)</span>
+      <div class="row" style="flex-wrap:nowrap"><pre class="small" style="flex:1;margin:0;white-space:pre-wrap;word-break:break-all">{{ created.commands.windows }}</pre>
+        <button @click="copy(created.commands.windows)">Kopieren</button></div></div>
+    <details v-if="created.commands.https" class="mt small"><summary>Bei selbstsigniertem Zertifikat des Servers</summary>
+      <p class="hint">Das Zertifikat wird bei der Registrierung festgenagelt (spätere Änderungen werden abgelehnt).</p>
       <div class="row" style="flex-wrap:nowrap"><pre class="small" style="flex:1;margin:0;white-space:pre-wrap;word-break:break-all">{{ created.commands.linux_insecure }}</pre>
-        <button @click="copy(created.commands.linux_insecure)">Kopieren</button></div></div>
+        <button @click="copy(created.commands.linux_insecure)">Kopieren</button></div>
+      <div class="row mt" style="flex-wrap:nowrap"><pre class="small" style="flex:1;margin:0;white-space:pre-wrap;word-break:break-all">{{ created.commands.windows_insecure }}</pre>
+        <button @click="copy(created.commands.windows_insecure)">Kopieren</button></div></details>
     <div class="field mt"><span>Token</span>
       <div class="row" style="flex-wrap:nowrap"><code style="flex:1">{{ created.token }}</code><button @click="copy(created.token)">Kopieren</button></div></div>
     <p class="hint">Die Hosts müssen <span class="mono">{{ created.commands.server_url }}</span> erreichen (Einstellung „URL, unter der Agenten den Server erreichen“).
-      Benötigt python3 (wird bei Bedarf installiert) und systemd. Windows-Hosts folgen.</p>
+      Linux: benötigt python3 (wird bei Bedarf installiert) und systemd. Windows: läuft als geplante Aufgabe unter SYSTEM, ohne Zusatzsoftware.</p>
     <template #foot><button class="primary" @click="created = null">Fertig</button></template>
   </Modal>
 </template>
