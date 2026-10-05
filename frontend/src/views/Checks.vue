@@ -150,7 +150,8 @@ const fmt = fmtValue
             <option value="ignore">ignorieren – nur Schwellwerte zählen</option></select></label>
           <label class="field"><span>Wert aus Ausgabe (Regex, optional)</span><input v-model="edit.config.value_regex" class="mono" placeholder="z.B. used=(\d+)" /></label>
         </div>
-        <span class="hint">Ohne Regex wird ein Wert erkannt, wenn die Ausgabe nur aus einer Zahl besteht oder Nagios-Perfdata enthält (<code>text | wert=12;…</code>).</span>
+        <span class="hint">Ohne Regex wird ein Wert erkannt, wenn die Ausgabe nur aus einer Zahl besteht oder Nagios-Perfdata enthält (<code>text | wert=12;…</code>).
+          Skripte mit Shebang (<code>#!/bin/bash</code>, <code>#!/usr/bin/env python3</code>) laufen mit diesem Interpreter.</span>
       </template>
       <label v-if="edit.type === 'service'" class="field"><span>systemd-Unit</span><input v-model="edit.config.unit" placeholder="nginx.service" /></label>
       <div v-if="edit.type === 'process'" class="form two">
@@ -182,7 +183,7 @@ const fmt = fmtValue
       <fieldset v-if="hasValue" class="card" style="padding:10px 12px">
         <div class="hint" style="margin-bottom:6px">Schwellwerte für den Messwert (optional){{ edit.type === 'http' || edit.type === 'tcp' ? ' – Wert ist die Antwortzeit' : '' }}</div>
         <div class="form" style="grid-template-columns:repeat(4,1fr);display:grid;gap:10px">
-          <label class="field"><span>Einheit</span><input v-model="edit.unit" placeholder="%, ms, GB …" /></label>
+          <label class="field"><span>Einheit (nur Anzeige)</span><input v-model="edit.unit" placeholder="%, ms, GB, Fehler …" /></label>
           <label class="field"><span>Schlecht wenn</span><select v-model="edit.compare"><option value="gt">größer als</option><option value="lt">kleiner als</option></select></label>
           <label class="field"><span>Warnung</span><input v-model.number="edit.warn" type="number" step="any" /></label>
           <label class="field"><span>Kritisch</span><input v-model.number="edit.crit" type="number" step="any" /></label>

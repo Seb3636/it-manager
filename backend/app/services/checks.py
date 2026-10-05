@@ -90,7 +90,15 @@ def _extract_value(check: HostCheck, out: str) -> float | None:
 def _ssh_command(check: HostCheck, host: Host) -> str:
     cfg = check.config or {}
     if check.type == "command":
-        return _fill(cfg.get("command", ""), host)
+        cmd = _fill(cfg.get("command", ""), host)
+        if cmd.startswith("#!"):
+            # whole script with shebang: run it with that interpreter (the remote shell is sh/dash, not bash)
+            parts = cmd.splitlines()[0][2:].split()
+            if parts and parts[0].endswith("/env") and len(parts) > 1:
+                parts = parts[1:]
+            if parts:
+                return f"{' '.join(shlex.quote(p) for p in parts)} -c {shlex.quote(cmd)}"
+        return cmd
     if check.type == "service":
         return f"systemctl is-active {shlex.quote(cfg.get('unit', ''))} 2>&1"
     if check.type == "process":
@@ -145,6 +153,8 @@ def _judge_ssh(check: HostCheck, r) -> tuple[str, float | None, str]:
         else:
             st = "ok"
         text = (out.split("|", 1)[0].strip() if "|" in out else out) or err
+        if value is None and (check.warn is not None or check.crit is not None):
+            text = f"{text}\n– kein Messwert erkannt, Schwellwerte nicht geprüft (Wert per Regex oder Perfdata ausgeben)"
         return _worst(st, _threshold(check, value)), value, text
     if check.type == "service":
         state = out.splitlines()[-1] if out else "unbekannt"
