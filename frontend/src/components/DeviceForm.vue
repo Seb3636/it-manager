@@ -7,7 +7,7 @@ import Modal from './Modal.vue'
 import TagInput from './TagInput.vue'
 
 // preset: open the form for a new device with a vendor type preselected (sophos | proxmox | unifi)
-const props = defineProps({ device: Object, preset: String })
+const props = defineProps({ device: Object, preset: String, presetHost: Object }) // presetHost: integration runs on this host
 const emit = defineEmits(['close', 'saved'])
 const d = props.device
 const kinds = ref({})
@@ -32,7 +32,13 @@ const form = ref({
   fritz_user: d?.integration === 'fritzbox' ? d.integration_config?.user || '' : '', fritz_password: '',
   fritz_tls: d?.integration === 'fritzbox' && !!d.integration_config?.tls,
   probe_host_id: d?.probe_host_id ?? null,
+  host_id: d?.host_id ?? props.presetHost?.id ?? null,
 })
+if (!d && props.presetHost) {
+  form.value.name = props.presetHost.name
+  form.value.address = props.presetHost.address
+}
+const allHosts = ref([])
 const probes = ref([])
 if (d?.integration === 'sophos') form.value.sophos_url = d.integration_config?.url || ''
 else form.value.sophos_url = ''
@@ -63,7 +69,9 @@ const apiSource = ref(d?.integration === 'sophos' ? 'keep' : 'target')
 
 onMounted(async () => {
   kinds.value = (await get('/network/meta')).kinds
-  probes.value = (await get('/hosts', { silent: true }).catch(() => [])).filter(h => h.agent_connected || h.id === form.value.probe_host_id)
+  allHosts.value = await get('/hosts', { silent: true }).catch(() => [])
+  probes.value = allHosts.value.filter(h => h.agent_connected || h.id === form.value.probe_host_id)
+  if (!d && props.presetHost && props.preset === 'unifi' && !form.value.unifi_url) form.value.unifi_url = `https://${props.presetHost.address}:8443`
   if (can('operator')) creds.value = await get('/network/credentials')
   if (!d && creds.value.length) form.value.credential_id = creds.value[0].id
   if (can('admin')) sophosTargets.value = await get('/network/sophos-targets', { silent: true }).catch(() => [])
@@ -186,6 +194,15 @@ async function save() {
           <label class="check full"><input v-model="form.unifi_verify_tls" type="checkbox" /> TLS-Zertifikat prüfen</label>
         </div>
         <p class="hint">In UniFi Network: <em>Einstellungen → Control Plane → Integrationen</em> einen API-Key erstellen (Network ≥ 9.0). Mehrere Sites = je ein Gerät anlegen.</p>
+      </fieldset>
+      <fieldset v-if="isUnifi || isProxmox" class="block">
+        <legend>Läuft auf Host <span class="muted small">– optional</span></legend>
+        <select v-model="form.host_id">
+          <option :value="null">– eigenständiges Netzwerkgerät –</option>
+          <option v-for="h in allHosts.filter(x => x.platform !== 'windows')" :key="h.id" :value="h.id">{{ h.name }} ({{ h.address }})</option>
+        </select>
+        <p class="hint">Mit Host erscheint die {{ isUnifi ? 'Site' : 'Proxmox-Übersicht' }} als Reiter im Host statt als eigenes Netzwerkgerät
+          (z.B. selbst gehosteter UniFi-Controller auf einem Linux-Server). Bei Hosts mit Agent-Kanal läuft die API über den Agent.</p>
       </fieldset>
 
       <!-- FRITZ!Box -->

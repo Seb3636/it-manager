@@ -134,6 +134,7 @@ class DeviceIn(BaseModel):
     unifi_site: str | None = None
     unifi_verify_tls: bool = False
     probe_host_id: int | None = None  # poll through the agent of this host
+    host_id: int | None = None  # integration runs on this host (UniFi/Proxmox) – shown as a tab there
     # AVM FRITZ!Box (TR-064)
     fritz_user: str | None = None
     fritz_password: str | None = None
@@ -158,6 +159,17 @@ def _apply(d: NetworkDevice, data: DeviceIn):
             if not ph or not ph.agent_token_hash:
                 raise HTTPException(400, "Sonde: Host ohne Agent")
     d.probe_host_id = data.probe_host_id or None
+    if data.integration in ("unifi", "proxmox") and data.host_id:
+        with session() as db:
+            owner = db.get(Host, data.host_id)
+            if not owner:
+                raise HTTPException(400, "Host nicht gefunden")
+            # host only reachable through its agent: talk to the API through that agent
+            if (owner.transport or "ssh") == "agent" and not d.probe_host_id:
+                d.probe_host_id = owner.id
+        d.host_id = data.host_id
+    else:
+        d.host_id = None
     d.interval = max(15 if data.method == "ping" else 30, min(data.interval, 3600))
     if data.integration not in (None, "", *network.INTEGRATIONS):
         raise HTTPException(400, "Unbekannte Integration")

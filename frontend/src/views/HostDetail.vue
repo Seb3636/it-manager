@@ -12,6 +12,8 @@ import TagInput from '../components/TagInput.vue'
 import Terminal from '../components/Terminal.vue'
 import ConnectedTo from '../components/ConnectedTo.vue'
 import ProxmoxView from '../components/ProxmoxView.vue'
+import UnifiView from '../components/UnifiView.vue'
+import DeviceForm from '../components/DeviceForm.vue'
 import { can, showRun, store, toast } from '../store'
 import { ago, bytes, duration, fmtValue, rate } from '../utils'
 
@@ -198,6 +200,29 @@ async function savePve() {
   toast('Proxmox-API gespeichert – Daten kommen in wenigen Sekunden', 'success')
   setTimeout(async () => { await loadPve(); if (pve.value) tab.value = 'proxmox' }, 4000)
 }
+// UniFi sites whose Network application runs on this host (tab per site)
+const unifis = ref([]) // full device objects
+const unifiForm = ref(null) // { device } | { preset }
+async function loadUnifi() {
+  const linked = (host.value?.linked || []).filter(l => l.integration === 'unifi')
+  unifis.value = await Promise.all(linked.map(l => get(`/network/devices/${l.device_id}`)))
+}
+watch(() => (host.value?.linked || []).map(l => l.device_id).join(','), loadUnifi)
+watch(() => unifis.value.map(u => store.netdevs?.[u.id]?.last_seen).join(','), (n, o) => { if (o && n !== o) loadUnifi() })
+async function unifiSaved() {
+  unifiForm.value = null
+  await load()
+  await loadUnifi()
+  const last = unifis.value[unifis.value.length - 1]
+  if (last) tab.value = `unifi${last.id}`
+}
+async function removeUnifi(u) {
+  if (!confirm(`UniFi-Site „${u.unifi?.site || u.name}“ von diesem Host entfernen?`)) return
+  await del(`/network/devices/${u.id}`)
+  await load()
+  if (tab.value === `unifi${u.id}`) tab.value = 'overview'
+}
+
 async function removePve() {
   if (!confirm('Proxmox-API von diesem Host entfernen? Die Proxmox-Übersicht und ihre Alarme entfallen.')) return
   await del(`/hosts/${props.id}/proxmox`)
@@ -229,7 +254,8 @@ const fmtVal = fmtValue
 const histUptime = computed(() => checkHist.value.length ? Math.round(checkHist.value.filter(h => h.status === 'ok').length / checkHist.value.length * 1000) / 10 : null)
 
 const tabs = computed(() => [
-  ['overview', 'Übersicht'], ...(pve.value ? [['proxmox', 'Proxmox']] : []), ['checks', `Checks${checkRows.value.length ? ` (${checkRows.value.length})` : ''}`],
+  ['overview', 'Übersicht'], ...(pve.value ? [['proxmox', 'Proxmox']] : []),
+  ...unifis.value.map(u => [`unifi${u.id}`, unifis.value.length > 1 ? `UniFi · ${u.unifi?.site || u.name}` : 'UniFi']), ['checks', `Checks${checkRows.value.length ? ` (${checkRows.value.length})` : ''}`],
   ...(isWin.value && !containers.value.length ? [] : [['docker', `Docker (${containers.value.length})`]]),
   ...(can('operator') ? [['services', 'Dienste'], ['logs', isWin.value ? 'Ereignisanzeige' : 'Logs'], ['updates', 'Updates'],
     ['exec', isWin.value ? 'PowerShell' : 'Befehl'], ['terminal', 'Terminal']] : []),
@@ -331,6 +357,10 @@ const tabs = computed(() => [
     <!-- PROXMOX -->
     <template v-if="tab === 'proxmox' && pve">
       <ProxmoxView :dev="pve" embedded @changed="loadPve" @edit="tab = 'settings'; openPve()" />
+    </template>
+
+    <template v-for="u in unifis" :key="u.id">
+      <UnifiView v-if="tab === `unifi${u.id}`" :dev="u" embedded @changed="loadUnifi" @edit="unifiForm = { device: u }" />
     </template>
 
     <!-- CHECKS -->
@@ -575,6 +605,16 @@ const tabs = computed(() => [
               <span v-if="pve" class="badge" :class="pve.proxmox?.api_ok ? 'ok' : 'crit'" :title="pve.proxmox?.api_error">{{ pve.proxmox?.api_ok ? 'verbunden' : 'API-Fehler' }}</span>
             </div>
           </div>
+          <div class="card">
+            <h2>UniFi Network</h2>
+            <p class="muted small">Läuft auf diesem Host die UniFi-Network-Anwendung (z.B. Docker/Linux), erscheint jede verbundene Site als eigener Reiter.</p>
+            <div v-for="u in unifis" :key="u.id" class="row small mb">
+              <span class="badge" :class="u.unifi?.api_ok ? 'ok' : 'crit'" :title="u.unifi?.api_error">{{ u.unifi?.site || u.name }}</span>
+              <button class="sm" @click="unifiForm = { device: u }">Bearbeiten</button>
+              <button class="sm danger" @click="removeUnifi(u)">✕</button>
+            </div>
+            <button :class="unifis.length ? '' : 'primary'" @click="unifiForm = { preset: true }">{{ unifis.length ? '+ weitere Site' : 'UniFi-Site verbinden' }}</button>
+          </div>
           <div v-if="host.transport !== 'agent'" class="card">
             <h2>SSH</h2>
             <p class="small">Host-Key: <span class="mono">{{ host.host_key || 'noch nicht bekannt' }}</span></p>
@@ -588,6 +628,8 @@ const tabs = computed(() => [
       </div>
     </template>
 
+    <DeviceForm v-if="unifiForm" :device="unifiForm.device" :preset="unifiForm.preset ? 'unifi' : undefined"
+      :preset-host="unifiForm.preset ? host : undefined" @close="unifiForm = null" @saved="unifiSaved" />
     <Modal v-if="pveForm" title="Proxmox-API" @close="pveForm = null">
       <form class="form" @submit.prevent="savePve">
         <label v-if="pveTargets.length" class="field"><span>Aus Zertifikats-Verteilziel übernehmen (optional)</span>

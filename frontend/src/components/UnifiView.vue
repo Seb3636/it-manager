@@ -7,7 +7,7 @@ import { can, on } from '../store'
 import { ago, duration, ms } from '../utils'
 import Bar from './Bar.vue'
 
-const props = defineProps({ dev: Object })
+const props = defineProps({ dev: Object, embedded: Boolean }) // embedded: tab inside a host
 const emit = defineEmits(['changed', 'edit', 'remove'])
 
 const ui = computed(() => props.dev.snapshot?.unifi || {})
@@ -53,7 +53,14 @@ const typeLabel = { WIRELESS: 'WLAN', WIRED: 'LAN', VPN: 'VPN', TELEPORT: 'Telep
 
 <template>
   <!-- HERO -->
-  <div class="card hero mb">
+  <div v-if="embedded" class="row mb">
+    <span class="badge" :class="sum.api_ok ? 'ok' : 'crit'" :title="sum.api_error">UniFi-API {{ sum.api_ok ? '✓' : '✕' }}</span>
+    <span class="muted small">Network {{ sum.version || '' }} · Site {{ sum.site || '?' }} · {{ dev.integration_config?.url }} · aktualisiert {{ ago(dev.last_seen) }}</span>
+    <div class="spacer"></div>
+    <RefreshButton :action="refresh" label="Aktualisieren" />
+    <button v-if="can('admin')" @click="emit('edit')">✎ API-Zugang</button>
+  </div>
+  <div v-else class="card hero mb">
     <div class="hero-main">
       <div class="hero-icon" :class="sum.api_ok ? 'online' : 'offline'">📶</div>
       <div style="min-width:0">
@@ -154,7 +161,7 @@ const typeLabel = { WIRELESS: 'WLAN', WIRED: 'LAN', VPN: 'VPN', TELEPORT: 'Telep
     </template>
   </div>
 
-  <div v-if="can('admin')" class="row"><button class="danger" @click="emit('remove')">Verbindung entfernen</button></div>
+  <div v-if="can('admin') && !embedded" class="row"><button class="danger" @click="emit('remove')">Verbindung entfernen</button></div>
 </template>
 
 <style scoped>

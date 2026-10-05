@@ -53,6 +53,21 @@ def _pve_summary(host_id: int) -> dict | None:
         return {"device_id": d.id, "api_ok": s["api_ok"], "guests_running": s["guests_running"], "guests_total": s["guests_total"]}
 
 
+def _linked(host_id: int) -> list[dict]:
+    """Integrations that run on this host (shown as tabs there)."""
+    from ..models import NetworkDevice
+    with session() as db:
+        devs = db.scalars(select(NetworkDevice).where(NetworkDevice.host_id == host_id).order_by(NetworkDevice.id)).all()
+        out = []
+        for d in devs:
+            label = {"proxmox": "Proxmox", "unifi": "UniFi"}.get(d.integration or "", d.name)
+            if d.integration == "unifi":
+                site = ((((d.snapshot or {}).get("unifi") or {}).get("api") or {}).get("site") or {}).get("name")
+                label = f"UniFi{' · ' + site if site else ''}"
+            out.append({"device_id": d.id, "integration": d.integration, "label": label})
+        return out
+
+
 def _agent_connected(host_id: int) -> bool:
     from .agentlink import is_connected
     return is_connected(host_id)
@@ -66,7 +81,7 @@ def host_summary(h: Host) -> dict:
         "id": h.id, "name": h.name, "address": h.address, "status": h.status, "tags": h.tags or [],
         "monitor_mode": h.monitor_mode, "last_seen": h.last_seen, "last_error": h.last_error,
         "platform": h.platform or "linux", "transport": h.transport or "ssh",
-        "agent_connected": _agent_connected(h.id), "proxmox": _pve_summary(h.id), "approved": h.approved is not False, "monitor_only": bool(h.monitor_only),
+        "agent_connected": _agent_connected(h.id), "proxmox": _pve_summary(h.id), "linked": _linked(h.id), "approved": h.approved is not False, "monitor_only": bool(h.monitor_only),
         "os": s.get("os"), "cpu": s.get("cpu"), "mem": (s.get("mem") or {}).get("percent"),
         "disk": max((d["percent"] for d in disks), default=None), "load": (s.get("load") or [None])[0],
         "uptime": s.get("uptime"), "net": s.get("net"),
