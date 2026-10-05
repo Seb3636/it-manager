@@ -19,6 +19,7 @@ const DEFAULTS = {
 }
 const SECRETS = { sophos: ['password'], proxmox: ['token_secret'], webhook: ['auth_header'], sftp: [], windows: ['pfx_password'] }
 const winHosts = () => hosts.value.filter(h => h.platform === 'windows')
+const pveHosts = () => hosts.value.filter(h => h.proxmox)
 
 async function load() { items.value = await get('/targets'); hosts.value = await get('/hosts') }
 onMounted(load)
@@ -26,7 +27,7 @@ onMounted(load)
 function open(t) {
   edit.value = t ? { ...t, config: { ...t.config }, secrets: {} } : { name: '', type: 'sftp', host_id: null, config: { ...DEFAULTS.sftp }, secrets: {} }
 }
-function changeType() { edit.value.config = { ...DEFAULTS[edit.value.type] } }
+function changeType() { edit.value.config = { ...DEFAULTS[edit.value.type] }; edit.value.host_id = null }
 async function save() {
   const d = edit.value
   d.id ? await put(`/targets/${d.id}`, d) : await post('/targets', d)
@@ -53,7 +54,8 @@ const hostName = id => hosts.value.find(h => h.id === id)?.name
         <td><strong>{{ t.name }}</strong></td>
         <td><span class="badge">{{ TYPES[t.type] }}</span></td>
         <td class="small mono">{{ t.type === 'sftp' ? `${hostName(t.host_id) || '?'}:${t.config.directory || ''}`
-          : t.type === 'windows' ? [hostName(t.host_id) || '?', t.config.iis_site && `IIS ${t.config.iis_site}`, t.config.rdp && 'RDP', t.config.directory].filter(Boolean).join(' · ') : t.config.url }}</td>
+          : t.type === 'windows' ? [hostName(t.host_id) || '?', t.config.iis_site && `IIS ${t.config.iis_site}`, t.config.rdp && 'RDP', t.config.directory].filter(Boolean).join(' · ')
+          : t.type === 'proxmox' && t.host_id ? `Host ${hostName(t.host_id) || '?'}${t.config.node ? ' · ' + t.config.node : ' · alle Nodes'}` : t.config.url }}</td>
         <td class="right nowrap" v-if="can('admin')"><button class="sm" @click="open(t)">Bearbeiten</button> <button class="sm danger" @click="remove(t)">Löschen</button></td>
       </tr>
       <tr v-if="!items.length"><td colspan="4" class="empty">Noch keine Ziele</td></tr>
@@ -108,11 +110,17 @@ const hostName = id => hosts.value.find(h => h.id === id)?.name
       </template>
 
       <template v-if="edit.type === 'proxmox'">
-        <label class="field full"><span>URL</span><input v-model="edit.config.url" class="mono" /></label>
-        <label class="field"><span>Node(s), kommagetrennt</span><input v-model="edit.config.node" /></label>
-        <label class="field"><span>API-Token-ID</span><input v-model="edit.config.token_id" class="mono" placeholder="root@pam!itm" /></label>
-        <label class="field full"><span>Token-Secret{{ edit.secret_keys?.includes('token_secret') ? ' (gesetzt)' : '' }}</span><input v-model="edit.secrets.token_secret" type="password" /></label>
-        <label class="check full"><input v-model="edit.config.verify_tls" type="checkbox" /> TLS prüfen</label>
+        <label class="field full"><span>Proxmox-Server</span>
+          <select v-model="edit.host_id" @change="edit.host_id && edit.config.node === 'pve' && (edit.config.node = '')"><option :value="null">– manuell (URL & Token eingeben) –</option>
+            <option v-for="h in pveHosts()" :key="h.id" :value="h.id">{{ h.name }} ({{ h.address }}) – Proxmox-Host</option></select>
+          <span class="hint">Proxmox-Hosts verwenden den dort eingerichteten API-Zugang (auch über den Agent-Kanal).</span></label>
+        <template v-if="!edit.host_id">
+          <label class="field full"><span>URL</span><input v-model="edit.config.url" class="mono" /></label>
+          <label class="field"><span>API-Token-ID</span><input v-model="edit.config.token_id" class="mono" placeholder="root@pam!itm" /></label>
+          <label class="field"><span>Token-Secret{{ edit.secret_keys?.includes('token_secret') ? ' (gesetzt)' : '' }}</span><input v-model="edit.secrets.token_secret" type="password" /></label>
+          <label class="check full"><input v-model="edit.config.verify_tls" type="checkbox" /> TLS prüfen</label>
+        </template>
+        <label class="field full"><span>Node(s), kommagetrennt{{ edit.host_id ? ' – leer = alle Nodes des Clusters' : '' }}</span><input v-model="edit.config.node" /></label>
         <p class="hint full">Token benötigt die Berechtigung <code>Sys.Modify</code> auf /nodes/&lt;node&gt;. pveproxy wird automatisch neu gestartet.</p>
       </template>
 

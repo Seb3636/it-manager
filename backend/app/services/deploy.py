@@ -159,9 +159,27 @@ async def deploy_sophos(target: DeployTarget, cert: Certificate, mat: dict, opts
 
 # ---------------------------------------------------------------- Proxmox VE
 async def deploy_proxmox(target: DeployTarget, cert: Certificate, mat: dict, opts: dict) -> str:
-    cfg, sec = target.config or {}, decrypt_json(target.secrets)
-    headers = {"Authorization": f"PVEAPIToken={cfg.get('token_id')}={sec.get('token_secret')}"}
+    cfg, sec = dict(target.config or {}), decrypt_json(target.secrets)
     nodes = [n.strip() for n in (opts.get("node") or cfg.get("node") or "").split(",") if n.strip()]
+    if target.host_id:  # a Proxmox host in IT-Manager: use the API access configured there
+        from sqlalchemy import select as _select
+        from ..models import NetworkDevice
+        with session() as db:
+            dev = db.scalar(_select(NetworkDevice).where(NetworkDevice.host_id == target.host_id,
+                                                         NetworkDevice.integration == "proxmox"))
+            host = db.get(Host, target.host_id)
+        if not dev:
+            raise DeployError(f"Am Host {host.name if host else target.host_id} ist keine Proxmox-API eingerichtet")
+        icfg = dev.integration_config or {}
+        cfg.update(url=icfg.get("url"), token_id=icfg.get("token_id"), verify_tls=icfg.get("verify_tls", False))
+        sec = {"token_secret": decrypt_json(dev.secrets).get("pve_token_secret")}
+        if dev.probe_host_id:  # host behind its agent channel
+            from . import probe
+            cfg["url"], cfg["verify_tls"] = await probe.rewrite_url(dev.probe_host_id, cfg["url"]), False
+        if not nodes:  # all online nodes of the cluster
+            nodes = [n["name"] for n in (((dev.snapshot or {}).get("proxmox") or {}).get("api") or {}).get("nodes", [])
+                     if n.get("online")]
+    headers = {"Authorization": f"PVEAPIToken={cfg.get('token_id')}={sec.get('token_secret')}"}
     if not nodes:
         raise DeployError("Kein Proxmox-Node angegeben")
     out = []
@@ -169,6 +187,8 @@ async def deploy_proxmox(target: DeployTarget, cert: Certificate, mat: dict, opt
         for node in nodes:
             r = await c.post(f"{cfg['url'].rstrip('/')}/api2/json/nodes/{node}/certificates/custom",
                              data={"certificates": mat["fullchain"], "key": mat["key"], "force": 1, "restart": 1})
+            if r.status_code == 403:
+                raise DeployError(f"Proxmox {node}: keine Berechtigung – das API-Token braucht Sys.Modify auf /nodes/{node}")
             if r.status_code >= 400:
                 raise DeployError(f"Proxmox {node}: HTTP {r.status_code} {r.text[:300]}")
             out.append(f"{node}: OK")
