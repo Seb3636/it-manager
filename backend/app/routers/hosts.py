@@ -190,6 +190,8 @@ async def delete_host(hid: int, db: Session = Depends(get_db), user=Depends(requ
     h = _host(db, hid)
     from ..models import PortLink
     db.query(PortLink).filter(PortLink.target_type == "host", PortLink.target_id == hid).delete()
+    from ..models import NetworkDevice
+    db.query(NetworkDevice).filter(NetworkDevice.host_id == hid).delete()
     from ..services import agentlink
     link = agentlink.links.pop(hid, None)
     if link:
@@ -551,3 +553,58 @@ async def terminal(ws: WebSocket, hid: int):
         task.cancel()
         proc.close()
         conn.close()
+
+
+# ------------------------------------------------------------------ Proxmox API of a host (tab "Proxmox")
+class HostProxmoxIn(BaseModel):
+    pve_url: str | None = None
+    pve_token_id: str | None = None
+    pve_token_secret: str | None = None
+    pve_verify_tls: bool = False
+    pve_from_target: int | None = None
+
+
+def _pve_device(db, hid: int):
+    from ..models import NetworkDevice
+    return db.scalar(select(NetworkDevice).where(NetworkDevice.host_id == hid, NetworkDevice.integration == "proxmox"))
+
+
+@router.get("/hosts/{hid}/proxmox")
+def host_proxmox(hid: int, db: Session = Depends(get_db), _=Depends(current_user)):
+    d = _pve_device(db, hid)
+    return {"device_id": d.id} if d else None
+
+
+@router.put("/hosts/{hid}/proxmox")
+async def set_host_proxmox(hid: int, data: HostProxmoxIn, db: Session = Depends(get_db), user=Depends(require("admin"))):
+    from ..models import NetworkDevice
+    from ..services import network
+    from .network import DeviceIn, _apply
+    h = _host(db, hid)
+    d = _pve_device(db, hid) or NetworkDevice(host_id=hid)
+    via_agent = (h.transport or "ssh") == "agent"
+    body = DeviceIn(name=h.name, address=h.address, kind="hypervisor", method="ping", interval=60, tags=h.tags or [],
+                    integration="proxmox", pve_url=(data.pve_url or f"https://{h.address}:8006").strip(),
+                    pve_token_id=data.pve_token_id, pve_token_secret=data.pve_token_secret,
+                    pve_verify_tls=data.pve_verify_tls, pve_from_target=data.pve_from_target,
+                    probe_host_id=hid if via_agent else None)
+    if d.id and not data.pve_token_id and not data.pve_from_target:
+        body.pve_token_id = (d.integration_config or {}).get("token_id")
+    _apply(d, body)
+    d.host_id = hid
+    if not d.id:
+        db.add(d)
+    db.commit()
+    audit(user, "host_proxmox_set", h.name)
+    asyncio.create_task(network.poll(d.id))
+    return {"device_id": d.id}
+
+
+@router.delete("/hosts/{hid}/proxmox")
+def delete_host_proxmox(hid: int, db: Session = Depends(get_db), user=Depends(require("admin"))):
+    d = _pve_device(db, hid)
+    if d:
+        db.delete(d)
+        db.commit()
+        audit(user, "host_proxmox_removed", _host(db, hid).name)
+    return {"ok": True}

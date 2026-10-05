@@ -59,7 +59,7 @@ def device_summary(d: NetworkDevice) -> dict:
         "out_rate": sum(p.get("out_rate") or 0 for p in ports) if ports else None,
         "rtt": pg.get("rtt_avg"), "loss": pg.get("loss"),
         "integration": d.integration,
-        "probe_host_id": d.probe_host_id, "probe": probe.probe_name(d.probe_host_id),
+        "probe_host_id": d.probe_host_id, "probe": probe.probe_name(d.probe_host_id), "host_id": d.host_id,
     }
     fn = {"sophos": sophos_summary, "proxmox": proxmox_summary, "unifi": unifi_summary,
           "fritzbox": fritz_summary}.get(d.integration or "")

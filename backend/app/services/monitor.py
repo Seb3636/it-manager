@@ -42,6 +42,17 @@ def self_host_id() -> int | None:
     return get_setting("self_host_id")
 
 
+def _pve_summary(host_id: int) -> dict | None:
+    from ..models import NetworkDevice
+    from .network import proxmox_summary
+    with session() as db:
+        d = db.scalar(select(NetworkDevice).where(NetworkDevice.host_id == host_id, NetworkDevice.integration == "proxmox"))
+        if not d:
+            return None
+        s = proxmox_summary(d)
+        return {"device_id": d.id, "api_ok": s["api_ok"], "guests_running": s["guests_running"], "guests_total": s["guests_total"]}
+
+
 def _agent_connected(host_id: int) -> bool:
     from .agentlink import is_connected
     return is_connected(host_id)
@@ -55,7 +66,7 @@ def host_summary(h: Host) -> dict:
         "id": h.id, "name": h.name, "address": h.address, "status": h.status, "tags": h.tags or [],
         "monitor_mode": h.monitor_mode, "last_seen": h.last_seen, "last_error": h.last_error,
         "platform": h.platform or "linux", "transport": h.transport or "ssh",
-        "agent_connected": _agent_connected(h.id), "approved": h.approved is not False, "monitor_only": bool(h.monitor_only),
+        "agent_connected": _agent_connected(h.id), "proxmox": _pve_summary(h.id), "approved": h.approved is not False, "monitor_only": bool(h.monitor_only),
         "os": s.get("os"), "cpu": s.get("cpu"), "mem": (s.get("mem") or {}).get("percent"),
         "disk": max((d["percent"] for d in disks), default=None), "load": (s.get("load") or [None])[0],
         "uptime": s.get("uptime"), "net": s.get("net"),

@@ -41,6 +41,7 @@ async function loadHistory() {
 }
 async function load() {
   dev.value = await get(`/network/devices/${props.id}`)
+  if (dev.value.host_id) return router.replace(`/hosts/${dev.value.host_id}?tab=${dev.value.integration || 'overview'}`)
   if (route.query.port) {
     // ?port= is an interface name (port links) or an ifIndex (MAC search)
     const q = String(route.query.port)

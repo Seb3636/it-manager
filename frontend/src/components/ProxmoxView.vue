@@ -9,7 +9,7 @@ import Bar from './Bar.vue'
 import Gauge from './Gauge.vue'
 import MetricChart from './MetricChart.vue'
 
-const props = defineProps({ dev: Object })
+const props = defineProps({ dev: Object, embedded: Boolean }) // embedded: tab inside a host (no own header)
 const emit = defineEmits(['changed', 'edit', 'remove'])
 
 const px = computed(() => props.dev.snapshot?.proxmox || {})
@@ -70,8 +70,16 @@ const cpuHist = computed(() => history.value.filter(m => m.cpu != null))
 </script>
 
 <template>
+  <div v-if="embedded" class="row mb">
+    <span class="badge" :class="sum.api_ok ? 'ok' : 'crit'" :title="sum.api_error">Proxmox-API {{ sum.api_ok ? '✓' : '✕' }}</span>
+    <span class="muted small">Proxmox VE {{ sum.version || '' }}<template v-if="sum.cluster"> · Cluster {{ sum.cluster }}</template>
+      · {{ sum.nodes_total }} Node(s) · {{ dev.integration_config?.url }} · aktualisiert {{ ago(dev.last_seen) }}</span>
+    <div class="spacer"></div>
+    <RefreshButton :action="refresh" label="Aktualisieren" />
+    <button v-if="can('admin')" @click="emit('edit')">✎ API-Zugang</button>
+  </div>
   <!-- HERO -->
-  <div class="card hero mb">
+  <div v-else class="card hero mb">
     <div class="hero-main">
       <div class="hero-icon" :class="sum.api_ok ? 'online' : 'offline'">▦</div>
       <div style="min-width:0">

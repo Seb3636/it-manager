@@ -13,7 +13,7 @@ const devices = ref([])
 const adding = ref(false)
 const INFO = {
   sophos: { title: 'Sophos Firewall', text: 'XML-API + SFOS-MIB: Interfaces, Dienste, Lizenzen, VPN, Firmware-Update-Check.' },
-  proxmox: { title: 'Proxmox VE', text: 'API-Token: Nodes, VMs & Container (inkl. Start/Stopp), Storages, Backups, SMART, Updates.' },
+  proxmox: { title: 'Proxmox VE', text: 'API-Token: Nodes, VMs & Container (inkl. Start/Stopp), Storages, Backups, SMART, Updates. Empfohlen: den Proxmox-Server als Host anlegen und unter Einstellungen → „Proxmox-API einrichten“ – dann gibt es dort den Reiter „Proxmox“.' },
   unifi: { title: 'UniFi Network', text: 'Integration-API (API-Key): Geräte einer Site, Firmware, Clients, Uplink-Traffic.' },
   fritzbox: { title: 'AVM FRITZ!Box', text: 'TR-064: Internet & öffentliche IP, Traffic, DSL-Werte, WLAN, Geräte im Netz, Portfreigaben, Smart Home, Ereignisse, FRITZ!OS-Updates.' },
 }

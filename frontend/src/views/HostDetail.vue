@@ -11,6 +11,7 @@ import Modal from '../components/Modal.vue'
 import TagInput from '../components/TagInput.vue'
 import Terminal from '../components/Terminal.vue'
 import ConnectedTo from '../components/ConnectedTo.vue'
+import ProxmoxView from '../components/ProxmoxView.vue'
 import { can, showRun, store, toast } from '../store'
 import { ago, bytes, duration, fmtValue, rate } from '../utils'
 
@@ -175,6 +176,35 @@ async function pollNow() {
   await Promise.all([load(), loadMetrics(), loadChecks()])
 }
 
+// Proxmox VE API of this host (tab „Proxmox“)
+const pve = ref(null) // full device object behind the tab
+const pveForm = ref(null)
+const pveTargets = ref([])
+async function loadPve() {
+  const r = await get(`/hosts/${props.id}/proxmox`, { silent: true }).catch(() => null)
+  pve.value = r ? await get(`/network/devices/${r.device_id}`) : null
+}
+onMounted(loadPve)
+watch(() => store.netdevs?.[pve.value?.id]?.last_seen, (n, o) => { if (o && n !== o) loadPve() })
+function openPve() {
+  const c = pve.value?.integration_config || {}
+  pveForm.value = { pve_url: c.url || `https://${host.value.address}:8006`, pve_token_id: c.token_id || 'monitoring@pve!itm',
+    pve_token_secret: '', pve_verify_tls: !!c.verify_tls, pve_from_target: null, has_secret: !!pve.value }
+  if (can('admin')) get('/network/proxmox-targets', { silent: true }).then(t => (pveTargets.value = t)).catch(() => {})
+}
+async function savePve() {
+  await act('pve', () => put(`/hosts/${props.id}/proxmox`, pveForm.value))
+  pveForm.value = null
+  toast('Proxmox-API gespeichert – Daten kommen in wenigen Sekunden', 'success')
+  setTimeout(async () => { await loadPve(); if (pve.value) tab.value = 'proxmox' }, 4000)
+}
+async function removePve() {
+  if (!confirm('Proxmox-API von diesem Host entfernen? Die Proxmox-Übersicht und ihre Alarme entfallen.')) return
+  await del(`/hosts/${props.id}/proxmox`)
+  pve.value = null
+  if (tab.value === 'proxmox') tab.value = 'overview'
+}
+
 // custom checks
 const checkRows = ref([])
 const checkOpen = ref(null) // check_id with expanded history
@@ -199,7 +229,7 @@ const fmtVal = fmtValue
 const histUptime = computed(() => checkHist.value.length ? Math.round(checkHist.value.filter(h => h.status === 'ok').length / checkHist.value.length * 1000) / 10 : null)
 
 const tabs = computed(() => [
-  ['overview', 'Übersicht'], ['checks', `Checks${checkRows.value.length ? ` (${checkRows.value.length})` : ''}`],
+  ['overview', 'Übersicht'], ...(pve.value ? [['proxmox', 'Proxmox']] : []), ['checks', `Checks${checkRows.value.length ? ` (${checkRows.value.length})` : ''}`],
   ...(isWin.value && !containers.value.length ? [] : [['docker', `Docker (${containers.value.length})`]]),
   ...(can('operator') ? [['services', 'Dienste'], ['logs', isWin.value ? 'Ereignisanzeige' : 'Logs'], ['updates', 'Updates'],
     ['exec', isWin.value ? 'PowerShell' : 'Befehl'], ['terminal', 'Terminal']] : []),
@@ -296,6 +326,11 @@ const tabs = computed(() => [
         </div>
         <div v-else class="empty">Noch keine Messwerte</div>
       </div>
+    </template>
+
+    <!-- PROXMOX -->
+    <template v-if="tab === 'proxmox' && pve">
+      <ProxmoxView :dev="pve" embedded @changed="loadPve" @edit="tab = 'settings'; openPve()" />
     </template>
 
     <!-- CHECKS -->
@@ -530,6 +565,16 @@ const tabs = computed(() => [
             <p class="hint">Über den Agent-Kanal laufen Updates, Skripte, Dienste, Logs, Docker, Checks, Backups, Zertifikate und das Terminal –
               ohne offenen SSH-Port. Der Agent führt Befehle als root aus.</p>
           </div>
+          <div class="card">
+            <h2>Proxmox VE</h2>
+            <p class="muted small">Ist dieser Host ein Proxmox-Server, zeigt der Reiter „Proxmox“ Nodes, VMs & Container (mit Start/Stopp), Storages,
+              Backups, SMART und Updates über die Proxmox-API.{{ host.transport === 'agent' ? ' Die API wird über den Agent-Kanal angesprochen.' : '' }}</p>
+            <div class="row">
+              <button :class="pve ? '' : 'primary'" @click="openPve">{{ pve ? 'API-Zugang ändern' : 'Proxmox-API einrichten' }}</button>
+              <button v-if="pve" class="danger" @click="removePve">Entfernen</button>
+              <span v-if="pve" class="badge" :class="pve.proxmox?.api_ok ? 'ok' : 'crit'" :title="pve.proxmox?.api_error">{{ pve.proxmox?.api_ok ? 'verbunden' : 'API-Fehler' }}</span>
+            </div>
+          </div>
           <div v-if="host.transport !== 'agent'" class="card">
             <h2>SSH</h2>
             <p class="small">Host-Key: <span class="mono">{{ host.host_key || 'noch nicht bekannt' }}</span></p>
@@ -543,6 +588,24 @@ const tabs = computed(() => [
       </div>
     </template>
 
+    <Modal v-if="pveForm" title="Proxmox-API" @close="pveForm = null">
+      <form class="form" @submit.prevent="savePve">
+        <label v-if="pveTargets.length" class="field"><span>Aus Zertifikats-Verteilziel übernehmen (optional)</span>
+          <select v-model="pveForm.pve_from_target"><option :value="null">– nein, manuell –</option>
+            <option v-for="t in pveTargets" :key="t.id" :value="t.id">{{ t.name }} ({{ t.url }}, {{ t.token_id }})</option></select></label>
+        <template v-if="!pveForm.pve_from_target">
+          <label class="field"><span>URL</span><input v-model="pveForm.pve_url" class="mono" /></label>
+          <label class="field"><span>API-Token-ID</span><input v-model="pveForm.pve_token_id" class="mono" placeholder="monitoring@pve!itm" /></label>
+          <label class="field"><span>Token-Secret{{ pveForm.has_secret ? ' (leer = unverändert)' : '' }}</span>
+            <input v-model="pveForm.pve_token_secret" type="password" autocomplete="new-password" /></label>
+          <label class="check"><input v-model="pveForm.pve_verify_tls" type="checkbox" /> TLS-Zertifikat prüfen</label>
+        </template>
+        <p class="hint">In Proxmox: <em>Rechenzentrum → Berechtigungen → API-Token</em>. Lesend genügt die Rolle <strong>PVEAuditor</strong> auf „/“;
+          für VM-Aktionen zusätzlich <strong>VM.PowerMgmt</strong>, für die Update-Liste <strong>Sys.Modify</strong>. Bei einem Cluster genügt ein Node.</p>
+      </form>
+      <template #foot><button @click="pveForm = null">Abbrechen</button>
+        <button class="primary" :disabled="busy === 'pve'" @click="savePve"><span v-if="busy === 'pve'" class="spin"></span>Speichern</button></template>
+    </Modal>
     <Modal v-if="output" :title="output.title" size="xwide" @close="output = null"><pre style="max-height:70vh">{{ output.text }}</pre></Modal>
     <Modal v-if="boot" title="Öffentlichen Schlüssel hinterlegen" @close="boot = null">
       <p class="muted small">Einmaliger Login mit Passwort, um den Schlüssel des zugewiesenen SSH-Zugangs in <code>authorized_keys</code> einzutragen

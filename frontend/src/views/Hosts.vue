@@ -108,6 +108,8 @@ async function runCmd() {
               :title="h.agent_connected ? 'Agent-Kanal verbunden' : 'Agent-Kanal getrennt'">⇄ Agent</span>
             <span v-else class="badge">{{ h.monitor_mode }}</span>
             <span v-if="h.platform === 'windows'" class="badge" title="Windows">⊞ Win</span>
+            <span v-if="h.proxmox" class="badge" :class="h.proxmox.api_ok ? '' : 'crit'"
+              :title="`Proxmox: ${h.proxmox.guests_running}/${h.proxmox.guests_total} Gäste laufen`">▦ PVE</span>
             <span v-if="!h.approved" class="badge warn">wartet auf Freigabe</span>
             <span v-if="h.monitor_only" class="badge" title="Nur-Monitoring">👁</span></td>
           <td><Bar :value="h.cpu" /></td>

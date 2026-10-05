@@ -22,7 +22,8 @@ async function load() {
   kinds.value = (await get('/network/meta')).kinds
 }
 onMounted(load)
-const all = computed(() => Object.values(store.netdevs || {}))
+// devices that belong to a host (e.g. its Proxmox API) are shown at the host
+const all = computed(() => Object.values(store.netdevs || {}).filter(d => !d.host_id))
 const allTags = computed(() => [...new Set(all.value.flatMap(d => d.tags))].sort())
 const usedKinds = computed(() => [...new Set(all.value.map(d => d.kind))])
 const devices = computed(() => all.value
