@@ -66,6 +66,11 @@ async def run_ps(host: Host, script: str, timeout: int = 120) -> Result:
 
 async def write_file(conn, path: str, content: str, private: bool = False):
     """Write a text file (UTF-8 with BOM, so Windows PowerShell 5.1 reads umlauts correctly)."""
+    if hasattr(conn, "write_file"):  # agent channel: native write, then ACL
+        await conn.write_file(path, b"\xef\xbb\xbf" + content.replace("\r\n", "\n").encode("utf-8"))
+        if private:
+            await ps(conn, f"icacls {q(path)} /inheritance:r /grant:r '*S-1-5-18:F' '*S-1-5-32-544:F' | Out-Null", timeout=60)
+        return
     acl = ""
     if private:  # only SYSTEM and Administrators (agent token)
         acl = f"; icacls {q(path)} /inheritance:r /grant:r '*S-1-5-18:F' '*S-1-5-32-544:F' | Out-Null"
@@ -135,6 +140,7 @@ async def _follow(conn_factory, tag: str, on_chunk, timeout: int) -> Result:
     loop = asyncio.get_running_loop()
     deadline = loop.time() + timeout
     failures = 0
+    missing = 0  # polls without task and without log output
     try:
         while True:
             snippet = (f"$p={q(log)}; $o={offset}; $st=(Get-ScheduledTask -TaskPath '\\ITManager\\Runs\\' -TaskName {q(tag)}).State; "
@@ -166,6 +172,9 @@ async def _follow(conn_factory, tag: str, on_chunk, timeout: int) -> Result:
                     code = int(re.search(re.escape(EXIT_MARK) + r"(-?\d+)", text).group(1))
                     out = "\n".join(l for l in text.splitlines() if not l.startswith(EXIT_MARK))
                     return Result(code, out, "")
+                missing = missing + 1 if not state and not text else 0
+                if missing > 40:  # ~1 min: the scheduled task never appeared
+                    return Result(-1, text, "Geplante Aufgabe wurde nicht gefunden – Start auf dem Host fehlgeschlagen")
                 if state and state not in ("Running", "Queued") and not b64:
                     await asyncio.sleep(2)  # last lines may still be in flight
                     if state in ("Ready", "Disabled", ""):
@@ -194,8 +203,10 @@ async def run_detached(host: Host, tag: str, script: str, *, timeout: int = 3600
         await write_file(conn, rf"{RUNS}\{tag}-run.ps1", _wrapper(tag))
         r = await ps(conn, f"""$a = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument ('-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + {q(rf'{RUNS}\{tag}-run.ps1')} + '"')
 $s = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Seconds {max(timeout, 60) + 300}) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
-Register-ScheduledTask -TaskPath '\\ITManager\\Runs\\' -TaskName {q(tag)} -Action $a -Settings $s -User 'SYSTEM' -RunLevel Highest -Force | Out-Null
-Start-ScheduledTask -TaskPath '\\ITManager\\Runs\\' -TaskName {q(tag)}; 'started'""", timeout=60)
+try {{
+  Register-ScheduledTask -TaskPath '\\ITManager\\Runs\\' -TaskName {q(tag)} -Action $a -Settings $s -User 'SYSTEM' -RunLevel Highest -Force -ErrorAction Stop | Out-Null
+  Start-ScheduledTask -TaskPath '\\ITManager\\Runs\\' -TaskName {q(tag)} -ErrorAction Stop; 'started'
+}} catch {{ "FEHLER: $_" }}""", timeout=60)
         if "started" not in r.stdout:
             return Result(-1, "", f"Aufgabe konnte nicht gestartet werden (Administratorrechte nötig): {r.stderr or r.stdout}")
     finally:

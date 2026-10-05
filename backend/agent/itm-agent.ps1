@@ -9,7 +9,7 @@
 param([switch]$Once, [string]$Config, [switch]$ScanUpdates, [switch]$InstallUpdates, [switch]$SecurityOnly,
       [string]$Enroll, [string]$Token, [switch]$Insecure)
 
-$VERSION = "1.1.0"
+$VERSION = "1.1.1"
 $ErrorActionPreference = "SilentlyContinue"
 $ProgressPreference = "SilentlyContinue"
 try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}
@@ -252,7 +252,7 @@ public static class ItmChannel {
                               : "{\"t\":\"res\",\"id\":" + id + ",\"ok\":false,\"error\":\"Befehle sind auf diesem Host deaktiviert\"}");
             return;
         }
-        if (t == "spawn") { var th = new Thread(() => Spawn(m)); th.IsBackground = true; th.Start(); return; }
+        if (t == "spawn") { Spawn(m); return; }
         if (t == "write") { var th = new Thread(() => Write(m)); th.IsBackground = true; th.Start(); return; }
         Proc p; lock (procs) procs.TryGetValue(id ?? "", out p);
         if (p == null) return;
@@ -276,6 +276,7 @@ public static class ItmChannel {
         } catch (Exception e) { Send("{\"t\":\"res\",\"id\":" + id + ",\"ok\":false,\"error\":" + J(e.Message) + "}"); }
     }
 
+    // started on the receive thread, so stdin/eof messages that follow immediately find the process
     static void Spawn(Json m) {
         string id = m.Get("id");
         Proc p;
@@ -285,9 +286,12 @@ public static class ItmChannel {
             Send("{\"t\":\"exit\",\"id\":" + id + ",\"code\":127}"); return;
         }
         lock (procs) procs[id] = p;
-        int code = p.Run();
-        lock (procs) procs.Remove(id);
-        try { Send("{\"t\":\"exit\",\"id\":" + id + ",\"code\":" + code + "}"); } catch {}
+        var th = new Thread(() => {
+            int code = p.Run();
+            lock (procs) procs.Remove(id);
+            try { Send("{\"t\":\"exit\",\"id\":" + id + ",\"code\":" + code + "}"); } catch {}
+        });
+        th.IsBackground = true; th.Start();
     }
 
     public static void Out(string id, string stream, byte[] data) {

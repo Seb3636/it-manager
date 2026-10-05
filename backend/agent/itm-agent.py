@@ -16,7 +16,7 @@ import time
 import http.client
 import urllib.request
 
-VERSION = "1.4.0"
+VERSION = "1.4.1"
 REAL_FS = {"ext2", "ext3", "ext4", "xfs", "btrfs", "zfs", "vfat", "f2fs", "reiserfs", "jfs", "ntfs", "ntfs3", "exfat", "nfs", "nfs4", "cifs", "fuse.mergerfs"}
 SKIP_NET = ("lo", "veth", "docker", "br-", "virbr", "vnet", "tap", "fwpr", "fwln", "fwbr", "cali", "flannel", "cni")
 
@@ -603,7 +603,7 @@ class Remote:
                       error="Befehle sind auf diesem Host deaktiviert (Nur-Monitoring)")
             return
         if t == "spawn":
-            threading.Thread(target=self.spawn, args=(m,), daemon=True).start()
+            self.spawn(m)  # registers the process before the next message (stdin/eof) is handled
         elif t == "write":
             threading.Thread(target=self.write, args=(m,), daemon=True).start()
         elif pid in self.procs:
@@ -648,6 +648,10 @@ class Remote:
             self.send(t="exit", id=pid, code=127)
             return
         self.procs[pid] = p
+        threading.Thread(target=self._run, args=(pid, p), daemon=True).start()
+
+    def _run(self, pid, p):
+        import base64
         def emit(stream, data):
             try:
                 self.send(t="out", id=pid, s=stream, d=base64.b64encode(data).decode())
