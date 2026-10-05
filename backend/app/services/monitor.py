@@ -86,6 +86,7 @@ async def ingest(host_id: int, snap: dict, via: str):
             snap["updates"] = prev["updates"]
         _mark_first_seen(snap.get("updates"), prev.get("updates"), now)
         h.snapshot = snap
+        came_online = h.status != "online"
         h.status = "online"
         h.last_seen = now
         h.last_error = None
@@ -100,6 +101,9 @@ async def ingest(host_id: int, snap: dict, via: str):
         db.commit()
         summary = host_summary(h)
     hub.publish("host", summary)
+    if came_online:
+        from .runner import host_came_online
+        host_came_online(host_id)
     await alerts.evaluate_host(host_id)
 
 

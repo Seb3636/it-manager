@@ -107,15 +107,32 @@ class JobIn(BaseModel):
     script_id: int
     host_ids: list[int] = []
     tags: list[str] = []
-    cron: str
+    cron: str = ""
+    trigger: str = "cron"  # cron | online
+    online_mode: str = "once"  # once | every
     enabled: bool = True
     notify_on_failure: bool = True
 
 
 def job_dict(j: Job) -> dict:
-    return {"id": j.id, "name": j.name, "script_id": j.script_id, "host_ids": j.host_ids, "tags": j.tags,
-            "cron": j.cron, "enabled": j.enabled, "notify_on_failure": j.notify_on_failure,
-            "last_run": j.last_run, "last_status": j.last_status, "next_run": sched.next_run(j.id)}
+    d = {"id": j.id, "name": j.name, "script_id": j.script_id, "host_ids": j.host_ids, "tags": j.tags,
+         "cron": j.cron, "trigger": j.trigger or "cron", "online_mode": j.online_mode or "once",
+         "enabled": j.enabled, "notify_on_failure": j.notify_on_failure,
+         "last_run": j.last_run, "last_status": j.last_status, "next_run": sched.next_run(j.id)}
+    if (j.trigger or "cron") == "online" and (j.online_mode or "once") == "once":
+        targets = resolve_hosts(j.host_ids, j.tags)
+        state = j.online_state or {}
+        d["online_progress"] = [{"host_id": h.id, "host": h.name, "status": state.get(str(h.id), "pending")} for h in targets]
+    return d
+
+
+def _check_job(data: "JobIn"):
+    if data.trigger not in ("cron", "online") or data.online_mode not in ("once", "every"):
+        raise HTTPException(400, "Ungültiger Auslöser")
+    if data.trigger == "cron":
+        _check_cron(data.cron)
+    if not data.host_ids and not data.tags:
+        raise HTTPException(400, "Mindestens einen Host oder Tag wählen")
 
 
 def _check_cron(expr: str):
@@ -132,7 +149,7 @@ def list_jobs(db: Session = Depends(get_db), _=Depends(current_user)):
 
 @router.post("/jobs")
 def create_job(data: JobIn, db: Session = Depends(get_db), user=Depends(require("admin"))):
-    _check_cron(data.cron)
+    _check_job(data)
     j = Job(**data.model_dump())
     db.add(j)
     db.commit()
@@ -143,8 +160,10 @@ def create_job(data: JobIn, db: Session = Depends(get_db), user=Depends(require(
 
 @router.put("/jobs/{jid}")
 def update_job(jid: int, data: JobIn, db: Session = Depends(get_db), user=Depends(require("admin"))):
-    _check_cron(data.cron)
+    _check_job(data)
     j = _get(db, Job, jid)
+    if (j.trigger or "cron", j.online_mode or "once", j.script_id) != (data.trigger, data.online_mode, data.script_id):
+        j.online_state = {}  # new definition: every host runs again
     for k, v in data.model_dump().items():
         setattr(j, k, v)
     db.commit()
@@ -161,6 +180,16 @@ def delete_job(jid: int, db: Session = Depends(get_db), user=Depends(require("ad
     db.commit()
     audit(user, "job_deleted", j.name)
     return {"ok": True}
+
+
+@router.post("/jobs/{jid}/reset")
+def reset_online(jid: int, db: Session = Depends(get_db), user=Depends(require("admin"))):
+    """'Once' jobs: run again on every target host the next time it is online."""
+    j = _get(db, Job, jid)
+    j.online_state = {}
+    db.commit()
+    audit(user, "job_reset", j.name)
+    return job_dict(j)
 
 
 @router.post("/jobs/{jid}/run")

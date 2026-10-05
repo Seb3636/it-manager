@@ -303,11 +303,94 @@ async def _resume(jr: JobRun):
     await _finish_run(jr.id, results, jr.job_id)
 
 
-async def run_job(job_id: int, triggered_by: str = "scheduler") -> int | None:
+async def run_job(job_id: int, triggered_by: str = "scheduler", only: list[Host] | None = None) -> int | None:
     with session() as db:
         job = db.get(Job, job_id)
         if not job:
             return None
         script = db.get(Script, job.script_id)
-    hosts = resolve_hosts(job.host_ids, job.tags)
+    hosts = only if only is not None else resolve_hosts(job.host_ids, job.tags)
+    if not hosts:
+        return None
     return await execute(job.name, hosts, triggered_by, script=script, job_id=job.id)
+
+
+# ------------------------------------------------------------------ "when the host is online" jobs
+ONLINE_DELAY = 20  # seconds after coming online – let SSH and services settle (boot)
+_came_online: dict[int, float] = {}  # host_id -> monotonic time of the offline→online transition
+_online_running: set[tuple[int, int]] = set()  # (job_id, host_id) currently executing
+
+
+def host_came_online(host_id: int):
+    """Called by monitoring on an offline/unknown → online transition."""
+    import time
+    _came_online[host_id] = time.monotonic()
+
+
+async def _run_online(job_id: int, host: Host, mode: str):
+    key = (job_id, host.id)
+    _online_running.add(key)
+    try:
+        run_id = await run_job(job_id, "online", only=[host])
+        if mode == "once" and run_id:
+            # wait for the result: failed hosts are retried the next time they come back online
+            while True:
+                await asyncio.sleep(5)
+                with session() as db:
+                    jr = db.get(JobRun, run_id)
+                    st = (jr.results or {}).get(str(host.id), {}).get("status") if jr else "failed"
+                if st != "running":
+                    break
+            with session() as db:
+                job = db.get(Job, job_id)
+                if job:
+                    job.online_state = {**(job.online_state or {}), str(host.id): "success" if st == "success" else "failed"}
+                    db.commit()
+    except Exception:  # noqa: BLE001
+        log.exception("Online-Job %s auf %s fehlgeschlagen", job_id, host.name)
+    finally:
+        _online_running.discard(key)
+
+
+async def online_sweep():
+    import time
+    now = time.monotonic()
+    with session() as db:
+        jobs = db.scalars(select(Job).where(Job.enabled, Job.trigger == "online")).all()
+        if not jobs:
+            _came_online.clear()
+            return
+        hosts = {h.id: h for h in db.scalars(select(Host)).all()}
+        for h in hosts.values():
+            _ = h.credential
+        started_once = []
+        for job in jobs:
+            targets = [h for h in resolve_hosts(job.host_ids, job.tags) if h.id in hosts]
+            state = dict(job.online_state or {})
+            for h in targets:
+                h = hosts[h.id]
+                key = (job.id, h.id)
+                if key in _online_running or h.status != "online" or h.id in _busy:
+                    continue
+                fresh = h.id in _came_online and now - _came_online[h.id] >= ONLINE_DELAY
+                waiting = h.id in _came_online and now - _came_online[h.id] < ONLINE_DELAY
+                if waiting:
+                    continue
+                if job.online_mode == "every":
+                    if fresh:
+                        asyncio.create_task(_run_online(job.id, h, "every"))
+                    continue
+                # once: hosts without result run as soon as they are online; failed ones after their next reconnect
+                st = state.get(str(h.id))
+                if st == "running":  # interrupted by a restart of IT-Manager -> retry on the next reconnect
+                    st = state[str(h.id)] = "failed"
+                    started_once.append(job.id)
+                if st is None or (st == "failed" and fresh):
+                    state[str(h.id)] = "running"
+                    started_once.append(job.id)
+                    asyncio.create_task(_run_online(job.id, h, "once"))
+            if job.id in started_once:
+                job.online_state = state
+        db.commit()
+    for hid in [h for h, t in _came_online.items() if now - t >= ONLINE_DELAY]:
+        del _came_online[hid]

@@ -171,6 +171,9 @@ class Job(Base):
     host_ids: Mapped[list] = mapped_column(JSON, default=list)
     tags: Mapped[list] = mapped_column(JSON, default=list)
     cron: Mapped[str] = mapped_column(String(64))
+    trigger: Mapped[str | None] = mapped_column(String(8))  # cron (None) | online
+    online_mode: Mapped[str | None] = mapped_column(String(8))  # once: next time each host is online | every: each time it comes back
+    online_state: Mapped[dict | None] = mapped_column(JSON)  # once: {host_id: "success"|"failed"|"running"}
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     notify_on_failure: Mapped[bool] = mapped_column(Boolean, default=True)
     last_run: Mapped[datetime | None] = mapped_column(TS())
