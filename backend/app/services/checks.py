@@ -219,7 +219,7 @@ async def execute(check: HostCheck, host: Host, conn=None) -> dict:
     start = time.monotonic()
     try:
         if check.type in SSH_TYPES:
-            if not host.credential:
+            if not host.credential and (host.transport or "ssh") != "agent":
                 st, val, out = "unknown", None, "Keine SSH-Zugangsdaten am Host hinterlegt"
             elif (host.platform or "linux") == "windows":
                 from .windows import ps, run_ps
@@ -276,7 +276,7 @@ async def run_on_host(host: Host, checks: list[HostCheck]) -> list[dict]:
     results = []
     async with _sem:
         conn = None
-        if host.credential and any(c.type in SSH_TYPES for c in checks):
+        if (host.credential or (host.transport or "ssh") == "agent") and any(c.type in SSH_TYPES for c in checks):
             try:
                 conn = await connect(host)
             except Exception as e:  # noqa: BLE001

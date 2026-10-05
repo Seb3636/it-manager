@@ -66,6 +66,11 @@ class Host(Base):
     description: Mapped[str | None] = mapped_column(Text)
     monitor_mode: Mapped[str] = mapped_column(String(16), default="ssh")  # agent | ssh | none
     platform: Mapped[str | None] = mapped_column(String(16))  # linux | windows | auto (detect on first contact); None = linux
+    transport: Mapped[str | None] = mapped_column(String(8))  # ssh (None) | agent: commands over the agent's channel
+    machine_id: Mapped[str | None] = mapped_column(String(64), index=True)
+    approved: Mapped[bool | None] = mapped_column(Boolean)  # False = enrolled, waiting for approval (no commands)
+    monitor_only: Mapped[bool | None] = mapped_column(Boolean)  # agent refuses commands
+    enroll_token_id: Mapped[int | None] = mapped_column(Integer)
     agent_token_hash: Mapped[str | None] = mapped_column(String(128))
     agent_version: Mapped[str | None] = mapped_column(String(32))
     host_key: Mapped[str | None] = mapped_column(String(255))  # TOFU fingerprint
@@ -477,3 +482,22 @@ class PortLink(Base):
     target_port: Mapped[str | None] = mapped_column(String(128))  # port on the target device (uplinks)
     label: Mapped[str | None] = mapped_column(String(255))  # free text or note
     created: Mapped[datetime] = mapped_column(TS(), default=utcnow)
+
+
+class EnrollToken(Base):
+    """Token for registering hosts with the agent installer: limited lifetime and number of hosts."""
+    __tablename__ = "enroll_tokens"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(128))
+    token_hash: Mapped[str] = mapped_column(String(128), unique=True)
+    prefix: Mapped[str] = mapped_column(String(16))
+    expires: Mapped[datetime] = mapped_column(TS())
+    max_uses: Mapped[int] = mapped_column(Integer, default=1)
+    uses: Mapped[int] = mapped_column(Integer, default=0)
+    tags: Mapped[list] = mapped_column(JSON, default=list)
+    monitor_only: Mapped[bool] = mapped_column(Boolean, default=False)
+    require_approval: Mapped[bool] = mapped_column(Boolean, default=False)
+    revoked: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_by: Mapped[str | None] = mapped_column(String(64))
+    created: Mapped[datetime] = mapped_column(TS(), default=utcnow)
+    last_used: Mapped[datetime | None] = mapped_column(TS())

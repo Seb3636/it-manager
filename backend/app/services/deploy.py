@@ -73,7 +73,7 @@ async def deploy_sftp(target: DeployTarget, cert: Certificate, mat: dict, opts: 
         script = " && ".join(cmds)
         stdin = None
         if use_sudo:
-            prefix, stdin = _sudo_prefix(host.credential)
+            prefix, stdin = _sudo_prefix(host)
             script = f"{prefix}sh -c {shlex.quote(script)}"
         r = await conn.run(script, input=stdin, check=False)
         await conn.run(f"rm -rf {tmpdir}", check=False)
@@ -82,7 +82,7 @@ async def deploy_sftp(target: DeployTarget, cert: Certificate, mat: dict, opts: 
         if post:
             cmd = post
             if use_sudo:
-                prefix, stdin = _sudo_prefix(host.credential)
+                prefix, stdin = _sudo_prefix(host)
                 cmd = f"{prefix}sh -c {shlex.quote(post)}"
             r = await conn.run(cmd, input=stdin if use_sudo else None, check=False)
             log_lines.append(f"$ {post}\n{r.stdout}{r.stderr}".strip())

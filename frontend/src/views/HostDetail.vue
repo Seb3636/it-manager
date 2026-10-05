@@ -168,6 +168,8 @@ async function remove() {
   await del(`/hosts/${props.id}`)
   router.push('/hosts')
 }
+async function approve() { await post(`/hosts/${props.id}/approve`); toast('Freigegeben', 'success'); load() }
+async function setAccess(body) { await put(`/hosts/${props.id}/access`, body); toast('Gespeichert', 'success'); load() }
 async function pollNow() {
   await post(`/hosts/${props.id}/poll`)
   await Promise.all([load(), loadMetrics(), loadChecks()])
@@ -217,6 +219,11 @@ const tabs = computed(() => [
       <span class="muted small">{{ host.monitor_mode === 'agent' ? 'Agent' : host.monitor_mode === 'ssh' ? 'SSH-Polling' : 'kein Monitoring' }} · {{ ago(host.last_seen) }}</span>
       <RefreshButton v-if="can('operator') && host.monitor_mode !== 'none'" :action="pollNow" title="Host jetzt abfragen" />
     </div>
+    <div v-if="!host.approved" class="card mb row between" style="border-color:var(--warn)">
+      <span><strong>Wartet auf Freigabe:</strong> per Agent registriert. Messwerte kommen bereits an, Befehle sind erst nach der Freigabe möglich.</span>
+      <button v-if="can('admin')" class="primary" @click="approve">Freigeben</button></div>
+    <div v-if="host.transport === 'agent' && !host.agent_connected && host.approved" class="card mb" style="border-color:var(--warn)">
+      <strong>Agent-Kanal getrennt.</strong> Befehle, Updates und Terminal sind erst wieder möglich, wenn sich der Agent verbindet.</div>
     <div v-if="host.status === 'offline' && host.last_error" class="card mb" style="border-color:var(--crit)">
       <strong style="color:var(--crit)">Offline:</strong> {{ host.last_error }}
     </div>
@@ -493,7 +500,12 @@ const tabs = computed(() => [
           </form>
         </div>
         <div class="col" style="gap:16px">
-          <div class="card">
+          <div v-if="host.transport === 'agent' && !host.credential_id" class="card">
+            <h2>Monitoring-Agent</h2>
+            <p class="small">Per Registrierungs-Token installiert · Version {{ host.agent_version || '?' }}. Der Agent aktualisiert sich selbst.
+              Entfernen auf dem Host: <code>systemctl disable --now itm-agent</code></p>
+          </div>
+          <div v-else class="card">
             <h2>Monitoring-Agent</h2>
             <p v-if="isWin" class="muted small">Der Windows-Agent (PowerShell, ohne Zusatzsoftware) liefert alle 10 s Live-Metriken, Dienst- und Updatestatus.
               Installation per SSH als geplante Aufgabe <code>\ITManager\Agent</code> (läuft als SYSTEM, startet mit Windows, aktualisiert sich selbst).</p>
@@ -505,6 +517,20 @@ const tabs = computed(() => [
             </div>
           </div>
           <div class="card">
+            <h2>Verbindung für Befehle</h2>
+            <div class="row mb">
+              <label class="check"><input type="radio" :checked="host.transport !== 'agent'" @change="setAccess({ transport: 'ssh' })" /> SSH (Server → Host)</label>
+              <label class="check" :style="{ opacity: host.agent_installed ? 1 : .5 }"><input type="radio" :checked="host.transport === 'agent'"
+                :disabled="!host.agent_installed" @change="setAccess({ transport: 'agent' })" /> Agent-Kanal (Host → Server)</label>
+            </div>
+            <p class="small">Agent-Kanal: <span class="badge" :class="host.agent_connected ? 'ok' : ''">{{ host.agent_connected ? 'verbunden' : 'nicht verbunden' }}</span>
+              <span v-if="host.agent_version" class="muted"> · Agent {{ host.agent_version }}</span></p>
+            <label class="check"><input type="checkbox" :checked="host.monitor_only" @change="setAccess({ monitor_only: $event.target.checked })" />
+              Nur-Monitoring – keine Befehle an diesen Host senden</label>
+            <p class="hint">Über den Agent-Kanal laufen Updates, Skripte, Dienste, Logs, Docker, Checks, Backups, Zertifikate und das Terminal –
+              ohne offenen SSH-Port. Der Agent führt Befehle als root aus.</p>
+          </div>
+          <div v-if="host.transport !== 'agent'" class="card">
             <h2>SSH</h2>
             <p class="small">Host-Key: <span class="mono">{{ host.host_key || 'noch nicht bekannt' }}</span></p>
             <div class="row">

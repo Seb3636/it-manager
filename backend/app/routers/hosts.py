@@ -155,11 +155,46 @@ def update_host(hid: int, data: HostIn, db: Session = Depends(get_db), user=Depe
     return monitor.host_summary(h)
 
 
+class HostAccessIn(BaseModel):
+    transport: str | None = None  # ssh | agent
+    monitor_only: bool | None = None
+
+
+@router.post("/hosts/{hid}/approve")
+def approve_host(hid: int, db: Session = Depends(get_db), user=Depends(require("admin"))):
+    h = _host(db, hid)
+    h.approved = True
+    db.commit()
+    audit(user, "host_approved", h.name)
+    return monitor.host_summary(h)
+
+
+@router.put("/hosts/{hid}/access")
+def host_access(hid: int, data: HostAccessIn, db: Session = Depends(get_db), user=Depends(require("admin"))):
+    h = _host(db, hid)
+    if data.transport is not None:
+        if data.transport not in ("ssh", "agent"):
+            raise HTTPException(400, "Verbindung muss ssh oder agent sein")
+        if data.transport == "agent" and not h.agent_token_hash:
+            raise HTTPException(400, "Auf diesem Host ist kein Agent installiert")
+        h.transport = data.transport
+    if data.monitor_only is not None:
+        h.monitor_only = data.monitor_only
+    db.commit()
+    audit(user, "host_access_changed", h.name, detail=f"transport={h.transport or 'ssh'} monitor_only={bool(h.monitor_only)}")
+    return monitor.host_summary(h)
+
+
 @router.delete("/hosts/{hid}")
-def delete_host(hid: int, db: Session = Depends(get_db), user=Depends(require("admin"))):
+async def delete_host(hid: int, db: Session = Depends(get_db), user=Depends(require("admin"))):
     h = _host(db, hid)
     from ..models import PortLink
     db.query(PortLink).filter(PortLink.target_type == "host", PortLink.target_id == hid).delete()
+    from ..services import agentlink
+    link = agentlink.links.pop(hid, None)
+    if link:
+        link.shutdown()
+        asyncio.create_task(link.ws.close(code=4403))
     db.delete(h)
     db.commit()
     audit(user, "host_deleted", h.name)

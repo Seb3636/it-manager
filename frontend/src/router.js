@@ -6,6 +6,7 @@ const routes = [
   { path: '/', component: () => import('./views/Dashboard.vue') },
   { path: '/hosts', component: () => import('./views/Hosts.vue') },
   { path: '/checks', component: () => import('./views/Checks.vue') },
+  { path: '/hosts/enroll', component: () => import('./views/EnrollTokens.vue') },
   { path: '/hosts/:id', component: () => import('./views/HostDetail.vue'), props: true },
   { path: '/discovery', component: () => import('./views/Discovery.vue') },
   { path: '/network', component: () => import('./views/NetworkDevices.vue') },

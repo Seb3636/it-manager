@@ -113,7 +113,7 @@ async def build_host_archive(job: BackupJob, dest: Path) -> list[str]:
         paths = " ".join(shlex.quote(p) for p in job.paths)
         tar = f"tar -czf - --ignore-failed-read --warning=no-file-changed {excludes} {paths} 2>/tmp/.itm-tar-err; " \
               f"rc=$?; cat /tmp/.itm-tar-err >&2; rm -f /tmp/.itm-tar-err; exit $rc"
-        prefix, stdin = _sudo_prefix(host.credential)
+        prefix, stdin = _sudo_prefix(host)
         proc = await conn.create_process(f"{prefix}sh -c {shlex.quote(tar)}", encoding=None)
         if stdin:
             proc.stdin.write(stdin.encode())

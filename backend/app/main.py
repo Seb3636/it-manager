@@ -16,7 +16,7 @@ from .db import Base, engine, migrate, session
 from .models import AlertRule, User
 import html
 
-from .routers import (agent, alerts, auth, backups, branding, catalog, certs, checks, discovery, hosts, network, notifications, ports,
+from .routers import (agent, alerts, auth, backups, branding, catalog, certs, checks, discovery, enroll, hosts, network, notifications, ports,
                       push, scripts, system, users, widget)
 from .security import hash_password
 from .ws import hub
@@ -137,7 +137,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="IT-Manager", lifespan=lifespan, docs_url="/api/docs", openapi_url="/api/openapi.json")
 for r in (auth, users, hosts, agent, certs, scripts, alerts, system, branding, notifications, widget, network, backups,
-          checks, push, discovery, ports, catalog):
+          checks, push, discovery, ports, catalog, enroll):
     app.include_router(r.router)
 
 

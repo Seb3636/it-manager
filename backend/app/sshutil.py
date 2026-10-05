@@ -39,6 +39,12 @@ def _client_keys(cred: Credential):
 
 
 async def connect(host: Host, timeout: int = 15) -> asyncssh.SSHClientConnection:
+    if (host.transport or "ssh") == "agent":
+        from .services.agentlink import LinkError, get_connection
+        try:
+            return get_connection(host)
+        except LinkError as e:
+            raise SSHError(str(e)) from e
     cred = host.credential
     if not cred:
         raise SSHError(f"Host {host.name} hat keine Zugangsdaten")
@@ -74,8 +80,14 @@ async def connect(host: Host, timeout: int = 15) -> asyncssh.SSHClientConnection
     return conn
 
 
-def _sudo_prefix(cred: Credential) -> tuple[str, str | None]:
-    if cred.username == "root":
+def _sudo_prefix(target) -> tuple[str, str | None]:
+    """target: Host (preferred) or Credential. Agent hosts run commands as root – no sudo."""
+    if isinstance(target, Host):
+        if (target.transport or "ssh") == "agent":
+            return "", None
+        target = target.credential
+    cred = target
+    if cred is None or cred.username == "root":
         return "", None
     pw = decrypt(cred.sudo_password) or (decrypt(cred.secret) if cred.auth_type == "password" else None)
     if pw:
@@ -91,7 +103,7 @@ async def run(host: Host, command: str, sudo: bool = False, timeout: int = 120,
     try:
         stdin = None
         if sudo:
-            prefix, stdin = _sudo_prefix(host.credential)
+            prefix, stdin = _sudo_prefix(host)
             command = f"{prefix}sh -c {shlex.quote(command)}"
         try:
             r = await asyncio.wait_for(conn.run(command, input=stdin, check=False), timeout)
@@ -176,7 +188,7 @@ async def _stream(conn: asyncssh.SSHClientConnection, host: Host, command: str, 
                   timeout: int) -> tuple[str, bool]:
     stdin = None
     if sudo:
-        prefix, stdin = _sudo_prefix(host.credential)
+        prefix, stdin = _sudo_prefix(host)
         command = f"{prefix}sh -c {shlex.quote(command)}"
     proc = await conn.create_process(command, stderr=asyncssh.STDOUT)
     if stdin:
@@ -263,22 +275,64 @@ async def run_detached(host: Host, tag: str, *, command: str | None = None, scri
                 await _stream(conn, host, f"kill -TERM -{pid} 2>/dev/null || kill -TERM {pid}", sudo, None, 30)
             return Result(124, text, f"Timeout nach {timeout}s – Prozess beendet")
         if code is None:
+            if _is_agent(host) and pid:
+                # agent channel lost while the job keeps running on the host: follow it again after reconnect
+                return await reattach(host, tag, pid, sudo, on_chunk, timeout, skip=len(text))
             return Result(-1, text, "Prozess ohne Exit-Code beendet (abgebrochen?)")
         return Result(code, text, "")
     finally:
         conn.close()
 
 
-async def reattach(host: Host, tag: str, pid: str, sudo: bool, on_chunk=None, timeout: int = 6 * 3600) -> Result:
-    """Follow a detached run again (e.g. after a restart of this server)."""
-    conn = await connect(host)
-    try:
-        log = f"{RUN_DIR}/{tag}.log"
-        output, timed_out = await _stream(conn, host, _follow_script(log, shlex.quote(pid)), sudo,
-                                          _Filter(on_chunk, None), timeout)
+def _is_agent(host: Host) -> bool:
+    return (host.transport or "ssh") == "agent"
+
+
+async def _wait_connect(host: Host, wait: int = 900):
+    """Agent hosts: the channel may be briefly gone (restart of this server or the agent) – wait for it."""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + wait
+    while True:
+        try:
+            return await connect(host)
+        except SSHError:
+            if not _is_agent(host) or loop.time() > deadline:
+                raise
+            await asyncio.sleep(5)
+
+
+class _Skip:
+    """Drops the first n characters (output already delivered before the connection was lost)."""
+
+    def __init__(self, on_chunk, n: int):
+        self.on_chunk, self.n = on_chunk, n
+
+    async def __call__(self, chunk: str):
+        if self.n:
+            cut = min(self.n, len(chunk))
+            chunk, self.n = chunk[cut:], self.n - cut
+        if chunk and self.on_chunk:
+            await self.on_chunk(chunk)
+
+
+async def reattach(host: Host, tag: str, pid: str, sudo: bool, on_chunk=None, timeout: int = 6 * 3600,
+                   skip: int = 0) -> Result:
+    """Follow a detached run again (after a restart of this server, or a lost agent channel)."""
+    log = f"{RUN_DIR}/{tag}.log"
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    while True:
+        conn = await _wait_connect(host)
+        try:
+            output, timed_out = await _stream(conn, host, _follow_script(log, shlex.quote(pid)), sudo,
+                                              _Filter(_Skip(on_chunk, skip) if skip else on_chunk, None),
+                                              max(30, int(deadline - loop.time())))
+        finally:
+            conn.close()
         text, code, _ = _parse(output)
-        if code is None:
-            return Result(-1, text, "Prozess wurde auf dem Host beendet, Exit-Code unbekannt")
-        return Result(code, text, "")
-    finally:
-        conn.close()
+        if code is not None:
+            return Result(code, text, "")
+        if _is_agent(host) and not timed_out and loop.time() < deadline:
+            skip = max(skip, len(text))  # channel lost again: wait and follow once more
+            continue
+        return Result(-1, text, "Prozess wurde auf dem Host beendet, Exit-Code unbekannt")

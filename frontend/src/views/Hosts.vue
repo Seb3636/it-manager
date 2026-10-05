@@ -86,6 +86,7 @@ async function runCmd() {
       <button @click="bulk('security')">Security-Updates</button>
       <button v-if="can('admin')" class="danger" @click="bulk('reboot')">Neustart</button>
     </template>
+    <router-link v-if="can('admin')" to="/hosts/enroll" class="btn">⇣ Agent-Registrierung</router-link>
     <router-link v-if="can('admin')" to="/discovery" class="btn">⌕ Netzwerk scannen</router-link>
     <button v-if="can('admin')" class="primary" @click="openAdd">+ Host</button>
   </div>
@@ -103,7 +104,12 @@ async function runCmd() {
           <td><strong>{{ h.name }}</strong> <Activity :host-id="h.id" /><div class="muted small">{{ h.os }}</div></td>
           <td class="mono small">{{ h.address }}</td>
           <td><Tag v-for="t in h.tags" :key="t" :name="t" /></td>
-          <td class="nowrap"><span class="badge">{{ h.monitor_mode }}</span> <span v-if="h.platform === 'windows'" class="badge" title="Windows">⊞ Win</span></td>
+          <td class="nowrap"><span v-if="h.transport === 'agent'" class="badge" :class="h.agent_connected ? 'ok' : 'crit'"
+              :title="h.agent_connected ? 'Agent-Kanal verbunden' : 'Agent-Kanal getrennt'">⇄ Agent</span>
+            <span v-else class="badge">{{ h.monitor_mode }}</span>
+            <span v-if="h.platform === 'windows'" class="badge" title="Windows">⊞ Win</span>
+            <span v-if="!h.approved" class="badge warn">wartet auf Freigabe</span>
+            <span v-if="h.monitor_only" class="badge" title="Nur-Monitoring">👁</span></td>
           <td><Bar :value="h.cpu" /></td>
           <td><Bar :value="h.mem" /></td>
           <td><Bar :value="h.disk" :warn="80" /></td>

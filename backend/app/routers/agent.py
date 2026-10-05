@@ -1,13 +1,23 @@
+import asyncio
+import hashlib
+import json
 import re
+import secrets
+import shlex
+import time as _time
+from datetime import datetime, timezone
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import PlainTextResponse
+from pydantic import BaseModel
 from sqlalchemy import select
 
 from ..config import AGENT_FILE
 from ..db import session
-from ..models import Host
-from ..services import monitor
+from ..models import EnrollToken, Host
+from ..security import audit, get_setting
+from ..services import agentlink, monitor
+from ..ws import hub
 
 router = APIRouter(prefix="/api/agent", tags=["agent"])
 
@@ -41,3 +51,170 @@ def script(platform: str = "linux"):
         from ..services import windows
         return windows.AGENT_PS.read_text()
     return AGENT_FILE.read_text()
+
+
+# ------------------------------------------------------------------ channel, enrollment, installer
+
+
+_enroll_fails: dict[str, list[float]] = {}
+
+
+@router.websocket("/ws")
+async def channel(ws: WebSocket):
+    auth = ws.headers.get("authorization", "")
+    th = monitor.token_hash(auth[7:]) if auth.startswith("Bearer ") else None
+    with session() as db:
+        host = db.scalar(select(Host).where(Host.agent_token_hash == th)) if th else None
+        hid = host.id if host else None
+    if not hid:
+        await ws.close(code=4401)
+        return
+    await ws.accept()
+    link = None
+    try:
+        hello = json.loads(await asyncio.wait_for(ws.receive_text(), 20))
+        if hello.get("t") != "hello":
+            await ws.close(code=4400)
+            return
+        old = agentlink.links.get(hid)
+        if old:
+            old.shutdown()
+        link = agentlink.AgentLink(hid, ws, hello.get("version"), bool(hello.get("allow_commands", True)))
+        agentlink.links[hid] = link
+        with session() as db:
+            h = db.get(Host, hid)
+            if hello.get("version"):
+                h.agent_version = hello["version"]
+            db.commit()
+            hub.publish("host", monitor.host_summary(h))
+        await link.send(t="welcome", interval=monitor.AGENT_INTERVAL, agent_version=agent_version())
+        while True:
+            m = json.loads(await ws.receive_text())
+            if m.get("t") == "report":
+                await monitor.ingest(hid, m.get("data") or {}, "agent")
+            else:
+                link.dispatch(m)
+    except (WebSocketDisconnect, asyncio.TimeoutError, RuntimeError, json.JSONDecodeError):
+        pass
+    finally:
+        if link:
+            link.shutdown()
+            if agentlink.links.get(hid) is link:
+                del agentlink.links[hid]
+            with session() as db:
+                h = db.get(Host, hid)
+                if h:
+                    hub.publish("host", monitor.host_summary(h))
+
+
+class EnrollIn(BaseModel):
+    token: str
+    hostname: str
+    fqdn: str | None = None
+    machine_id: str | None = None
+    platform: str = "linux"
+    os: str | None = None
+    ip: str | None = None
+    version: str | None = None
+
+
+def _hash(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+@router.post("/enroll")
+def enroll(data: EnrollIn, request: Request):
+    ip = request.client.host if request.client else "?"
+    now_ts = _time.time()
+    recent = [t for t in _enroll_fails.get(ip, []) if now_ts - t < 900]
+    _enroll_fails[ip] = recent
+    if len(recent) >= 10:
+        raise HTTPException(429, "Zu viele fehlgeschlagene Versuche – bitte 15 Minuten warten")
+
+    def fail(msg: str):
+        _enroll_fails.setdefault(ip, []).append(now_ts)
+        audit(f"agent@{ip}", "enroll_failed", data.hostname[:64], detail=msg)
+        raise HTTPException(403, msg)
+
+    now = datetime.now(timezone.utc)
+    with session() as db:
+        tok = db.scalar(select(EnrollToken).where(EnrollToken.token_hash == _hash(data.token.strip())))
+        if not tok:
+            fail("Unbekanntes Registrierungs-Token")
+        if tok.revoked:
+            fail("Registrierungs-Token wurde widerrufen")
+        if tok.expires <= now:
+            fail("Registrierungs-Token ist abgelaufen")
+        if tok.uses >= tok.max_uses:
+            fail(f"Registrierungs-Token ist aufgebraucht ({tok.max_uses} Gerät(e))")
+        name = (data.hostname or "host").strip()[:120]
+        host = db.scalar(select(Host).where(Host.machine_id == data.machine_id)) if data.machine_id else None
+        reenroll = host is not None
+        if not host:
+            if db.scalar(select(Host).where(Host.name == name)):
+                name = f"{name} ({data.ip or ip})"
+            host = Host(name=name, address=data.ip or ip, port=22, tags=list(tok.tags or []), monitor_mode="agent",
+                        machine_id=data.machine_id or None, description=f"Per Agent registriert von {ip}")
+            db.add(host)
+        agent_token = secrets.token_urlsafe(32)
+        host.agent_token_hash = monitor.token_hash(agent_token)
+        host.transport, host.monitor_mode = "agent", "agent"
+        host.platform = data.platform if data.platform in ("linux", "windows") else "linux"
+        host.monitor_only = bool(tok.monitor_only)
+        host.approved = False if tok.require_approval else True
+        host.enroll_token_id = tok.id
+        host.status = host.status or "unknown"
+        tok.uses += 1
+        tok.last_used = now
+        db.commit()
+        out = {"host_id": host.id, "name": host.name, "agent_token": agent_token, "interval": monitor.AGENT_INTERVAL,
+               "monitor_only": host.monitor_only, "pending": host.approved is False}
+        summary = monitor.host_summary(host)
+        tok_name = tok.name
+    old = agentlink.links.get(out["host_id"])
+    if old:
+        old.shutdown()
+    audit(f"agent@{ip}", "host_reenrolled" if reenroll else "host_enrolled", out["name"],
+          detail=f"Token „{tok_name}“, {data.os or data.platform}, IP {ip}")
+    hub.publish("host", summary)
+    return out
+
+
+def _server_url(request: Request) -> str:
+    return (get_setting("agent_server_url") or get_setting("public_url") or str(request.base_url)).rstrip("/")
+
+
+@router.get("/install.sh", response_class=PlainTextResponse)
+def install_sh(request: Request):
+    """Linux installer: curl -fsSL <url>/api/agent/install.sh | sudo sh -s -- <TOKEN> [--insecure]"""
+    url = _server_url(request)
+    return f"""#!/bin/sh
+# IT-Manager agent installer – registers this host with an enrollment token
+set -e
+URL={shlex.quote(url)}
+TOKEN="$1"
+INSECURE=""
+[ "$2" = "--insecure" ] && INSECURE="--insecure"
+if [ -z "$TOKEN" ]; then echo "Aufruf: curl -fsSL $URL/api/agent/install.sh | sudo sh -s -- <TOKEN>" >&2; exit 1; fi
+if [ "$(id -u)" -ne 0 ]; then echo "Bitte als root bzw. mit sudo ausführen" >&2; exit 1; fi
+if ! command -v python3 >/dev/null 2>&1; then
+  echo ">>> installiere python3"
+  if command -v apt-get >/dev/null; then apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq python3
+  elif command -v dnf >/dev/null; then dnf -y -q install python3
+  elif command -v apk >/dev/null; then apk add -q python3
+  else echo "python3 fehlt – bitte manuell installieren" >&2; exit 1; fi
+fi
+CURL="curl -fsSL"; [ -n "$INSECURE" ] && CURL="curl -kfsSL"
+$CURL "$URL/api/agent/script" -o /usr/local/bin/itm-agent.py.new
+python3 -c "import ast,sys; ast.parse(open('/usr/local/bin/itm-agent.py.new').read())"
+mv /usr/local/bin/itm-agent.py.new /usr/local/bin/itm-agent.py
+chmod 755 /usr/local/bin/itm-agent.py
+python3 /usr/local/bin/itm-agent.py --enroll "$URL" "$TOKEN" $INSECURE
+chmod 600 /etc/itm-agent.conf
+cat > /etc/systemd/system/itm-agent.service <<'ITM_UNIT_EOF'
+{monitor.UNIT}ITM_UNIT_EOF
+systemctl daemon-reload
+systemctl enable itm-agent >/dev/null 2>&1
+systemctl restart itm-agent
+echo ">>> IT-Manager-Agent installiert und gestartet"
+"""

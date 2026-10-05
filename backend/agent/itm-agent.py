@@ -10,12 +10,13 @@ import platform
 import socket
 import ssl
 import subprocess
+import threading
 import sys
 import time
 import http.client
 import urllib.request
 
-VERSION = "1.3.0"
+VERSION = "1.4.0"
 REAL_FS = {"ext2", "ext3", "ext4", "xfs", "btrfs", "zfs", "vfat", "f2fs", "reiserfs", "jfs", "ntfs", "ntfs3", "exfat", "nfs", "nfs4", "cifs", "fuse.mergerfs"}
 SKIP_NET = ("lo", "veth", "docker", "br-", "virbr", "vnet", "tap", "fwpr", "fwln", "fwbr", "cali", "flannel", "cni")
 
@@ -437,13 +438,340 @@ def once():
     print(json.dumps(s.sample()))
 
 
-def self_update(cfg, ctx, latest):
+# ------------------------------------------------------------------ transport (HTTPS with optional pin, WebSocket channel)
+def _ssl_ctx(cfg):
+    if not cfg.get("url", "").startswith("https"):
+        return None
+    if cfg.get("verify_tls", True):
+        return ssl.create_default_context()
+    return ssl._create_unverified_context()  # self-signed: protected by the certificate pin instead
+
+
+def _check_pin(cfg, sock):
+    """verify_tls=False (self-signed): pin the server certificate seen at enrollment (TOFU)."""
+    if not isinstance(sock, ssl.SSLSocket) or cfg.get("verify_tls", True):
+        return
+    import hashlib
+    fp = hashlib.sha256(sock.getpeercert(True)).hexdigest()
+    if cfg.get("pin") and cfg["pin"] != fp:
+        raise ssl.SSLError("Server-Zertifikat stimmt nicht mit dem gespeicherten Fingerabdruck überein")
+    cfg["pin"] = fp
+
+
+def https(cfg, method, path, body=None, headers=None, timeout=20):
+    """Small HTTP(S) client with certificate pinning; returns (status, bytes)."""
+    from urllib.parse import urlparse
+    u = urlparse(cfg["url"].rstrip("/") + path)
+    if u.scheme == "https":
+        conn = http.client.HTTPSConnection(u.hostname, u.port or 443, timeout=timeout, context=_ssl_ctx(cfg))
+    else:
+        conn = http.client.HTTPConnection(u.hostname, u.port or 80, timeout=timeout)
+    try:
+        conn.connect()
+        _check_pin(cfg, conn.sock)
+        h = {"User-Agent": "itm-agent/" + VERSION}
+        if body is not None:
+            h["Content-Type"] = "application/json"
+        h.update(headers or {})
+        conn.request(method, u.path + ("?" + u.query if u.query else ""), body=body, headers=h)
+        r = conn.getresponse()
+        return r.status, r.read()
+    finally:
+        conn.close()
+
+
+class WS:
+    """Minimal RFC 6455 client (stdlib only)."""
+
+    def __init__(self, cfg, path, headers):
+        import base64
+        from urllib.parse import urlparse
+        u = urlparse(cfg["url"].rstrip("/") + path)
+        port = u.port or (443 if u.scheme == "https" else 80)
+        raw = socket.create_connection((u.hostname, port), timeout=20)
+        if u.scheme == "https":
+            raw = _ssl_ctx(cfg).wrap_socket(raw, server_hostname=u.hostname)
+            _check_pin(cfg, raw)
+        self.sock = raw
+        self.lock = threading.Lock()
+        key = base64.b64encode(os.urandom(16)).decode()
+        req = ["GET %s HTTP/1.1" % (u.path or "/"), "Host: %s:%d" % (u.hostname, port), "Upgrade: websocket",
+               "Connection: Upgrade", "Sec-WebSocket-Key: " + key, "Sec-WebSocket-Version: 13",
+               "User-Agent: itm-agent/" + VERSION] + ["%s: %s" % kv for kv in headers.items()]
+        self.sock.sendall(("\r\n".join(req) + "\r\n\r\n").encode())
+        buf = b""
+        while b"\r\n\r\n" not in buf:
+            chunk = self.sock.recv(4096)
+            if not chunk:
+                raise ConnectionError("Verbindung beim Handshake geschlossen")
+            buf += chunk
+        head, self.rest = buf.split(b"\r\n\r\n", 1)
+        status = head.split(b"\r\n")[0]
+        if b" 101 " not in status + b" ":
+            raise ConnectionError("WebSocket abgelehnt: " + status.decode(errors="replace"))
+        self.sock.settimeout(None)
+
+    def _read(self, n):
+        out = self.rest[:n]
+        self.rest = self.rest[n:]
+        while len(out) < n:
+            chunk = self.sock.recv(max(65536, n - len(out)))
+            if not chunk:
+                raise ConnectionError("Verbindung geschlossen")
+            out += chunk
+        if len(out) > n:
+            self.rest = out[n:] + self.rest
+            out = out[:n]
+        return out
+
+    def send(self, text, opcode=1):
+        import struct
+        data = text.encode() if isinstance(text, str) else text
+        head = bytearray([0x80 | opcode])
+        n = len(data)
+        if n < 126:
+            head.append(0x80 | n)
+        elif n < 65536:
+            head.append(0x80 | 126)
+            head += struct.pack(">H", n)
+        else:
+            head.append(0x80 | 127)
+            head += struct.pack(">Q", n)
+        mask = os.urandom(4)
+        head += mask
+        masked = bytes(b ^ mask[i % 4] for i, b in enumerate(data)) if n < 4096 else _mask(data, mask)
+        with self.lock:
+            self.sock.sendall(bytes(head) + masked)
+
+    def recv(self):
+        """Next text message (handles ping/pong/close/fragments); raises ConnectionError on close."""
+        import struct
+        parts = []
+        while True:
+            b1, b2 = self._read(2)
+            op, n = b1 & 0x0F, b2 & 0x7F
+            if n == 126:
+                n = struct.unpack(">H", self._read(2))[0]
+            elif n == 127:
+                n = struct.unpack(">Q", self._read(8))[0]
+            mask = self._read(4) if b2 & 0x80 else None
+            data = self._read(n) if n else b""
+            if mask:
+                data = _mask(data, mask)
+            if op == 8:
+                raise ConnectionError("vom Server geschlossen")
+            if op == 9:
+                self.send(data, opcode=10)
+                continue
+            if op == 10:
+                continue
+            parts.append(data)
+            if b1 & 0x80:
+                return b"".join(parts).decode("utf-8", "replace")
+
+    def close(self):
+        try:
+            self.send(b"", opcode=8)
+        except Exception:
+            pass
+        try:
+            self.sock.close()
+        except Exception:
+            pass
+
+
+def _mask(data, mask):
+    n = len(data)
+    m = int.from_bytes((mask * (n // 4 + 1))[:n], "big")
+    return (int.from_bytes(data, "big") ^ m).to_bytes(n, "big")
+
+
+# ------------------------------------------------------------------ remote execution over the channel
+class Remote:
+    """Processes started by the server: plain (pipes) or interactive (pty, for the web terminal)."""
+
+    def __init__(self, ws, allow):
+        self.ws, self.allow, self.procs = ws, allow, {}
+
+    def send(self, **msg):
+        self.ws.send(json.dumps(msg))
+
+    def handle(self, m):
+        t, pid = m.get("t"), m.get("id")
+        if t in ("spawn", "write") and not self.allow:
+            self.send(t="exit" if t == "spawn" else "res", id=pid, code=126, ok=False,
+                      error="Befehle sind auf diesem Host deaktiviert (Nur-Monitoring)")
+            return
+        if t == "spawn":
+            threading.Thread(target=self.spawn, args=(m,), daemon=True).start()
+        elif t == "write":
+            threading.Thread(target=self.write, args=(m,), daemon=True).start()
+        elif pid in self.procs:
+            p = self.procs[pid]
+            try:
+                if t == "stdin":
+                    import base64
+                    p.stdin(base64.b64decode(m["d"]))
+                elif t == "eof":
+                    p.eof()
+                elif t == "resize":
+                    p.resize(int(m.get("cols", 80)), int(m.get("rows", 24)))
+                elif t == "kill":
+                    p.kill()
+            except Exception as e:
+                sys.stderr.write("process %s: %s\n" % (pid, e))
+
+    def write(self, m):
+        import base64
+        try:
+            path = m["path"]
+            d = os.path.dirname(path)
+            if d:
+                os.makedirs(d, exist_ok=True)
+            tmp = path + ".itm-tmp"
+            with open(tmp, "wb") as f:
+                f.write(base64.b64decode(m.get("d", "")))
+            if m.get("mode") is not None:
+                os.chmod(tmp, int(m["mode"]))
+            os.replace(tmp, path)
+            self.send(t="res", id=m["id"], ok=True)
+        except Exception as e:
+            self.send(t="res", id=m["id"], ok=False, error=str(e))
+
+    def spawn(self, m):
+        import base64
+        pid = m["id"]
+        try:
+            p = (PtyProc if m.get("pty") else PipeProc)(m)
+        except Exception as e:
+            self.send(t="out", id=pid, s="e", d=base64.b64encode(("start failed: %s\n" % e).encode()).decode())
+            self.send(t="exit", id=pid, code=127)
+            return
+        self.procs[pid] = p
+        def emit(stream, data):
+            try:
+                self.send(t="out", id=pid, s=stream, d=base64.b64encode(data).decode())
+            except Exception:
+                pass  # channel gone – the process is killed by kill_all()
+        try:
+            code = p.run(emit)
+        finally:
+            self.procs.pop(pid, None)
+        try:
+            self.send(t="exit", id=pid, code=code)
+        except Exception:
+            pass
+
+    def kill_all(self):
+        for p in list(self.procs.values()):
+            try:
+                p.kill()
+            except Exception:
+                pass
+
+
+class PipeProc:
+    def __init__(self, m):
+        self.p = subprocess.Popen(["/bin/sh", "-c", m["cmd"]], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                  stderr=subprocess.STDOUT if m.get("merge") else subprocess.PIPE, start_new_session=True)
+
+    def run(self, emit):
+        readers = []
+        for stream, f in (("o", self.p.stdout), ("e", self.p.stderr)):
+            if f is None:
+                continue
+            def pump(stream=stream, f=f):
+                fd = f.fileno()
+                while True:
+                    data = os.read(fd, 65536)
+                    if not data:
+                        break
+                    emit(stream, data)
+            th = threading.Thread(target=pump, daemon=True)
+            th.start()
+            readers.append(th)
+        for th in readers:
+            th.join()
+        return self.p.wait()
+
+    def stdin(self, data):
+        self.p.stdin.write(data)
+        self.p.stdin.flush()
+
+    def eof(self):
+        self.p.stdin.close()
+
+    def resize(self, cols, rows):
+        pass
+
+    def kill(self):
+        import signal
+        try:
+            os.killpg(self.p.pid, signal.SIGTERM)
+        except OSError:
+            return
+        def hard():
+            time.sleep(5)
+            try:
+                os.killpg(self.p.pid, signal.SIGKILL)
+            except OSError:
+                pass
+        threading.Thread(target=hard, daemon=True).start()
+
+
+class PtyProc:
+    def __init__(self, m):
+        import pty
+        shell = m.get("cmd") or os.environ.get("SHELL") or ("/bin/bash" if os.path.exists("/bin/bash") else "/bin/sh")
+        self.pid, self.fd = pty.fork()
+        if self.pid == 0:
+            os.environ["TERM"] = m.get("term") or "xterm-256color"
+            try:
+                os.setpriority(os.PRIO_PROCESS, 0, 0)  # the agent itself runs with Nice=10
+            except (AttributeError, OSError):
+                pass
+            os.chdir(os.path.expanduser("~"))
+            os.execvp(shell, [shell, "-l"])
+        self.resize(int(m.get("cols", 120)), int(m.get("rows", 32)))
+
+    def run(self, emit):
+        while True:
+            try:
+                data = os.read(self.fd, 65536)
+            except OSError:
+                break
+            if not data:
+                break
+            emit("o", data)
+        _, status = os.waitpid(self.pid, 0)
+        os.close(self.fd)
+        return os.WEXITSTATUS(status) if os.WIFEXITED(status) else -1
+
+    def stdin(self, data):
+        os.write(self.fd, data)
+
+    def eof(self):
+        os.write(self.fd, b"\x04")
+
+    def resize(self, cols, rows):
+        import fcntl
+        import struct
+        import termios
+        fcntl.ioctl(self.fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+
+    def kill(self):
+        import signal
+        try:
+            os.kill(self.pid, signal.SIGHUP)
+        except OSError:
+            pass
+
+
+# ------------------------------------------------------------------ main loop
+def self_update(cfg, latest):
     """Replace this script with the server's version and restart (agent runs as root via systemd)."""
-    url = cfg["url"].rstrip("/") + "/api/agent/script"
-    req = urllib.request.Request(url, headers={"Authorization": "Bearer " + cfg["token"]})
-    with urllib.request.urlopen(req, timeout=30, context=ctx) as r:
-        code = r.read()
-    if b"VERSION = " not in code or b"def loop(" not in code:
+    status, code = https(cfg, "GET", "/api/agent/script", headers={"Authorization": "Bearer " + cfg["token"]}, timeout=30)
+    if status != 200 or b"VERSION = " not in code or b"def loop(" not in code:
         raise RuntimeError("unerwarteter Inhalt")
     compile(code, "itm-agent.py", "exec")  # refuse anything that does not even parse
     path = os.path.abspath(__file__)
@@ -456,35 +784,135 @@ def self_update(cfg, ctx, latest):
     os.execv(sys.executable, [sys.executable, path] + sys.argv[1:])
 
 
+def save_cfg(cfg_path, cfg):
+    tmp = cfg_path + ".tmp"
+    old = os.umask(0o077)
+    try:
+        with open(tmp, "w") as f:
+            json.dump(cfg, f)
+        os.replace(tmp, cfg_path)
+    finally:
+        os.umask(old)
+
+
+class Channel(threading.Thread):
+    """Persistent outbound WebSocket to the server: reports + commands. Reconnects with backoff."""
+
+    def __init__(self, cfg, cfg_path):
+        super().__init__(daemon=True)
+        self.cfg, self.cfg_path, self.ws, self.remote = cfg, cfg_path, None, None
+        self.interval, self.latest = int(cfg.get("interval", 10)), None
+        self.connected = threading.Event()
+
+    def send_report(self, snap):
+        ws = self.ws
+        if not ws or not self.connected.is_set():
+            return False
+        try:
+            ws.send(json.dumps({"t": "report", "data": snap}))
+            return True
+        except Exception:
+            self.connected.clear()
+            return False
+
+    def run(self):
+        delay = 2
+        while True:
+            pin_before = self.cfg.get("pin")
+            try:
+                self.ws = WS(self.cfg, "/api/agent/ws", {"Authorization": "Bearer " + self.cfg["token"]})
+                if self.cfg.get("pin") != pin_before:
+                    save_cfg(self.cfg_path, self.cfg)
+                self.remote = Remote(self.ws, self.cfg.get("allow_commands", True))
+                self.ws.send(json.dumps({"t": "hello", "version": VERSION, "platform": "linux",
+                                         "allow_commands": self.cfg.get("allow_commands", True)}))
+                self.connected.set()
+                delay = 2
+                while True:
+                    m = json.loads(self.ws.recv())
+                    if m.get("t") == "welcome":
+                        self.interval = int(m.get("interval", self.interval))
+                        self.latest = m.get("agent_version")
+                    else:
+                        self.remote.handle(m)
+            except Exception as e:
+                sys.stderr.write("channel: %s\n" % e)
+            self.connected.clear()
+            if self.remote:
+                self.remote.kill_all()
+            if self.ws:
+                self.ws.close()
+            time.sleep(delay)
+            delay = min(delay * 2, 60)
+
+
 def loop(cfg_path):
     with open(cfg_path) as f:
         cfg = json.load(f)
-    url = cfg["url"].rstrip("/") + "/api/agent/report"
     interval = int(cfg.get("interval", 10))
-    ctx = None
-    if url.startswith("https") and not cfg.get("verify_tls", True):
-        ctx = ssl._create_unverified_context()
+    ch = None
+    if cfg.get("channel", True):
+        ch = Channel(cfg, cfg_path)
+        ch.start()
+        ch.connected.wait(10)
     s = Sampler()
     time.sleep(1)
     while True:
         start = time.time()
         try:
-            body = json.dumps(s.sample()).encode()
-            req = urllib.request.Request(url, data=body, method="POST", headers={
-                "Content-Type": "application/json", "Authorization": "Bearer " + cfg["token"]})
-            with urllib.request.urlopen(req, timeout=15, context=ctx) as r:
-                resp = json.loads(r.read() or b"{}")
+            snap = s.sample()
+            latest = None
+            if ch and ch.send_report(snap):
+                interval, latest = ch.interval, ch.latest
+            else:  # no channel (older server / proxy without WebSocket): plain HTTPS report
+                status, body = https(cfg, "POST", "/api/agent/report", json.dumps(snap).encode(),
+                                     {"Authorization": "Bearer " + cfg["token"]}, timeout=15)
+                if status != 200:
+                    raise RuntimeError("HTTP %s" % status)
+                resp = json.loads(body or b"{}")
                 interval = int(resp.get("interval", interval))
-            latest = resp.get("agent_version")
+                latest = resp.get("agent_version")
             if latest and latest != VERSION and cfg.get("auto_update", True):
-                self_update(cfg, ctx, latest)
+                self_update(cfg, latest)
         except Exception as e:
             sys.stderr.write("report failed: %s\n" % e)
         time.sleep(max(1, interval - (time.time() - start)))
 
 
+def primary_ip():
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.connect(("192.0.2.1", 9))  # no packet is sent; selects the outgoing interface
+        ip = s.getsockname()[0]
+        s.close()
+        return ip
+    except OSError:
+        return None
+
+
+def enroll(url, token, insecure, cfg_path="/etc/itm-agent.conf"):
+    """One-time registration with an enrollment token; writes the agent configuration."""
+    cfg = {"url": url.rstrip("/"), "verify_tls": not insecure}
+    mid = read("/etc/machine-id").strip() or read("/var/lib/dbus/machine-id").strip()
+    body = json.dumps({"token": token, "hostname": socket.gethostname(), "fqdn": socket.getfqdn(), "machine_id": mid,
+                       "platform": "linux", "os": os_release(), "ip": primary_ip(), "version": VERSION}).encode()
+    status, resp = https(cfg, "POST", "/api/agent/enroll", body)
+    data = json.loads(resp or b"{}")
+    if status != 200:
+        sys.stderr.write("Registrierung fehlgeschlagen: %s\n" % (data.get("detail") or status))
+        sys.exit(2)
+    cfg.update({"token": data["agent_token"], "interval": data.get("interval", 10), "channel": True,
+                "allow_commands": not data.get("monitor_only"), "auto_update": True})
+    save_cfg(cfg_path, cfg)
+    print("Registriert als %s (Host %s)%s" % (data.get("name"), data.get("host_id"),
+                                              " – wartet auf Freigabe im IT-Manager" if data.get("pending") else ""))
+
+
 if __name__ == "__main__":
-    if "--once" in sys.argv:
+    if "--enroll" in sys.argv:
+        a = sys.argv[sys.argv.index("--enroll") + 1:]
+        enroll(a[0], a[1], "--insecure" in sys.argv)
+    elif "--once" in sys.argv:
         once()
     elif "--version" in sys.argv:
         print(VERSION)
