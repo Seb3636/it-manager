@@ -9,7 +9,7 @@
 param([switch]$Once, [string]$Config, [switch]$ScanUpdates, [switch]$InstallUpdates, [switch]$SecurityOnly,
       [string]$Enroll, [string]$Token, [switch]$Insecure)
 
-$VERSION = "1.1.1"
+$VERSION = "1.2.0"
 $ErrorActionPreference = "SilentlyContinue"
 $ProgressPreference = "SilentlyContinue"
 try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}
@@ -229,6 +229,8 @@ public static class ItmChannel {
             } catch (Exception e) { Console.Error.WriteLine("channel: " + e.GetBaseException().Message); }
             Connected = false;
             lock (procs) { foreach (var p in procs.Values) p.Kill(); procs.Clear(); }
+            List<string> ids; lock (socks) ids = new List<string>(socks.Keys);
+            foreach (var sid in ids) CloseSock(sid, false);
             try { ws.Dispose(); } catch {}
             Thread.Sleep(delay * 1000); delay = Math.Min(delay * 2, 60);
         }
@@ -252,6 +254,13 @@ public static class ItmChannel {
                               : "{\"t\":\"res\",\"id\":" + id + ",\"ok\":false,\"error\":\"Befehle sind auf diesem Host deaktiviert\"}");
             return;
         }
+        if (t == "tcp_open" || t == "udp" || t == "ping") { var th = new Thread(() => Net(m)); th.IsBackground = true; th.Start(); return; }
+        if (t == "tcp_data") {
+            System.Net.Sockets.Socket so; lock (socks) socks.TryGetValue(id ?? "", out so);
+            if (so != null) { try { so.Send(Convert.FromBase64String(m.Get("d"))); } catch { CloseSock(id, true); } }
+            return;
+        }
+        if (t == "tcp_close") { CloseSock(id, false); return; }
         if (t == "spawn") { Spawn(m); return; }
         if (t == "write") { var th = new Thread(() => Write(m)); th.IsBackground = true; th.Start(); return; }
         Proc p; lock (procs) procs.TryGetValue(id ?? "", out p);
@@ -261,6 +270,72 @@ public static class ItmChannel {
             else if (t == "eof") p.Eof();
             else if (t == "kill") p.Kill();
         } catch (Exception e) { Console.Error.WriteLine("proc " + id + ": " + e.Message); }
+    }
+
+    // ---- network probe: TCP relay, UDP request/response, ping (devices in this computer's network)
+    static readonly Dictionary<string, System.Net.Sockets.Socket> socks = new Dictionary<string, System.Net.Sockets.Socket>();
+
+    static void CloseSock(string id, bool notify) {
+        System.Net.Sockets.Socket so;
+        lock (socks) { if (!socks.TryGetValue(id ?? "", out so)) return; socks.Remove(id); }
+        try { so.Close(); } catch {}
+        if (notify) { try { Send("{\"t\":\"tcp_close\",\"id\":" + id + "}"); } catch {} }
+    }
+
+    static void Net(Json m) {
+        string t = m.Get("t"), id = m.Get("id"), host = m.Get("host");
+        try {
+            if (t == "ping") {
+                int count = int.Parse(m.Get("count") ?? "4"); double to = double.Parse(m.Get("timeout") ?? "1.5", System.Globalization.CultureInfo.InvariantCulture);
+                var rtts = new List<double>(); string addr = host;
+                using (var ping = new System.Net.NetworkInformation.Ping()) {
+                    for (int i = 0; i < count; i++) {
+                        var r = ping.Send(host, (int)(to * 1000));
+                        if (r.Address != null) addr = r.Address.ToString();
+                        if (r.Status == System.Net.NetworkInformation.IPStatus.Success) rtts.Add(r.RoundtripTime);
+                        if (i < count - 1) Thread.Sleep(200);
+                    }
+                }
+                int n = rtts.Count; var inv = System.Globalization.CultureInfo.InvariantCulture;
+                Func<double, string> f = v => v.ToString("0.##", inv);
+                double min = n > 0 ? rtts[0] : 0, max = 0, sum = 0; foreach (var v in rtts) { if (v < min) min = v; if (v > max) max = v; sum += v; }
+                Send("{\"t\":\"res\",\"id\":" + id + ",\"ok\":true,\"address\":" + J(addr) + ",\"sent\":" + count + ",\"received\":" + n
+                     + ",\"loss\":" + f((count - n) * 100.0 / count) + ",\"rtt_min\":" + (n > 0 ? f(min) : "null")
+                     + ",\"rtt_avg\":" + (n > 0 ? f(sum / n) : "null") + ",\"rtt_max\":" + (n > 0 ? f(max) : "null") + "}");
+            } else if (t == "udp") {
+                using (var u = new System.Net.Sockets.UdpClient()) {
+                    double to = double.Parse(m.Get("timeout") ?? "3", System.Globalization.CultureInfo.InvariantCulture);
+                    u.Client.ReceiveTimeout = (int)(to * 1000);
+                    u.Connect(host, int.Parse(m.Get("port")));
+                    var data = Convert.FromBase64String(m.Get("d")); u.Send(data, data.Length);
+                    var replies = new List<string>(); var ep = new IPEndPoint(IPAddress.Any, 0);
+                    try {
+                        replies.Add(Convert.ToBase64String(u.Receive(ref ep)));
+                        u.Client.ReceiveTimeout = 50;
+                        while (true) replies.Add(Convert.ToBase64String(u.Receive(ref ep)));
+                    } catch (System.Net.Sockets.SocketException) {}
+                    var sb = new StringBuilder();
+                    foreach (var r in replies) { if (sb.Length > 0) sb.Append(','); sb.Append('"').Append(r).Append('"'); }
+                    Send("{\"t\":\"res\",\"id\":" + id + ",\"ok\":true,\"replies\":[" + sb + "]}");
+                }
+            } else {  // tcp_open
+                var so = new System.Net.Sockets.Socket(System.Net.Sockets.SocketType.Stream, System.Net.Sockets.ProtocolType.Tcp);
+                var ar = so.BeginConnect(host, int.Parse(m.Get("port")), null, null);
+                if (!ar.AsyncWaitHandle.WaitOne(10000)) { so.Close(); throw new Exception("Timeout beim Verbinden"); }
+                so.EndConnect(ar);
+                lock (socks) socks[id] = so;
+                Send("{\"t\":\"res\",\"id\":" + id + ",\"ok\":true}");
+                var buf = new byte[65536]; int n;
+                try { while ((n = so.Receive(buf)) > 0) Out2(id, buf, n); } catch {}
+                CloseSock(id, true);
+            }
+        } catch (Exception e) {
+            try { Send("{\"t\":\"res\",\"id\":" + id + ",\"ok\":false,\"error\":" + J(e.GetBaseException().Message) + "}"); } catch {}
+        }
+    }
+
+    static void Out2(string id, byte[] buf, int n) {
+        Send("{\"t\":\"tcp_data\",\"id\":" + id + ",\"d\":\"" + Convert.ToBase64String(buf, 0, n) + "\"}");
     }
 
     static void Write(Json m) {

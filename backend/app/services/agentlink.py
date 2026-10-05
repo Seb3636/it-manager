@@ -29,6 +29,7 @@ class AgentLink:
         self.ids = itertools.count(1)
         self.procs: dict[int, "AgentProcess"] = {}
         self.pending: dict[int, asyncio.Future] = {}
+        self.streams: dict[int, asyncio.Queue] = {}  # probe TCP relays
         self.lock = asyncio.Lock()
         self.closed = False
 
@@ -44,6 +45,10 @@ class AgentLink:
             self.procs[pid].feed(m.get("s", "o"), base64.b64decode(m.get("d", "")))
         elif t == "exit" and pid in self.procs:
             self.procs.pop(pid).finish(int(m.get("code", -1)))
+        elif t == "tcp_data" and pid in self.streams:
+            self.streams[pid].put_nowait(base64.b64decode(m.get("d", "")))
+        elif t == "tcp_close" and pid in self.streams:
+            self.streams[pid].put_nowait(None)
         elif t == "res" and pid in self.pending:
             fut = self.pending.pop(pid)
             if not fut.done():
@@ -54,17 +59,23 @@ class AgentLink:
         for p in list(self.procs.values()):
             p.finish(-1, "Agent-Verbindung getrennt")
         self.procs.clear()
+        for q in self.streams.values():
+            q.put_nowait(None)
+        self.streams.clear()
         for f in self.pending.values():
             if not f.done():
                 f.set_exception(LinkError("Agent-Verbindung getrennt"))
         self.pending.clear()
 
-    async def request(self, timeout: float = 120, **msg) -> dict:
-        pid = next(self.ids)
+    async def request(self, wait: float = 120, pid: int | None = None, **msg) -> dict:
+        pid = pid or next(self.ids)
         fut = asyncio.get_running_loop().create_future()
         self.pending[pid] = fut
         await self.send(id=pid, **msg)
-        return await asyncio.wait_for(fut, timeout)
+        try:
+            return await asyncio.wait_for(fut, wait)
+        finally:
+            self.pending.pop(pid, None)
 
 
 class _Stream:
@@ -223,7 +234,7 @@ class AgentConnection:
         return _Result(proc.exit_status, out, err)
 
     async def write_file(self, path: str, data: bytes, mode: int | None = None):
-        r = await self.link.request(t="write", path=path, d=base64.b64encode(data).decode(), mode=mode, timeout=300)
+        r = await self.link.request(wait=300, t="write", path=path, d=base64.b64encode(data).decode(), mode=mode)
         if not r.get("ok"):
             raise LinkError(f"Datei {path} konnte nicht geschrieben werden: {r.get('error')}")
 

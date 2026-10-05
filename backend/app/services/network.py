@@ -10,7 +10,7 @@ from ..crypto import decrypt_json
 from ..db import session
 from ..models import NetMetric, NetworkDevice, SnmpCredential
 from ..ws import hub
-from . import catalog, fritzbox, ping, proxmox, snmp, sophos, sophos_updates, unifi
+from . import catalog, fritzbox, ping, probe, proxmox, snmp, sophos, sophos_updates, unifi
 
 log = logging.getLogger("itm.network")
 _polling: set[int] = set()
@@ -59,6 +59,7 @@ def device_summary(d: NetworkDevice) -> dict:
         "out_rate": sum(p.get("out_rate") or 0 for p in ports) if ports else None,
         "rtt": pg.get("rtt_avg"), "loss": pg.get("loss"),
         "integration": d.integration,
+        "probe_host_id": d.probe_host_id, "probe": probe.probe_name(d.probe_host_id),
     }
     fn = {"sophos": sophos_summary, "proxmox": proxmox_summary, "unifi": unifi_summary,
           "fritzbox": fritz_summary}.get(d.integration or "")
@@ -129,7 +130,25 @@ def fritz_summary(d: NetworkDevice) -> dict:
 async def fritz_collect(d: NetworkDevice) -> dict:
     cfg = d.integration_config or {}
     return await fritzbox.collect(d.address, cfg.get("user") or "", decrypt_json(d.secrets).get("fritz_password", ""),
-                                  bool(cfg.get("tls")))
+                                  bool(cfg.get("tls")), cfg.get("port"))
+
+
+async def _probe_view(d: NetworkDevice) -> NetworkDevice:
+    """Transient copy of the device whose addresses point at local forwarders through the probe's agent."""
+    pid = d.probe_host_id
+    cfg = dict(d.integration_config or {})
+    port = d.port
+    if cfg.get("url"):
+        cfg["url"] = await probe.rewrite_url(pid, cfg["url"])
+        cfg["verify_tls"] = False  # the certificate cannot match 127.0.0.1
+    if d.integration == "fritzbox":
+        cfg["port"] = await probe.tcp_forward(pid, d.address, 49443 if cfg.get("tls") else 49000)
+    if (d.method or "snmp") == "snmp":
+        port = await probe.udp_forward(pid, d.address, d.port or 161)
+    return NetworkDevice(id=d.id, name=d.name, kind=d.kind, method=d.method, address="127.0.0.1", port=port,
+                         version=d.version, credential_id=d.credential_id, secrets=d.secrets, v3_user=d.v3_user,
+                         v3_auth=d.v3_auth, v3_priv=d.v3_priv, integration=d.integration, integration_config=cfg,
+                         watched_names=d.watched_names, watched_ports=d.watched_ports, tags=d.tags)
 
 
 def proxmox_api(d: NetworkDevice) -> proxmox.Api | None:
@@ -239,8 +258,12 @@ async def _collect_sophos(d: NetworkDevice, prev: dict, base: dict) -> dict:
 
 
 async def _collect(d: NetworkDevice, prev: dict) -> dict:
+    real = d
+    if d.probe_host_id:
+        d = await _probe_view(d)
     if (d.method or "snmp") == "ping":
-        result = await ping.ping(d.address, count=4, timeout=1.5)
+        result = await (probe.ping(real.probe_host_id, real.address, count=4, timeout=1.5) if real.probe_host_id
+                        else ping.ping(d.address, count=4, timeout=1.5))
         if not result["received"]:
             raise OSError(f"Keine Antwort auf Ping ({result['address']})")
         snap = {"ts": datetime.now(timezone.utc).timestamp(), "ping": result}

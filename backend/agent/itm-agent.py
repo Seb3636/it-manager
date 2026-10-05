@@ -16,7 +16,7 @@ import time
 import http.client
 import urllib.request
 
-VERSION = "1.4.1"
+VERSION = "1.5.0"
 REAL_FS = {"ext2", "ext3", "ext4", "xfs", "btrfs", "zfs", "vfat", "f2fs", "reiserfs", "jfs", "ntfs", "ntfs3", "exfat", "nfs", "nfs4", "cifs", "fuse.mergerfs"}
 SKIP_NET = ("lo", "veth", "docker", "br-", "virbr", "vnet", "tap", "fwpr", "fwln", "fwbr", "cali", "flannel", "cni")
 
@@ -591,7 +591,7 @@ class Remote:
     """Processes started by the server: plain (pipes) or interactive (pty, for the web terminal)."""
 
     def __init__(self, ws, allow):
-        self.ws, self.allow, self.procs = ws, allow, {}
+        self.ws, self.allow, self.procs, self.socks = ws, allow, {}, {}
 
     def send(self, **msg):
         self.ws.send(json.dumps(msg))
@@ -601,6 +601,19 @@ class Remote:
         if t in ("spawn", "write") and not self.allow:
             self.send(t="exit" if t == "spawn" else "res", id=pid, code=126, ok=False,
                       error="Befehle sind auf diesem Host deaktiviert (Nur-Monitoring)")
+            return
+        if t in ("tcp_open", "udp", "ping"):  # network probe for devices in this host's network
+            threading.Thread(target=getattr(self, "net_" + t), args=(m,), daemon=True).start()
+            return
+        if t == "tcp_data" and pid in self.socks:
+            import base64
+            try:
+                self.socks[pid].sendall(base64.b64decode(m.get("d", "")))
+            except OSError:
+                self.close_sock(pid)
+            return
+        if t == "tcp_close":
+            self.close_sock(pid, notify=False)
             return
         if t == "spawn":
             self.spawn(m)  # registers the process before the next message (stdin/eof) is handled
@@ -620,6 +633,67 @@ class Remote:
                     p.kill()
             except Exception as e:
                 sys.stderr.write("process %s: %s\n" % (pid, e))
+
+    # ---- network probe (TCP relay, UDP request/response, ICMP ping)
+    def net_tcp_open(self, m):
+        import base64
+        pid = m["id"]
+        try:
+            sock = socket.create_connection((m["host"], int(m["port"])), timeout=10)
+            sock.settimeout(None)
+        except Exception as e:
+            self.send(t="res", id=pid, ok=False, error=str(e))
+            return
+        self.socks[pid] = sock
+        self.send(t="res", id=pid, ok=True)
+        try:
+            while True:
+                data = sock.recv(65536)
+                if not data:
+                    break
+                self.send(t="tcp_data", id=pid, d=base64.b64encode(data).decode())
+        except Exception:
+            pass
+        self.close_sock(pid)
+
+    def close_sock(self, pid, notify=True):
+        sock = self.socks.pop(pid, None)
+        if sock:
+            try:
+                sock.close()
+            except OSError:
+                pass
+            if notify:
+                try:
+                    self.send(t="tcp_close", id=pid)
+                except Exception:
+                    pass
+
+    def net_udp(self, m):
+        import base64
+        replies = []
+        try:
+            info = socket.getaddrinfo(m["host"], int(m["port"]), 0, socket.SOCK_DGRAM)[0]
+            s = socket.socket(info[0], socket.SOCK_DGRAM)
+            s.settimeout(float(m.get("timeout", 3)))
+            s.sendto(base64.b64decode(m["d"]), info[4])
+            try:
+                replies.append(s.recv(65535))
+                s.settimeout(0.05)
+                while True:
+                    replies.append(s.recv(65535))
+            except socket.timeout:
+                pass
+            s.close()
+            self.send(t="res", id=m["id"], ok=True, replies=[base64.b64encode(r).decode() for r in replies])
+        except Exception as e:
+            self.send(t="res", id=m["id"], ok=False, error=str(e))
+
+    def net_ping(self, m):
+        try:
+            self.send(t="res", id=m["id"], ok=True, **icmp_ping(m["host"], int(m.get("count", 4)), float(m.get("timeout", 1.5))))
+        except Exception as e:
+            self.send(t="res", id=m["id"], ok=False, error=str(e))
 
     def write(self, m):
         import base64
@@ -667,11 +741,65 @@ class Remote:
             pass
 
     def kill_all(self):
+        for pid in list(self.socks):
+            self.close_sock(pid, notify=False)
         for p in list(self.procs.values()):
             try:
                 p.kill()
             except Exception:
                 pass
+
+
+def icmp_ping(host, count=4, timeout=1.5):
+    """ICMP echo (agent runs as root: raw socket; otherwise unprivileged ping socket)."""
+    import struct
+    addr = socket.getaddrinfo(host, None, socket.AF_INET)[0][4][0]
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_RAW, socket.IPPROTO_ICMP)
+        raw = True
+    except PermissionError:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_ICMP)
+        raw = False
+    ident = os.getpid() & 0xFFFF
+    rtts = []
+
+    def csum(b):
+        if len(b) % 2:
+            b += b"\0"
+        t = sum(struct.unpack("!%dH" % (len(b) // 2), b))
+        t = (t >> 16) + (t & 0xFFFF)
+        t += t >> 16
+        return ~t & 0xFFFF
+    try:
+        for seq in range(1, count + 1):
+            payload = struct.pack("!d", time.time()) + b"itm-probe"
+            hdr = struct.pack("!BBHHH", 8, 0, 0, ident, seq)
+            pkt = struct.pack("!BBHHH", 8, 0, csum(hdr + payload), ident, seq) + payload
+            start = time.time()
+            s.sendto(pkt, (addr, 0))
+            deadline = start + timeout
+            while True:
+                left = deadline - time.time()
+                if left <= 0:
+                    break
+                s.settimeout(left)
+                try:
+                    data = s.recv(2048)
+                except socket.timeout:
+                    break
+                icmp = data[(data[0] & 0x0F) * 4:] if raw else data
+                typ, _, _, rid, rseq = struct.unpack("!BBHHH", icmp[:8])
+                if typ == 0 and rseq == seq and (not raw or rid == ident):
+                    rtts.append((time.time() - start) * 1000)
+                    break
+            if seq < count:
+                time.sleep(0.2)
+    finally:
+        s.close()
+    n = len(rtts)
+    return {"address": addr, "sent": count, "received": n, "loss": round((count - n) / count * 100, 1),
+            "rtt_min": round(min(rtts), 2) if rtts else None, "rtt_avg": round(sum(rtts) / n, 2) if rtts else None,
+            "rtt_max": round(max(rtts), 2) if rtts else None}
 
 
 class PipeProc:

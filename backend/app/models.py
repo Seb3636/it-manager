@@ -321,6 +321,7 @@ class NetworkDevice(Base):
     method: Mapped[str] = mapped_column(String(8), default="snmp")  # snmp | ping
     integration: Mapped[str | None] = mapped_column(String(16))  # e.g. "sophos" (vendor API in addition to SNMP/ping)
     integration_config: Mapped[dict] = mapped_column(JSON, default=dict)  # non-secret settings; secrets live in .secrets
+    probe_host_id: Mapped[int | None] = mapped_column(Integer)  # polled through the agent of this host (remote network)
     watched_names: Mapped[list] = mapped_column(JSON, default=list)  # watched interfaces by name (vendor API)
     credential_id: Mapped[int | None] = mapped_column(ForeignKey("snmp_credentials.id", ondelete="SET NULL"))
     address: Mapped[str] = mapped_column(String(255))

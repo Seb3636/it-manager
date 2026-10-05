@@ -31,7 +31,9 @@ const form = ref({
   unifi_site: d?.integration_config?.site || '', unifi_verify_tls: d?.integration === 'unifi' && !!d.integration_config?.verify_tls,
   fritz_user: d?.integration === 'fritzbox' ? d.integration_config?.user || '' : '', fritz_password: '',
   fritz_tls: d?.integration === 'fritzbox' && !!d.integration_config?.tls,
+  probe_host_id: d?.probe_host_id ?? null,
 })
+const probes = ref([])
 if (d?.integration === 'sophos') form.value.sophos_url = d.integration_config?.url || ''
 else form.value.sophos_url = ''
 const proxmoxTargets = ref([])
@@ -61,6 +63,7 @@ const apiSource = ref(d?.integration === 'sophos' ? 'keep' : 'target')
 
 onMounted(async () => {
   kinds.value = (await get('/network/meta')).kinds
+  probes.value = (await get('/hosts', { silent: true }).catch(() => [])).filter(h => h.agent_connected || h.id === form.value.probe_host_id)
   if (can('operator')) creds.value = await get('/network/credentials')
   if (!d && creds.value.length) form.value.credential_id = creds.value[0].id
   if (can('admin')) sophosTargets.value = await get('/network/sophos-targets', { silent: true }).catch(() => [])
@@ -227,6 +230,16 @@ async function save() {
           </div>
           <p v-if="isSophos" class="hint">Auf der Sophos: <em>Administration → SNMP</em> (Agent + v3-Benutzer) und <em>Gerätezugriff → SNMP</em> für die Zone freigeben.</p>
         </template>
+      </fieldset>
+
+      <fieldset class="block">
+        <legend>Abfrage von <span class="muted small">– für Geräte in anderen Netzen (Kunde, Homeoffice, Außenstelle)</span></legend>
+        <select v-model="form.probe_host_id">
+          <option :value="null">IT-Manager-Server (direkt)</option>
+          <option v-for="h in probes" :key="h.id" :value="h.id">Sonde: {{ h.name }}{{ h.agent_connected ? '' : ' (nicht verbunden)' }}</option>
+        </select>
+        <p class="hint">Mit einer Sonde laufen Ping, SNMP und die Hersteller-API über den Agent dieses Hosts – das Gerät muss nur von dort erreichbar sein.
+          Zur Auswahl stehen Hosts mit verbundenem Agent-Kanal. TLS-Zertifikate des Geräts werden dabei nicht geprüft.</p>
       </fieldset>
 
       <div class="form two">

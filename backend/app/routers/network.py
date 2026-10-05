@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 
 from ..crypto import decrypt_json, encrypt_json
 from ..db import get_db, session
-from ..models import DeployTarget, NetMetric, NetworkDevice, SnmpCredential
+from ..models import DeployTarget, Host, NetMetric, NetworkDevice, SnmpCredential
 from ..security import audit, current_user, require
 from ..services import catalog, network, ping, proxmox, snmp, sophos, unifi
 
@@ -133,6 +133,7 @@ class DeviceIn(BaseModel):
     unifi_api_key: str | None = None
     unifi_site: str | None = None
     unifi_verify_tls: bool = False
+    probe_host_id: int | None = None  # poll through the agent of this host
     # AVM FRITZ!Box (TR-064)
     fritz_user: str | None = None
     fritz_password: str | None = None
@@ -151,6 +152,12 @@ def _apply(d: NetworkDevice, data: DeviceIn):
     d.credential_id = data.credential_id if data.method == "snmp" else None
     d.version, d.v3_user, d.v3_auth, d.v3_priv = data.version, data.v3_user, data.v3_auth, data.v3_priv
     d.tags, d.description = data.tags, data.description
+    if data.probe_host_id:
+        with session() as db:
+            ph = db.get(Host, data.probe_host_id)
+            if not ph or not ph.agent_token_hash:
+                raise HTTPException(400, "Sonde: Host ohne Agent")
+    d.probe_host_id = data.probe_host_id or None
     d.interval = max(15 if data.method == "ping" else 30, min(data.interval, 3600))
     if data.integration not in (None, "", *network.INTEGRATIONS):
         raise HTTPException(400, "Unbekannte Integration")
@@ -222,6 +229,25 @@ async def create_device(data: DeviceIn, db: Session = Depends(get_db), user=Depe
 @router.post("/test")
 async def test_device(data: DeviceIn, device_id: int | None = None, _=Depends(require("admin"))):
     """Test before saving (stored secrets are used when fields are left empty)."""
+    if data.probe_host_id:  # through a probe: run one complete poll
+        d = NetworkDevice(secrets=None)
+        if device_id:
+            with session() as db:
+                d.secrets = _get(db, NetworkDevice, device_id).secrets
+        _apply(d, data)
+        try:
+            snap = await asyncio.wait_for(network._collect(d, {}), 120)
+        except Exception as e:  # noqa: BLE001
+            raise HTTPException(400, f"Über Sonde {network.probe.probe_name(data.probe_host_id)}: {e}")
+        parts = []
+        if snap.get("ping"):
+            parts.append(f"Ping {snap['ping'].get('rtt_avg')} ms")
+        if snap.get("system"):
+            parts.append(f"SNMP: {snap['system'].get('name') or ''} {len(snap.get('ports') or [])} Ports")
+        for k in ("sophos", "proxmox", "unifi", "fritzbox"):
+            if snap.get(k):
+                parts.append(f"{network.INTEGRATIONS[k]}-API: {snap[k].get('api_error') or 'ok'}")
+        return {"name": f"über {network.probe.probe_name(data.probe_host_id)}", "descr": " · ".join(parts) or "erreichbar"}
     if data.integration == "sophos":
         d = NetworkDevice(secrets=None)
         if device_id:
