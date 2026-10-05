@@ -183,4 +183,4 @@ if STATIC_DIR.exists():
             page = re.sub(r'<link rel="icon" href="[^"]*" />', f'<link rel="icon" href="{b["urls"]["favicon"]}" />', page)
         return page.replace("</head>", f'<meta name="theme-color" content="{html.escape(b["accent"])}" />'
                                        '<link rel="manifest" href="/manifest.webmanifest" />'
-                                       '<meta name="apple-mobile-web-app-capable" content="yes" /></head>')
+                                       '<meta name="mobile-web-app-capable" content="yes" /><meta name="apple-mobile-web-app-capable" content="yes" /></head>')
