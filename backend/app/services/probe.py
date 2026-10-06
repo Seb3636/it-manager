@@ -15,6 +15,7 @@ from . import agentlink
 log = logging.getLogger("itm.probe")
 _tcp: dict[tuple, tuple[asyncio.AbstractServer, int]] = {}
 _udp: dict[tuple, tuple[asyncio.DatagramTransport, int]] = {}
+IDLE_TIMEOUT = 300  # relay without traffic in either direction is closed
 
 
 class ProbeError(OSError):
@@ -66,10 +67,11 @@ async def _tcp_client(host_id: int, target: str, port: int, reader: asyncio.Stre
             await link.send(t="tcp_close", id=sid)
         except Exception:  # noqa: BLE001
             pass
+        q.put_nowait(None)  # client is done – don't wait for the agent to confirm, or the socket leaks
 
     async def downstream():
         while True:
-            data = await q.get()
+            data = await asyncio.wait_for(q.get(), IDLE_TIMEOUT)
             if data is None:
                 break
             writer.write(data)
@@ -78,12 +80,20 @@ async def _tcp_client(host_id: int, target: str, port: int, reader: asyncio.Stre
     up = asyncio.create_task(upstream())
     try:
         await downstream()
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception:  # noqa: BLE001 – idle timeout or client gone: release the agent side too
+        if not up.done():
+            asyncio.ensure_future(_quiet(link.send(t="tcp_close", id=sid)))
     finally:
         up.cancel()
         link.streams.pop(sid, None)
         writer.close()
+
+
+async def _quiet(coro):
+    try:
+        await coro
+    except Exception:  # noqa: BLE001
+        pass
 
 
 async def tcp_forward(host_id: int, target: str, port: int) -> int:

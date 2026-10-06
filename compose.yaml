@@ -4,6 +4,8 @@ services:
     image: it-manager:latest
     container_name: it-manager
     restart: unless-stopped
+    ulimits:
+      nofile: 65536
     ports:
       - 8095:8000
     environment:
