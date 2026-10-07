@@ -13,6 +13,7 @@ const emit = defineEmits(['changed', 'edit', 'remove'])
 const ui = computed(() => props.dev.snapshot?.unifi || {})
 const api = computed(() => ui.value.api || {})
 const sum = computed(() => props.dev.unifi || {})
+const urlNote = computed(() => props.dev.snapshot?.unifi?.api?.url_note)
 const tab = ref('devices')
 const filter = ref('')
 const clientFilter = ref('')
@@ -53,6 +54,8 @@ const typeLabel = { WIRELESS: 'WLAN', WIRED: 'LAN', VPN: 'VPN', TELEPORT: 'Telep
 
 <template>
   <!-- HERO -->
+  <div v-if="urlNote" class="card mb" style="border-color:var(--warn)">⚠ {{ urlNote }}
+    <button v-if="can('admin')" class="sm" style="margin-left:8px" @click="emit('edit')">URL ändern</button></div>
   <div v-if="embedded" class="row mb">
     <span class="badge" :class="sum.api_ok ? 'ok' : 'crit'" :title="sum.api_error">UniFi-API {{ sum.api_ok ? '✓' : '✕' }}</span>
     <span class="muted small">Network {{ sum.version || '' }} · Site {{ sum.site || '?' }} · {{ dev.integration_config?.url }} · aktualisiert {{ ago(dev.last_seen) }}</span>

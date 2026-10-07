@@ -15,8 +15,10 @@ class UnifiError(Exception):
 
 
 class Api:
-    def __init__(self, url: str, api_key: str, site: str | None = None, verify_tls: bool = False):
+    def __init__(self, url: str, api_key: str, site: str | None = None, verify_tls: bool = False,
+                 display_url: str | None = None):
         self.url = url.rstrip("/")
+        self.display_url = (display_url or url).rstrip("/")  # what the user configured (url may be a probe tunnel)
         self.headers = {"X-API-KEY": api_key, "Accept": "application/json"}
         self.site = site or ""
         self.verify = verify_tls
@@ -47,7 +49,35 @@ class Api:
                 self.prefix = p
                 return r.json()
             last = r.status_code
-        raise UnifiError(f"Keine UniFi-Integration-API gefunden (HTTP {last}) – Network-Version ≥ 9 nötig")
+        raise UnifiError(await self._why(c, last))
+
+    async def _why(self, c: httpx.AsyncClient, last) -> str:
+        """No integration API: tell whether the Network app is too old or the URL points to the wrong place."""
+        version, console = None, None
+        for path, is_console in (("/proxy/network/status", True), ("/status", False)):
+            try:
+                r = await c.get(f"{self.url}{path}")
+                if r.status_code == 200 and "json" in r.headers.get("content-type", ""):
+                    version = ((r.json() or {}).get("meta") or {}).get("server_version")
+                    console = is_console
+                    if version:
+                        break
+            except (httpx.HTTPError, ValueError):
+                continue
+        if version:
+            try:
+                major = int(str(version).split(".")[0])
+            except ValueError:
+                major = None
+            where = "UniFi-OS-Konsole" if console else "selbst gehostete Network-App"
+            if major is not None and major < 9:
+                return (f"UniFi Network {version} ({where}) – die offizielle Integration-API gibt es erst ab Version 9.0. "
+                        "Bitte die Network-Anwendung aktualisieren.")
+            return f"UniFi Network {version} ({where}) antwortet, aber ohne Integration-API (HTTP {last}) – API-Key/Integrationen prüfen."
+        port = self.display_url.rsplit(":", 1)[-1] if self.display_url.count(":") >= 2 else ""
+        hint = (" Bei UniFi-OS-Konsolen (Cloud Key Gen2/Plus, UDM, UCG, UDR) die Adresse ohne Port angeben: https://<IP>."
+                if port.isdigit() and port != "443" else "")
+        return f"Keine UniFi-Integration-API gefunden (HTTP {last}) und keine Versionsangabe unter {self.display_url}.{hint}"
 
     async def paged(self, c, path: str) -> list:
         out, offset = [], 0

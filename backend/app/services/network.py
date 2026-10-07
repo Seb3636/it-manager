@@ -180,6 +180,7 @@ async def _probe_view(d: NetworkDevice) -> NetworkDevice:
     cfg = dict(d.integration_config or {})
     port = d.port
     if cfg.get("url"):
+        cfg["orig_url"] = cfg["url"]
         cfg["url"] = await probe.rewrite_url(pid, cfg["url"])
         cfg["verify_tls"] = False  # the certificate cannot match 127.0.0.1
     if d.integration == "fritzbox":
@@ -205,10 +206,17 @@ def unifi_api(d: NetworkDevice) -> unifi.Api | None:
     if d.integration != "unifi" or not cfg.get("url"):
         return None
     return unifi.Api(cfg["url"], decrypt_json(d.secrets).get("unifi_api_key", ""), cfg.get("site"),
-                     bool(cfg.get("verify_tls", False)))
+                     bool(cfg.get("verify_tls", False)), display_url=cfg.get("orig_url"))
 
 
-async def _collect_vendor(d: NetworkDevice, prev: dict) -> dict:
+def _console_url(url: str) -> str | None:
+    """https://10.0.0.5:8443 -> https://10.0.0.5 (UniFi OS consoles serve the Network app on 443 under /proxy/network)."""
+    from urllib.parse import urlparse
+    u = urlparse(url)
+    return f"{u.scheme}://{u.hostname}" if u.port and u.port != 443 and u.hostname else None
+
+
+async def _collect_vendor(d: NetworkDevice, prev: dict, real: NetworkDevice | None = None) -> dict:
     """Proxmox/UniFi API data; errors are recorded but never make the device 'offline' on their own."""
     old = prev.get(d.integration) or {}
     api = proxmox_api(d) if d.integration == "proxmox" else unifi_api(d)
@@ -218,7 +226,21 @@ async def _collect_vendor(d: NetworkDevice, prev: dict) -> dict:
         mod = proxmox if d.integration == "proxmox" else unifi
         return {"api": await asyncio.wait_for(mod.collect(api), 90), "api_error": None}
     except Exception as e:  # noqa: BLE001
-        return {"api": old.get("api"), "api_error": str(e) or e.__class__.__name__}
+        err = str(e) or e.__class__.__name__
+    # UniFi on a console addressed with a port (e.g. :8443): try the console address itself (read-only)
+    orig = (real or d).integration_config.get("url") if (real or d).integration_config else None
+    alt = _console_url(orig or "") if d.integration == "unifi" and "Integration-API" in err else None
+    if alt:
+        try:
+            url = await probe.rewrite_url(real.probe_host_id, alt) if real is not None and real.probe_host_id else alt
+            cfg = d.integration_config or {}
+            api2 = unifi.Api(url, decrypt_json(d.secrets).get("unifi_api_key", ""), cfg.get("site"), False, display_url=alt)
+            data = await asyncio.wait_for(unifi.collect(api2), 90)
+            data["url_note"] = f"Erreichbar unter {alt} statt {orig} – bitte die URL in den Geräte-Einstellungen anpassen."
+            return {"api": data, "api_error": None}
+        except Exception as e2:  # noqa: BLE001
+            err = f"{err} · Auch unter {alt}: {str(e2) or e2.__class__.__name__}"
+    return {"api": old.get("api"), "api_error": err}
 
 
 def license_days(lic: dict) -> int | None:
@@ -403,7 +425,7 @@ async def _collect(d: NetworkDevice, prev: dict) -> dict:
     if d.integration == "sophos":
         snap["sophos"] = await _collect_sophos(d, prev, snap, real)
     elif d.integration in ("proxmox", "unifi"):
-        snap[d.integration] = await _collect_vendor(d, prev)
+        snap[d.integration] = await _collect_vendor(d, prev, real)
     elif d.integration == "fritzbox":
         old = prev.get("fritzbox") or {}
         try:
