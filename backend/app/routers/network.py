@@ -147,6 +147,8 @@ class DeviceIn(BaseModel):
 
 
 def _apply(d: NetworkDevice, data: DeviceIn):
+    if data.integration == "ups" and data.method != "snmp":
+        raise HTTPException(400, "Die USV wird per SNMP (nur lesend) abgefragt")
     if data.method not in ("snmp", "ping", "unifi"):
         raise HTTPException(400, "Methode muss snmp, ping oder unifi sein")
     if data.method == "unifi":
@@ -421,7 +423,9 @@ def device_metrics(did: int, hours: float = 6, port: int | None = None, db: Sess
             return round(agg(vals) if agg else sum(vals) / len(vals), 2)
         out.append({"ts": chunk[-1].ts, "in_rate": avg("in_rate"), "out_rate": avg("out_rate"),
                     "ports_up": avg("ports_up", min), "errors": avg("errors", sum), "rtt": avg("rtt"),
-                    "loss": avg("loss", max)})
+                    "loss": avg("loss", max), "cpu": avg("cpu"), "mem": avg("mem"),
+                    "ups_charge": avg("ups_charge", min), "ups_load": avg("ups_load", max),
+                    "ups_runtime": avg("ups_runtime", min), "ups_input_v": avg("ups_input_v")})
     return out
 
 

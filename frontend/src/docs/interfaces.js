@@ -253,6 +253,43 @@ export const SECTIONS = [
     ],
   },
   {
+    id: 'ups', group: 'Netzwerk', title: 'USV (SNMP, nur lesend)',
+    summary: 'Unterbrechungsfreie Stromversorgungen über die Standard-UPS-MIB (RFC 1628) oder die APC PowerNet-MIB. Nur einzelne GET-Abfragen in kleinen Paketen, keine Tabellendurchläufe und keine Schreibzugriffe.',
+    facts: [
+      ['Erkennung', 'sysObjectID 1.3.6.1.4.1.318… → zuerst APC, sonst zuerst UPS-MIB; liefert eine MIB < 3 Werte, wird die andere versucht'],
+      ['Last', 'sysGroup + ≤ 3 GETs mit je ≤ 10 OIDs pro Abfrage, Profil schonend (Timeout 6 s)'],
+      ['Alarme', 'Batteriebetrieb (kritisch), Batterie niedrig/Austausch/Selbsttest fehlgeschlagen, Last > 80 %, Restlaufzeit < 10 min'],
+      ['Verlauf', 'Ladung, Last, Restlaufzeit, Eingangsspannung'],
+    ],
+    tables: [
+      { title: 'UPS-MIB (RFC 1628, Präfix 1.3.6.1.2.1.33.1)', cols: ['Wert', 'OID', 'Verwendung im Cockpit'], rows: [
+        ['Hersteller, Modell, Firmware, Agent, Name', '.1.1.0 – .1.5.0', 'Gerät'],
+        ['Batteriestatus, Sekunden auf Batterie, Restlaufzeit (min), Ladung (%)', '.2.1.0 / .2.2.0 / .2.3.0 / .2.4.0', 'Status, Alarme, Verlauf'],
+        ['Batteriespannung (0,1 V), Temperatur', '.2.5.0 / .2.7.0', 'Anzeige'],
+        ['Netzereignisse, Eingang Frequenz (0,1 Hz) / Spannung Phase 1', '.3.1.0 / .3.3.1.2.1 / .3.3.1.3.1', 'Netz, Verlauf'],
+        ['Ausgangsquelle (Netz/Batterie/Bypass …), Frequenz', '.4.1.0 / .4.2.0', 'Batteriebetrieb-Alarm'],
+        ['Ausgang Phase 1: Spannung, Strom (0,1 A), Leistung (W), Last (%)', '.4.4.1.2.1 – .4.4.1.5.1', 'Last-Alarm, Verlauf'],
+        ['Anzahl Alarme, Selbsttest-Ergebnis', '.6.1.0 / .7.3.0', 'Hinweise, Alarm'],
+        ['Nennleistung VA / W', '.9.5.0 / .9.6.0', 'Anzeige'],
+      ] },
+      { title: 'APC PowerNet-MIB (Präfix 1.3.6.1.4.1.318.1.1.1)', cols: ['Wert', 'OID', 'Verwendung im Cockpit'], rows: [
+        ['Modell, Name, Firmware, Herstelldatum, Seriennummer', '.1.1.1.0 / .1.1.2.0 / .1.2.1.0 / .1.2.2.0 / .1.2.3.0', 'Gerät'],
+        ['Batteriestatus, Zeit auf Batterie (TimeTicks), letzter Batterietausch', '.2.1.1.0 / .2.1.2.0 / .2.1.3.0', 'Status, Anzeige'],
+        ['Ladung, Temperatur, Restlaufzeit (TimeTicks), Austausch nötig, Spannung', '.2.2.1.0 / .2.2.2.0 / .2.2.3.0 / .2.2.4.0 / .2.2.8.0', 'Alarme, Verlauf'],
+        ['Eingangsspannung, -frequenz, letzter Umschaltgrund', '.3.2.1.0 / .3.2.4.0 / .3.2.5.0', 'Netz'],
+        ['Ausgangsstatus (Netz/Batterie/SmartBoost/Bypass …), Spannung, Frequenz, Last, Strom', '.4.1.1.0 / .4.2.1.0 – .4.2.4.0', 'Batteriebetrieb, Last'],
+        ['Selbsttest Ergebnis / Datum', '.7.2.3.0 / .7.2.4.0', 'Alarm'],
+      ] },
+    ],
+    possible: [
+      ['Mehrphasige USV (Phasen 2/3)', 'UPS-MIB Eingangs-/Ausgangstabellen mit Index 2, 3', 'Last je Phase'],
+      ['Umweltsensoren (Temperatur/Feuchte am Rack)', 'APC PowerNet emsProbeStatus / iemStatusProbes', 'Raumklima'],
+      ['Ereignisprotokoll, SNMP-Traps', 'Trap-Empfänger UDP 162', 'sofortige Meldung bei Stromausfall'],
+      ['Selbsttest/Abschaltung auslösen', 'Schreibzugriff – bewusst nicht eingebaut', 'nur lesend'],
+      ['Eaton XUPS-MIB', '1.3.6.1.4.1.534.1', 'Zusatzwerte bei Eaton (Standardwerte kommen über RFC 1628)'],
+    ],
+  },
+  {
     id: 'probe', group: 'Netzwerk', title: 'Sonden (Abfrage über einen Agent-Host)',
     summary: 'Netzwerkgeräte in fremden Netzen (Kunde, Außenstelle) werden über den Agent eines Hosts im selben Netz abgefragt. Der Server öffnet lokale Weiterleitungen auf 127.0.0.1, die über den Agent-Kanal laufen – die Abfrage-Logik bleibt identisch.',
     facts: [

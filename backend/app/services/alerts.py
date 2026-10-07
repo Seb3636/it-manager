@@ -29,6 +29,8 @@ LABELS = {
     "px_disk": "Proxmox-Festplatte meldet Fehler (SMART)", "px_updates": "Proxmox-Updates verfügbar",
     "ui_device": "UniFi-Gerät offline", "ui_firmware": "UniFi-Firmware-Update verfügbar",
     "fb_wan": "FRITZ!Box: Internet getrennt", "fb_update": "FRITZ!OS-Update verfügbar",
+    "ups_power": "USV im Batteriebetrieb", "ups_battery": "USV-Batterie: niedrig, Fehler oder Austausch nötig",
+    "ups_load": "USV-Last hoch", "ups_runtime": "USV-Restlaufzeit niedrig",
     "backup_failed": "Backup fehlgeschlagen",
     "check": "Eigener Check nicht OK",
 }
@@ -201,7 +203,7 @@ async def notify_event(kind: str, title: str, message: str, severity="warning", 
 SWITCH_KINDS = {"switch_offline", "port_down", "port_errors", "ping_latency", "packet_loss",
                 "fw_service", "fw_license", "fw_vpn", "fw_resource", "fw_ha", "fw_update", "fw_cert", "fw_backup",
                 "px_node", "px_guest", "px_storage", "px_backup", "px_disk", "px_updates", "ui_device", "ui_firmware",
-                "fb_wan", "fb_update"}
+                "fb_wan", "fb_update", "ups_power", "ups_battery", "ups_load", "ups_runtime"}
 DEVICE_KINDS = SWITCH_KINDS
 
 
@@ -248,6 +250,11 @@ async def evaluate_device(device_id: int):
                 if d.integration != want or not ((s.get(want) or {}).get("api")):
                     continue
                 results = (_proxmox_checks if want == "proxmox" else _unifi_checks)(rule, d, s)
+            elif rule.kind.startswith("ups_"):
+                u = s.get("ups")
+                if d.integration != "ups" or not u or d.status != "online":
+                    continue
+                results = _ups_checks(rule, d, u)
             elif rule.kind.startswith("fb_"):
                 fb = (s.get("fritzbox") or {}).get("api")
                 if d.integration != "fritzbox" or not fb or d.status != "online" or (s.get("fritzbox") or {}).get("api_error"):
@@ -288,7 +295,7 @@ async def evaluate_device(device_id: int):
             present = {f"sw{d.id}:{k}" for k, _ in results}
             if d.status == "online" or rule.kind == "switch_offline":
                 results += [(k.split(":", 1)[1], None) for k in open_keys if k not in present]
-            sev = "critical" if rule.kind in ("switch_offline", "port_down", "fw_service", "fw_vpn", "fw_ha",
+            sev = "critical" if rule.kind in ("switch_offline", "port_down", "fw_service", "fw_vpn", "fw_ha", "ups_power",
                                               "px_node", "px_guest", "px_disk", "ui_device") else "warning"
             if not results:
                 continue
@@ -296,6 +303,27 @@ async def evaluate_device(device_id: int):
                 await _apply(db, rule, results, f"sw{d.id}", sev)
             except Exception:
                 log.exception("Switch-Alarm-Auswertung fehlgeschlagen")
+
+
+def _ups_checks(rule, d, u: dict) -> list[tuple[str, str | None]]:
+    t = rule.threshold
+    if rule.kind == "ups_power":
+        rt = f"{u['runtime_min']:g} min" if u.get("runtime_min") is not None else "unbekannt"
+        ch = f"{u['charge']:g} %" if u.get("charge") is not None else "unbekannt"
+        return [("power", f"{d.name}: USV im Batteriebetrieb seit {u.get('on_battery_min') or 0:g} min – Ladung {ch}, "
+                          f"Restlaufzeit {rt}" if u.get("on_battery") else None)]
+    if rule.kind == "ups_battery":
+        out = [("low", f"{d.name}: USV-Batterie {u.get('battery_state')}" if u.get("battery_low") else None),
+               ("replace", f"{d.name}: USV-Batterie muss ersetzt werden" if u.get("battery_replace") else None),
+               ("test", f"{d.name}: USV-Selbsttest {u.get('test_result')}" if u.get("test_failed") else None)]
+        return out
+    if rule.kind == "ups_load":
+        v = u.get("load")
+        return [("load", f"{d.name}: USV-Last {v:g} % (Schwelle {t:g} %)" if v is not None and v >= t else None)]
+    if rule.kind == "ups_runtime":
+        v = u.get("runtime_min")
+        return [("runtime", f"{d.name}: USV-Restlaufzeit {v:g} min (Schwelle {t:g} min)" if v is not None and v <= t else None)]
+    return []
 
 
 def _watched_iface_checks(d, s) -> list[tuple[str, str | None]]:

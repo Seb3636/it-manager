@@ -10,7 +10,7 @@ from ..crypto import decrypt_json
 from ..db import session
 from ..models import NetMetric, NetworkDevice, SnmpCredential
 from ..ws import hub
-from . import catalog, fritzbox, ping, probe, proxmox, snmp, sophos, sophos_updates, unifi
+from . import catalog, fritzbox, ping, probe, proxmox, snmp, sophos, sophos_updates, unifi, ups
 
 log = logging.getLogger("itm.network")
 _polling: set[int] = set()
@@ -18,7 +18,8 @@ _polling: set[int] = set()
 KINDS = {"switch": "Switch", "router": "Router", "firewall": "Firewall", "ap": "Access Point", "printer": "Drucker",
          "camera": "Kamera", "ups": "USV", "iot": "IoT/Smart-Home", "server": "Server/Appliance",
          "hypervisor": "Hypervisor", "controller": "Controller", "other": "Sonstiges"}
-INTEGRATIONS = {"sophos": "Sophos Firewall", "proxmox": "Proxmox VE", "unifi": "UniFi Network", "fritzbox": "AVM FRITZ!Box"}
+INTEGRATIONS = {"sophos": "Sophos Firewall", "proxmox": "Proxmox VE", "unifi": "UniFi Network", "fritzbox": "AVM FRITZ!Box",
+                "ups": "USV (SNMP)"}
 
 
 def snmp_access(d: NetworkDevice) -> tuple[str, dict, str | None, str | None, str | None]:
@@ -81,6 +82,8 @@ def device_summary(d: NetworkDevice) -> dict:
         "kind": d.kind or "switch", "kind_label": catalog.kind_label(d.kind or "switch"), "method": d.method or "snmp",
         "paused": bool(d.paused), "snmp_blocked": d.snmp_blocked,
         "unifi_ctrl_id": d.unifi_ctrl_id, "unifi_mac": d.unifi_mac,
+        "ups": {k: (s.get("ups") or {}).get(k) for k in ("on_battery", "output_state", "charge", "runtime_min", "load",
+                                                         "battery_state", "problems", "model")} if s.get("ups") else None,
         "unifi_dev": {k: (s.get("unifi_dev") or {}).get(k) for k in ("clients", "firmware_updatable", "model", "controller")}
         if s.get("unifi_dev") else None,
         "last_seen": d.last_seen, "last_error": d.last_error, "version": d.version,
@@ -459,6 +462,21 @@ async def _collect(d: NetworkDevice, prev: dict) -> dict:
     else:
         profile, auto = snmp_profile(real, prev)
         via_probe = bool(real.probe_host_id)
+        if real.integration == "ups":  # read-only GETs on the UPS MIBs – no interface/bridge walks
+            sess = make_session(d, profile="gentle", via_probe=via_probe)
+            try:
+                u = await ups.collect(sess)
+            except Exception as e:  # noqa: BLE001
+                err = e if isinstance(e, snmp.SnmpError) else snmp.SnmpError(str(e) or e.__class__.__name__)
+                err.diag = {"failed": True, "stage": "system", "error": str(err), "tables": {}, "profile": "gentle",
+                            "timeout": sess.timeout, "retries": sess.retries, "parallel": 1, "reps": 0, "duration_ms": 0,
+                            "source": probe.probe_name(real.probe_host_id) if via_probe else "IT-Manager-Server"}
+                raise err from (None if err is e else e)
+            finally:
+                sess.close()
+            return {"ts": u["ts"], "ups": u, "system": {"name": u["sys_name"], "descr": u["sys_descr"], "uptime": u["uptime"],
+                                                        "location": u["location"], "contact": u["contact"], "object_id": u["object_id"]},
+                    "vendor": snmp.vendor(u["object_id"])}
         if auto and not (real.integration_config or {}).get("vendor") and not (prev.get("system") or {}).get("object_id") \
                 and not (prev.get("snmp_diag") or {}).get("profile"):
             # first contact: one tiny request for the vendor before any table is read
@@ -499,6 +517,11 @@ async def _collect(d: NetworkDevice, prev: dict) -> dict:
 
 
 def _store_metrics(d: NetworkDevice, snap: dict, now: datetime, db):
+    if "ups" in snap:
+        u = snap["ups"]
+        db.add(NetMetric(device_id=d.id, ts=now, ups_charge=u.get("charge"), ups_load=u.get("load"),
+                         ups_runtime=u.get("runtime_min"), ups_input_v=u.get("input_v")))
+        return
     if "unifi_dev" in snap:
         u = snap["unifi_dev"]
         db.add(NetMetric(device_id=d.id, ts=now, cpu=u.get("cpu"), mem=u.get("mem"),
@@ -558,7 +581,7 @@ async def poll(device_id: int):
             d.last_poll = now
             if not snap and fail_diag:  # keep the last good data, but show why this poll failed
                 d.snapshot = {**(d.snapshot or {}), "snmp_diag": fail_diag}
-            stopped = _breaker(d, now, bool(snap and "ports" in snap), fail_diag)
+            stopped = _breaker(d, now, bool(snap and ("ports" in snap or "ups" in snap)), fail_diag)
             if stopped:
                 d.snmp_blocked = stopped
                 log.warning("%s: SNMP-Notbremse – %s", d.name, stopped)

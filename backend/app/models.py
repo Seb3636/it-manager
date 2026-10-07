@@ -366,6 +366,10 @@ class NetMetric(Base):
     cpu: Mapped[float | None] = mapped_column(Float)  # percent (firewalls via vendor MIB)
     mem: Mapped[float | None] = mapped_column(Float)
     loss: Mapped[float | None] = mapped_column(Float)  # percent
+    ups_charge: Mapped[float | None] = mapped_column(Float)  # UPS battery charge %
+    ups_load: Mapped[float | None] = mapped_column(Float)  # UPS output load %
+    ups_runtime: Mapped[float | None] = mapped_column(Float)  # UPS remaining runtime, minutes
+    ups_input_v: Mapped[float | None] = mapped_column(Float)  # UPS input voltage
 
 
 class BackupTarget(Base):

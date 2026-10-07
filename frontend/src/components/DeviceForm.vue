@@ -65,8 +65,13 @@ const sites = ref([])
 // vendor integrations are offered as their own device types
 const VENDOR_KIND = { sophos: 'firewall', proxmox: 'hypervisor', unifi: 'controller', fritzbox: 'router' }
 const type = computed({
-  get: () => form.value.integration || form.value.kind,
+  get: () => form.value.integration === 'ups' ? 'ups_snmp' : form.value.integration || form.value.kind,
   set: v => {
+    if (v === 'ups_snmp') { // UPS read-only via SNMP: integration "ups" (the plain kind "ups" stays a ping device)
+      form.value.kind = 'ups'; form.value.integration = 'ups'
+      if (!d) { form.value.method = 'snmp'; form.value.interval = 60 }
+      return
+    }
     if (VENDOR_KIND[v]) { form.value.kind = VENDOR_KIND[v]; form.value.integration = v }
     else { form.value.kind = v; form.value.integration = '' }
     if (!d) {
@@ -147,6 +152,7 @@ async function save() {
             <option value="proxmox">▦ Proxmox VE (Server / Cluster)</option>
             <option value="unifi">📶 UniFi Site (Network-API)</option>
             <option value="fritzbox">⇆ AVM FRITZ!Box (TR-064)</option>
+            <option value="ups_snmp">ϟ USV (SNMP, nur lesend – UPS-MIB / APC)</option>
             <option disabled>──────────</option>
             <option v-for="(l, k) in kinds" :key="k" :value="k">{{ DEVICE_ICONS[k] }} {{ l }}</option>
           </select></label>
@@ -242,8 +248,8 @@ async function save() {
         <legend>{{ isSophos ? '2 · SNMP (Sophos-MIB)' : isVendor ? 'Erreichbarkeit' : 'Überwachung' }}
           <span v-if="isSophos" class="muted small">– Firmware, CPU/RAM/Disk, Lizenzen, HA, Traffic, Update-Check</span></legend>
         <div class="row mb">
-          <label class="check"><input v-model="form.method" type="radio" value="snmp" /> SNMP{{ isSophos ? ' (empfohlen)' : ' (Ports, VLANs, Traffic)' }}</label>
-          <label class="check"><input v-model="form.method" type="radio" value="ping" /> {{ isSophos ? 'Kein SNMP – nur Erreichbarkeit per Ping' : 'Ping (erreichbar, Antwortzeit)' }}</label>
+          <label class="check"><input v-model="form.method" type="radio" value="snmp" /> SNMP{{ isSophos ? ' (empfohlen)' : form.integration === 'ups' ? ' – nur lesend: Batterie, Last, Laufzeit, Netz' : ' (Ports, VLANs, Traffic)' }}</label>
+          <label v-if="form.integration !== 'ups'" class="check"><input v-model="form.method" type="radio" value="ping" /> {{ isSophos ? 'Kein SNMP – nur Erreichbarkeit per Ping' : 'Ping (erreichbar, Antwortzeit)' }}</label>
           <label v-if="!form.integration && unifiCtrls.length" class="check"><input v-model="form.method" type="radio" value="unifi" /> Über UniFi-Controller</label>
         </div>
         <template v-if="form.method === 'unifi'">
@@ -259,6 +265,7 @@ async function save() {
             So lassen sich UniFi-Geräte Switch-Ports zuordnen und erscheinen als eigenes Netzwerkgerät.</p>
         </template>
         <template v-if="form.method === 'snmp'">
+          <template v-if="form.integration !== 'ups'">
           <label class="field"><span>Hersteller</span>
             <select v-model="form.vendor">
               <option :value="null">Automatisch erkennen{{ device?.snapshot?.vendor && !device.snapshot.vendor.manual ? ` (erkannt: ${device.snapshot.vendor.name})` : '' }}</option>
@@ -271,6 +278,7 @@ async function save() {
               <option value="gentle">Schonend – für langsame Smart-Switches (z.B. TP-Link) und Sonden</option>
               <option value="minimal">Minimal – empfindliche Geräte (z.B. D-Link): eine Anfrage zur Zeit, höchstens alle 5 Minuten</option>
             </select></label>
+          </template>
           <label class="field"><span>SNMP-Zugang</span>
             <select v-model="form.credential_id">
               <option :value="null">Individuell für dieses Gerät</option>

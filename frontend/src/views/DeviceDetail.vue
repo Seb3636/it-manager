@@ -10,6 +10,7 @@ import ProxmoxView from '../components/ProxmoxView.vue'
 import SophosView from '../components/SophosView.vue'
 import UnifiView from '../components/UnifiView.vue'
 import FritzView from '../components/FritzView.vue'
+import UpsView from '../components/UpsView.vue'
 import MetricChart from '../components/MetricChart.vue'
 import ConnectedTo from '../components/ConnectedTo.vue'
 import PortLinkEditor from '../components/PortLinkEditor.vue'
@@ -168,9 +169,9 @@ const macs = computed(() => (snap.value.macs || []).filter(m => !macFilter.value
 
 <template>
   <div v-if="dev">
-    <template v-if="['sophos', 'proxmox', 'unifi', 'fritzbox'].includes(dev.integration)">
+    <template v-if="['sophos', 'proxmox', 'unifi', 'fritzbox', 'ups'].includes(dev.integration)">
       <div class="small muted mb"><router-link to="/network" class="muted">Netzwerkgeräte</router-link> / {{ dev.name }}</div>
-      <component :is="{ sophos: SophosView, proxmox: ProxmoxView, unifi: UnifiView, fritzbox: FritzView }[dev.integration]"
+      <component :is="{ sophos: SophosView, proxmox: ProxmoxView, unifi: UnifiView, fritzbox: FritzView, ups: UpsView }[dev.integration]"
         :dev="dev" :links="links" @changed="load" @edit="editing = true" @remove="remove" @link="openLink" />
       <ConnectedTo :device-id="dev.id" class="mt" />
     </template>
