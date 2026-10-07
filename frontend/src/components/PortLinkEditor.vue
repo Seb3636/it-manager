@@ -38,7 +38,24 @@ onMounted(async () => {
 })
 
 const switches = computed(() => cand.value.devices.filter(d => d.ports.length && !(props.fixed?.type === 'device' && d.id === props.fixed.id)))
-const portsOfSwitch = computed(() => cand.value.devices.find(d => d.id === f.value.device_id)?.ports || [])
+const switchDev = computed(() => cand.value.devices.find(d => d.id === f.value.device_id))
+const portsOfSwitch = computed(() => switchDev.value?.ports || [])
+// dropdown entries: active ports highlighted (● green, bold), no link (○ grey), occupied ports named
+const fmtSpeed = v => !v ? '' : v >= 1000 ? `${+(v / 1000).toFixed(1)}G` : `${v}M`
+function portLabel(dev, p) {
+  const st = dev?.port_state?.[p]
+  if (!st) return p
+  const parts = [st.up ? fmtSpeed(st.speed) || 'aktiv' : st.admin_down ? 'deaktiviert' : 'kein Link']
+  if (st.alias && st.alias !== p) parts.push(st.alias)
+  if (st.poe === 'liefert') parts.push('PoE')
+  return `${st.up ? '●' : '○'} ${p} · ${parts.join(' · ')}${st.taken ? ` → belegt: ${st.taken}` : ''}`
+}
+function portStyle(dev, p) {
+  const st = dev?.port_state?.[p]
+  if (!st) return {}
+  return st.up ? { color: '#16a34a', fontWeight: 600 } : { color: '#8b98a8' }
+}
+const activeCount = dev => Object.values(dev?.port_state || {}).filter(s => s.up).length
 const targetDevice = computed(() => cand.value.devices.find(d => d.id === f.value.target_id))
 const otherDevices = computed(() => cand.value.devices.filter(d => d.id !== f.value.device_id))
 const suggestion = computed(() => props.lldp && !props.current
@@ -69,7 +86,8 @@ async function remove() {
             <option v-for="d in switches" :key="d.id" :value="d.id">{{ DEVICE_ICONS[d.kind] }} {{ d.name }} ({{ d.address }})</option></select></label>
         <label class="field"><span>Port</span>
           <select v-model="f.port" required :disabled="!f.device_id"><option value="" disabled>– wählen –</option>
-            <option v-for="p in portsOfSwitch" :key="p" :value="p">{{ p }}</option></select></label>
+            <option v-for="p in portsOfSwitch" :key="p" :value="p" :style="portStyle(switchDev, p)">{{ portLabel(switchDev, p) }}</option></select>
+          <span v-if="switchDev" class="hint">● aktiv ({{ activeCount(switchDev) }} von {{ portsOfSwitch.length }}) · ○ kein Link – Stand der letzten Abfrage</span></label>
         <span v-if="!switches.length" class="hint">Noch kein Switch/Firewall mit abgefragten Ports vorhanden (SNMP oder Sophos-API).</span>
       </template>
       <template v-else>
@@ -89,8 +107,8 @@ async function remove() {
       </template>
       <label v-if="f.type === 'device' && targetDevice?.ports.length" class="field"><span>Port am Gerät (Uplink, optional)</span>
         <select v-model="f.target_port"><option value="">– keiner / unbekannt –</option>
-          <option v-for="p in targetDevice.ports" :key="p" :value="p">{{ p }}</option></select>
-        <span class="hint">Dann ist die Verbindung auch in der Portliste des anderen Geräts zu sehen.</span></label>
+          <option v-for="p in targetDevice.ports" :key="p" :value="p" :style="portStyle(targetDevice, p)">{{ portLabel(targetDevice, p) }}</option></select>
+        <span class="hint">● aktiv ({{ activeCount(targetDevice) }} von {{ targetDevice.ports.length }}) · ○ kein Link. Mit Port ist die Verbindung auch in der Portliste des anderen Geräts zu sehen.</span></label>
       <label v-if="f.type === 'host'" class="field"><span>Netzwerkkarte am Host (optional)</span>
         <input v-model="f.target_port" placeholder="z.B. eno1, eth0, bond0" /></label>
       <label class="field"><span>{{ f.type === 'other' ? 'Was ist angeschlossen?' : 'Notiz (optional)' }}</span>

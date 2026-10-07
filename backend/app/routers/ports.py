@@ -137,12 +137,30 @@ def host_links(hid: int, db: Session = Depends(get_db), _=Depends(current_user))
 def candidates(db: Session = Depends(get_db), _=Depends(current_user)):
     """Everything that can be connected: hosts and devices (with their port names for uplinks)."""
     devs = []
-    for d in db.scalars(select(NetworkDevice).order_by(NetworkDevice.name)).all():
+    all_devs = db.scalars(select(NetworkDevice).order_by(NetworkDevice.name)).all()
+    names_by_id = {d.id: d.name for d in all_devs}
+    hosts_by_id = {h.id: h.name for h in db.scalars(select(Host)).all()}
+    taken: dict[tuple[int, str], str] = {}  # (device, port) -> what is connected there
+    for l in db.scalars(select(PortLink)).all():
+        other = hosts_by_id.get(l.target_id) if l.target_type == "host" else names_by_id.get(l.target_id) \
+            if l.target_type == "device" else (l.label or "belegt")
+        taken[(l.device_id, l.port)] = other or "belegt"
+        if l.target_type == "device" and l.target_port:
+            taken[(l.target_id, l.target_port)] = names_by_id.get(l.device_id, "belegt")
+    for d in all_devs:
         snap = d.snapshot or {}
-        names = [p["name"] for p in snap.get("ports") or [] if p.get("physical") and p.get("name")]
-        names += [i.get("hardware") or i.get("name") for i in (((snap.get("sophos") or {}).get("api") or {}).get("interfaces") or [])
-                  if i.get("type") in ("Port", "LAG")]
+        state: dict[str, dict] = {}
+        for p in snap.get("ports") or []:
+            if p.get("physical") and p.get("name"):
+                state.setdefault(p["name"], {"up": p.get("oper") == "up", "speed": p.get("speed"), "poe": p.get("poe"),
+                                             "alias": p.get("alias") or None, "admin_down": p.get("admin") == "down"})
+        for i in (((snap.get("sophos") or {}).get("api") or {}).get("interfaces") or []):
+            if i.get("type") in ("Port", "LAG"):
+                state.setdefault(i.get("hardware") or i.get("name"), {"up": bool(i.get("connected")), "speed": i.get("speed"),
+                                                                       "alias": i.get("name"), "poe": None, "admin_down": False})
+        for name, st in state.items():
+            st["taken"] = taken.get((d.id, name))
         devs.append({"id": d.id, "name": d.name, "kind": d.kind, "address": d.address,
-                     "sys_name": (snap.get("system") or {}).get("name"), "ports": [n for n in dict.fromkeys(names) if n]})
+                     "sys_name": (snap.get("system") or {}).get("name"), "ports": [n for n in state if n], "port_state": state})
     hosts = [{"id": h.id, "name": h.name, "address": h.address} for h in db.scalars(select(Host).order_by(Host.name)).all()]
     return {"hosts": hosts, "devices": devs}
