@@ -16,7 +16,8 @@ import time
 import http.client
 import urllib.request
 
-VERSION = "1.5.0"
+VERSION = "1.5.1"
+IDLE_TIMEOUT = 50  # seconds without any frame from the server -> reconnect
 REAL_FS = {"ext2", "ext3", "ext4", "xfs", "btrfs", "zfs", "vfat", "f2fs", "reiserfs", "jfs", "ntfs", "ntfs3", "exfat", "nfs", "nfs4", "cifs", "fuse.mergerfs"}
 SKIP_NET = ("lo", "veth", "docker", "br-", "virbr", "vnet", "tap", "fwpr", "fwln", "fwbr", "cali", "flannel", "cni")
 
@@ -509,13 +510,25 @@ class WS:
         status = head.split(b"\r\n")[0]
         if b" 101 " not in status + b" ":
             raise ConnectionError("WebSocket abgelehnt: " + status.decode(errors="replace"))
-        self.sock.settimeout(None)
+        # the server sends WebSocket pings (20 s) and keepalive messages (30 s): silence means the connection is dead
+        # (e.g. after an IP change no FIN/RST ever arrives) – time out and reconnect instead of waiting forever
+        self.sock.settimeout(IDLE_TIMEOUT)
+        try:
+            self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+            for opt, val in (("TCP_KEEPIDLE", 30), ("TCP_KEEPINTVL", 10), ("TCP_KEEPCNT", 3)):
+                if hasattr(socket, opt):
+                    self.sock.setsockopt(socket.IPPROTO_TCP, getattr(socket, opt), val)
+        except OSError:
+            pass
 
     def _read(self, n):
         out = self.rest[:n]
         self.rest = self.rest[n:]
         while len(out) < n:
-            chunk = self.sock.recv(max(65536, n - len(out)))
+            try:
+                chunk = self.sock.recv(max(65536, n - len(out)))
+            except socket.timeout:
+                raise ConnectionError("keine Daten vom Server seit %d s – Verbindung tot, neu verbinden" % IDLE_TIMEOUT)
             if not chunk:
                 raise ConnectionError("Verbindung geschlossen")
             out += chunk
@@ -959,6 +972,8 @@ class Channel(threading.Thread):
                 self.ws.send(json.dumps({"t": "hello", "version": VERSION, "platform": "linux",
                                          "allow_commands": self.cfg.get("allow_commands", True)}))
                 self.connected.set()
+                if delay > 2:
+                    sys.stderr.write("channel: wieder verbunden\n")
                 delay = 2
                 while True:
                     m = json.loads(self.ws.recv())

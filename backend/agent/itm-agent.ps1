@@ -9,7 +9,7 @@
 param([switch]$Once, [string]$Config, [switch]$ScanUpdates, [switch]$InstallUpdates, [switch]$SecurityOnly,
       [string]$Enroll, [string]$Token, [switch]$Insecure)
 
-$VERSION = "1.2.0"
+$VERSION = "1.2.1"
 $ErrorActionPreference = "SilentlyContinue"
 $ProgressPreference = "SilentlyContinue"
 try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}
@@ -221,7 +221,10 @@ public static class ItmChannel {
                 Connected = true; delay = 2;
                 var buf = new byte[65536]; var msg = new MemoryStream();
                 while (ws.State == WebSocketState.Open) {
-                    var r = ws.ReceiveAsync(new ArraySegment<byte>(buf), CancellationToken.None).Result;
+                    // the server sends a keepalive message every 30 s: silence means a dead connection (e.g. after an IP change)
+                    var rt = ws.ReceiveAsync(new ArraySegment<byte>(buf), CancellationToken.None);
+                    if (!rt.Wait(TimeSpan.FromSeconds(70))) throw new Exception("keine Daten vom Server seit 70 s - neu verbinden");
+                    var r = rt.Result;
                     if (r.MessageType == WebSocketMessageType.Close) break;
                     msg.Write(buf, 0, r.Count);
                     if (r.EndOfMessage) { Handle(Encoding.UTF8.GetString(msg.ToArray())); msg.SetLength(0); }
@@ -231,6 +234,7 @@ public static class ItmChannel {
             lock (procs) { foreach (var p in procs.Values) p.Kill(); procs.Clear(); }
             List<string> ids; lock (socks) ids = new List<string>(socks.Keys);
             foreach (var sid in ids) CloseSock(sid, false);
+            try { ws.Abort(); } catch {}
             try { ws.Dispose(); } catch {}
             Thread.Sleep(delay * 1000); delay = Math.Min(delay * 2, 60);
         }

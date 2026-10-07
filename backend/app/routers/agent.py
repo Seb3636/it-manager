@@ -93,6 +93,15 @@ async def channel(ws: WebSocket):
         else:
             latest = agent_version()
         await link.send(t="welcome", interval=monitor.AGENT_INTERVAL, agent_version=latest)
+
+        async def keepalive():  # lets agents detect dead connections (Windows' ClientWebSocket hides protocol pings)
+            while not link.closed:
+                await asyncio.sleep(30)
+                try:
+                    await link.send(t="keepalive")
+                except Exception:  # noqa: BLE001
+                    return
+        ka = asyncio.create_task(keepalive())
         while True:
             m = json.loads(await ws.receive_text())
             if m.get("t") == "report":
@@ -103,6 +112,8 @@ async def channel(ws: WebSocket):
         pass
     finally:
         if link:
+            for t in [x for x in (locals().get("ka"),) if x]:
+                t.cancel()
             link.shutdown()
             if agentlink.links.get(hid) is link:
                 del agentlink.links[hid]
