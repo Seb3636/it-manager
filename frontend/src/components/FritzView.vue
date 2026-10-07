@@ -6,6 +6,7 @@ import { get, post } from '../api'
 import { can, on, toast } from '../store'
 import { ago, bytes, duration, ms, rate } from '../utils'
 import MetricChart from './MetricChart.vue'
+import AddPingDevice from './AddPingDevice.vue'
 
 const props = defineProps({ dev: Object, links: Object })
 const emit = defineEmits(['changed', 'edit', 'remove', 'link'])
@@ -161,7 +162,7 @@ const pingHist = computed(() => history.value.filter(m => m.rtt != null || m.los
         <div class="row mb"><input v-model="hostFilter" placeholder="Name, IP oder MAC" style="max-width:240px" />
           <label class="check"><input v-model="onlyActive" type="checkbox" /> nur aktive</label></div>
         <div class="table-wrap" style="max-height:520px;overflow:auto"><table>
-          <thead><tr><th></th><th>Name</th><th>IP</th><th>MAC</th><th>Verbindung</th><th></th><th v-if="control"></th></tr></thead>
+          <thead><tr><th></th><th>Name</th><th>IP</th><th>MAC</th><th>Verbindung</th><th></th><th>Ping-Gerät</th><th v-if="control"></th></tr></thead>
           <tr v-for="h in hosts" :key="h.mac || h.ip" :style="{ opacity: h.active ? 1 : .5 }">
             <td><span class="dot" :class="h.active ? 'ok' : ''"></span></td>
             <td><strong>{{ h.name || '–' }}</strong></td>
@@ -170,10 +171,11 @@ const pingHist = computed(() => history.value.filter(m => m.rtt != null || m.los
             <td class="small nowrap">{{ ifaceLabel(h.iface) }}<span v-if="h.speed" class="muted"> · {{ h.speed }} Mbit/s</span></td>
             <td class="small nowrap"><span v-if="h.guest" class="badge small">Gast</span><span v-if="h.vpn" class="badge small">VPN</span>
               <span v-if="h.disallow || h.wan_access === 'denied'" class="badge warn small" title="Internetzugang gesperrt">gesperrt</span></td>
+            <td><AddPingDevice :name="h.name" :ip="h.ip" :probe-host-id="dev.probe_host_id" :source="`FRITZ!Box ${dev.name}`" /></td>
             <td v-if="control" class="right"><button v-if="!h.active && h.mac" class="sm" :disabled="isBusy('wol', h.mac)" title="Wake-on-LAN"
               @click="act('wol', { mac: h.mac })">⏻ Wecken</button></td>
           </tr>
-          <tr v-if="!hosts.length"><td colspan="6" class="empty">Keine Geräte</td></tr>
+          <tr v-if="!hosts.length"><td colspan="8" class="empty">Keine Geräte</td></tr>
         </table></div>
       </template>
 

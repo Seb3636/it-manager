@@ -7,7 +7,7 @@ import Modal from './Modal.vue'
 import TagInput from './TagInput.vue'
 
 // preset: open the form for a new device with a vendor type preselected (sophos | proxmox | unifi)
-const props = defineProps({ device: Object, preset: String, presetHost: Object }) // presetHost: integration runs on this host
+const props = defineProps({ device: Object, preset: String, presetHost: Object, prefill: Object }) // presetHost: integration runs on this host; prefill: values for a new device
 const emit = defineEmits(['close', 'saved'])
 const d = props.device
 const kinds = ref({})
@@ -49,6 +49,7 @@ const form = ref({
   probe_host_id: d?.probe_host_id ?? null,
   host_id: d?.host_id ?? props.presetHost?.id ?? null,
 })
+if (!d && props.prefill) Object.assign(form.value, props.prefill)
 if (!d && props.presetHost) {
   form.value.name = props.presetHost.name
   form.value.address = props.presetHost.address

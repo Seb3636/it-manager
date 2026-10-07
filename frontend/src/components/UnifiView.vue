@@ -6,6 +6,7 @@ import { get, post } from '../api'
 import { can, on, toast } from '../store'
 import { ago, duration, ms } from '../utils'
 import Bar from './Bar.vue'
+import AddPingDevice from './AddPingDevice.vue'
 
 const props = defineProps({ dev: Object, embedded: Boolean }) // embedded: tab inside a host
 const emit = defineEmits(['changed', 'edit', 'remove'])
@@ -173,11 +174,12 @@ const typeLabel = { WIRELESS: 'WLAN', WIRED: 'LAN', VPN: 'VPN', TELEPORT: 'Telep
     <template v-if="tab === 'clients'">
       <input v-model="clientFilter" class="mb" placeholder="Filter: Name, IP, MAC, Gerät" style="max-width:280px" />
       <div class="table-wrap"><table>
-        <thead><tr><th>Client</th><th>Typ</th><th>IP</th><th>MAC</th><th>verbunden über</th><th>seit</th></tr></thead>
+        <thead><tr><th>Client</th><th>Typ</th><th>IP</th><th>MAC</th><th>verbunden über</th><th>seit</th><th>Ping-Gerät</th></tr></thead>
         <tr v-for="(c, i) in clients.slice(0, 500)" :key="i">
           <td><strong>{{ c.name }}</strong></td><td><span class="badge">{{ typeLabel[c.type] || c.type }}</span></td>
           <td class="mono small">{{ c.ip || '–' }}</td><td class="mono small">{{ c.mac }}</td>
           <td class="small">{{ devById[c.uplink]?.name || '–' }}</td><td class="small muted">{{ c.since ? ago(c.since) : '–' }}</td>
+          <td><AddPingDevice :name="c.name" :ip="c.ip" :probe-host-id="dev.probe_host_id" :source="`UniFi ${dev.name}`" /></td>
         </tr>
       </table></div>
     </template>
