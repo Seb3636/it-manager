@@ -141,6 +141,7 @@ async function remove() {
 
 // VLAN matrix
 const vlans = computed(() => snap.value.vlans || [])
+const diag = computed(() => snap.value.snmp_diag || null)
 const matrixPorts = computed(() => allPorts.value.filter(p => p.physical))
 function membership(p, v) {
   if (v.untagged.includes(p.index)) return 'U'
@@ -295,7 +296,7 @@ const macs = computed(() => (snap.value.macs || []).filter(m => !macFilter.value
       <button :class="{ active: tab === 'vlans' }" @click="tab = 'vlans'">VLANs ({{ vlans.length }})</button>
       <button :class="{ active: tab === 'lldp' }" @click="tab = 'lldp'">Nachbarn ({{ (snap.neighbours || []).length }})</button>
       <button :class="{ active: tab === 'macs' }" @click="tab = 'macs'">MAC-Tabelle ({{ snap.mac_total ?? 0 }})</button>
-      <button :class="{ active: tab === 'info' }" @click="tab = 'info'">System</button>
+      <button :class="{ active: tab === 'info' }" @click="tab = 'info'">System &amp; Diagnose</button>
       <button v-if="can('admin')" :class="{ active: tab === 'settings' }" @click="tab = 'settings'">Einstellungen</button>
     </div>
 
@@ -377,8 +378,38 @@ const macs = computed(() => (snap.value.macs || []).filter(m => !macFilter.value
         <tr><td class="muted">Standort</td><td>{{ sys.location || '–' }}</td></tr>
         <tr><td class="muted">Kontakt</td><td>{{ sys.contact || '–' }}</td></tr>
         <tr><td class="muted">sysObjectID</td><td class="mono">{{ sys.object_id }}</td></tr>
+        <tr v-if="snap.vendor"><td class="muted">Hersteller</td><td>{{ snap.vendor.name }}</td></tr>
         <tr><td class="muted">Unterstützt</td><td><span v-for="(v, k) in snap.features" :key="k" class="badge" :class="v ? 'ok' : ''" style="margin-right:4px">{{ { vlans: 'VLANs', lldp: 'LLDP', fdb: 'MAC-Tabelle', poe: 'PoE' }[k] }}</span></td></tr>
-      </table></div>
+      </table>
+        <div v-if="snap.vendor?.hints?.length" class="mt small"><strong>Hinweise für {{ snap.vendor.name }}</strong>
+          <ul style="margin:4px 0 0;padding-left:20px"><li v-for="h in snap.vendor.hints" :key="h">{{ h }}</li></ul></div>
+      </div>
+      <div v-if="diag" class="card mt">
+        <div class="row"><h2 style="margin:0">SNMP-Diagnose</h2>
+          <span class="badge" :class="diag.failed ? 'crit' : 'ok'">{{ diag.failed ? 'letzte Abfrage fehlgeschlagen' : 'letzte Abfrage ok' }}</span>
+          <span class="badge">{{ diag.profile === 'gentle' ? 'schonende Abfrage' : 'schnelle Abfrage' }}{{ diag.auto === false ? ' (fest eingestellt)' : '' }}</span>
+          <span class="muted small">{{ (diag.duration_ms / 1000).toFixed(1) }} s · {{ diag.parallel }} parallel · {{ diag.reps }} Werte/Paket · Timeout {{ diag.timeout }} s</span></div>
+        <p v-if="diag.switched" class="hint">{{ diag.switched }}</p>
+        <div v-if="diag.stage === 'system'" class="mt">
+          <p><strong>Das Gerät beantwortet schon die erste, kleinste Anfrage (sysName/sysDescr) nicht</strong>
+            <span class="muted">({{ diag.error }}; {{ (diag.retries ?? 1) + 1 }} Versuche à {{ diag.timeout }} s, Absender: {{ diag.source || 'IT-Manager-Server' }})</span>.</p>
+          <ul class="small" style="padding-left:20px">
+            <li>SNMP auf dem Gerät aktiviert und für die Version ({{ dev.version === '3' ? 'v3' : 'v2c' }}) eingerichtet?</li>
+            <li>Community bzw. v3-Benutzer/Passwörter korrekt? (Falsche Communities werden meist stillschweigend verworfen.)</li>
+            <li>Absender freigegeben? Viele Switches erlauben SNMP nur von eingetragenen Adressen (Trusted Host/ACL) – hier: {{ diag.source || 'IT-Manager-Server' }}.</li>
+            <li>Hängt der SNMP-Dienst? Bei Smart-Switches hilft dann SNMP aus- und wieder einschalten oder ein Neustart.</li>
+          </ul>
+        </div>
+        <div v-if="Object.keys(diag.tables || {}).length" class="table-wrap"><table class="small">
+          <thead><tr><th>Tabelle</th><th class="right">Zeilen</th><th class="right">Dauer</th><th>Status</th></tr></thead>
+          <tr v-for="(t, k) in diag.tables" :key="k"><td>{{ t.label }}</td><td class="right">{{ t.rows }}</td><td class="right">{{ t.ms }} ms</td>
+            <td><span v-if="t.error" class="badge crit" :title="t.error">keine Antwort</span>
+              <span v-else-if="t.partial" class="badge warn" :title="t.partial">unvollständig</span>
+              <span v-else-if="t.rows" class="badge ok">ok</span><span v-else class="muted">vom Gerät nicht unterstützt</span></td></tr>
+        </table></div>
+        <p v-if="Object.keys(diag.tables || {}).length" class="hint">„nicht unterstützt“ = das Gerät kennt die Tabelle nicht oder die Funktion ist dort abgeschaltet (z.B. LLDP). „keine Antwort“/„unvollständig“
+          = Zeitüberschreitung – in den Geräte-Einstellungen „Schonende Abfrage“ wählen.</p>
+      </div>
     </template>
 
     <template v-if="tab === 'settings'">

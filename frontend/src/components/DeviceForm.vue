@@ -32,6 +32,7 @@ const form = ref({
   fritz_user: d?.integration === 'fritzbox' ? d.integration_config?.user || '' : '', fritz_password: '',
   fritz_tls: d?.integration === 'fritzbox' && !!d.integration_config?.tls,
   fritz_control: d?.integration === 'fritzbox' && !!d.integration_config?.control,
+  snmp_profile: d?.integration_config?.snmp_profile || 'auto',
   probe_host_id: d?.probe_host_id ?? null,
   host_id: d?.host_id ?? props.presetHost?.id ?? null,
 })
@@ -229,6 +230,12 @@ async function save() {
           <label class="check"><input v-model="form.method" type="radio" value="ping" /> {{ isSophos ? 'Kein SNMP – nur Erreichbarkeit per Ping' : 'Ping (erreichbar, Antwortzeit)' }}</label>
         </div>
         <template v-if="form.method === 'snmp'">
+          <label class="field"><span>Abfrage</span>
+            <select v-model="form.snmp_profile">
+              <option value="auto">Automatisch (nach Hersteller, wechselt bei Zeitüberschreitungen auf schonend)</option>
+              <option value="fast">Schnell – viele parallele Anfragen</option>
+              <option value="gentle">Schonend – für langsame Smart-Switches (z.B. D-Link, TP-Link) und Sonden</option>
+            </select></label>
           <label class="field"><span>SNMP-Zugang</span>
             <select v-model="form.credential_id">
               <option :value="null">Individuell für dieses Gerät</option>

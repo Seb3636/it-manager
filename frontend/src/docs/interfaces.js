@@ -185,7 +185,12 @@ export const SECTIONS = [
       ['Port', 'UDP 161'],
       ['Versionen', 'v2c (Community) · v3 (Auth: MD5, SHA, SHA-256, SHA-512 · Priv: DES, AES-128, AES-256)'],
       ['Timeout / Retries', '3 s / 1'],
-      ['Bulk', 'max-repetitions 30, max. 20 000 Zeilen je Tabelle'],
+      ['Abfrageprofile', 'schnell: 8 parallel, 30 Werte/Paket, Timeout 3 s · schonend: 2 parallel, 10 Werte/Paket, Timeout 6 s, 2 Wiederholungen (über Sonde +2 s)'],
+      ['Automatik', 'Profil nach Hersteller (sysObjectID); scheitert „schnell“ oder bleiben die Interface-Tabellen unvollständig, wechselt die Abfrage auf „schonend“ und merkt sich das. Fest einstellbar am Gerät.'],
+      ['Spaltenweise', 'nur benötigte Spalten werden gelesen (ifTable 13 von 22, ifXTable 5 von 19, LLDP-Nachbarn 5 Spalten)'],
+      ['Diagnose', 'Zeilen, Dauer und Fehler je Tabelle im Reiter „System & Diagnose“; bei keiner Antwort Hinweis auf SNMP/Community/Trusted Host mit Absender'],
+      ['Hersteller', 'Erkennung über die Enterprise-Nummer der sysObjectID (D-Link 171, Netgear 4526, Cisco 9, HPE/Aruba, TP-Link, Ubiquiti, MikroTik, Zyxel …) mit Hinweisen'],
+      ['Max. Zeilen', '20 000 je Tabelle'],
       ['Raten', 'aus Zählerdifferenz zweier Abfragen, 64-bit-Zähler bevorzugt, Überlauf berücksichtigt'],
     ],
     tables: [

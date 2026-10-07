@@ -140,6 +140,7 @@ class DeviceIn(BaseModel):
     fritz_password: str | None = None
     fritz_tls: bool = False
     fritz_control: bool = False  # allow reboot, WLAN on/off, WPS, WOL … from the UI
+    snmp_profile: str = "auto"  # auto | fast | gentle
 
 
 def _apply(d: NetworkDevice, data: DeviceIn):
@@ -214,6 +215,8 @@ def _apply(d: NetworkDevice, data: DeviceIn):
         d.integration_config = {"user": (data.fritz_user or "").strip(), "tls": data.fritz_tls, "control": data.fritz_control}
     else:
         d.integration_config = {}
+    if data.snmp_profile in ("fast", "gentle"):
+        d.integration_config = {**(d.integration_config or {}), "snmp_profile": data.snmp_profile}
     d.secrets = _merge_secrets(d.secrets, data)
 
 

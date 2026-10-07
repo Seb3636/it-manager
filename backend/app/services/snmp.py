@@ -47,11 +47,60 @@ class SnmpError(Exception):
     pass
 
 
+# Query profiles: "fast" suits most managed switches; "gentle" is for slow smart switches (e.g. D-Link DGS-1210) and
+# long paths (probe through an agent): few concurrent requests, small GETBULK responses, longer timeouts.
+PROFILES = {
+    "fast": {"parallel": 8, "reps": 30, "timeout": 3, "retries": 1},
+    "gentle": {"parallel": 2, "reps": 10, "timeout": 6, "retries": 2},
+}
+
+# sysObjectID enterprise number -> vendor; profile = default before auto-detection, hints shown in the UI
+VENDORS = {
+    171: {"name": "D-Link", "profile": "gentle", "hints": [
+        "LLDP ist ab Werk aus: L2 Features → LLDP → LLDP State „Enabled“ (sonst keine Nachbarn).",
+        "SNMP: Management → SNMP Settings aktivieren; unter „Trusted Host“ ggf. die IP des abfragenden Systems eintragen.",
+        "Smart-Switches beantworten SNMP langsam – die schonende Abfrage ist voreingestellt."]},
+    4526: {"name": "Netgear", "profile": "fast", "hints": []},
+    9: {"name": "Cisco", "profile": "fast", "hints": ["Ohne LLDP liefern Cisco-Geräte Nachbarn oft nur per CDP (wird nicht abgefragt): „lldp run“ aktivieren."]},
+    11: {"name": "HPE", "profile": "fast", "hints": []},
+    25506: {"name": "HPE/H3C", "profile": "fast", "hints": []},
+    47196: {"name": "HPE Aruba", "profile": "fast", "hints": []},
+    11863: {"name": "TP-Link", "profile": "gentle", "hints": ["TP-Link Smart-Switches: SNMP und LLDP in der Weboberfläche einzeln aktivieren."]},
+    41112: {"name": "Ubiquiti", "profile": "fast", "hints": []},
+    4413: {"name": "Ubiquiti/Broadcom", "profile": "fast", "hints": []},
+    14988: {"name": "MikroTik", "profile": "fast", "hints": []},
+    2011: {"name": "Huawei", "profile": "fast", "hints": []},
+    890: {"name": "Zyxel", "profile": "gentle", "hints": []},
+    674: {"name": "Dell", "profile": "fast", "hints": []},
+    6486: {"name": "Alcatel-Lucent", "profile": "fast", "hints": []},
+    1916: {"name": "Extreme", "profile": "fast", "hints": []},
+    2636: {"name": "Juniper", "profile": "fast", "hints": []},
+    207: {"name": "Allied Telesis", "profile": "fast", "hints": []},
+    5624: {"name": "Enterasys", "profile": "fast", "hints": []},
+    12356: {"name": "Fortinet", "profile": "fast", "hints": []},
+    2604: {"name": "Sophos", "profile": "fast", "hints": []},
+    8072: {"name": "Linux/Net-SNMP", "profile": "fast", "hints": []},
+}
+
+
+def vendor(object_id: str | None) -> dict | None:
+    """'1.3.6.1.4.1.171.10.76.28.2' -> D-Link entry."""
+    parts = (object_id or "").split(".")
+    if len(parts) > 6 and parts[:6] == ["1", "3", "6", "1", "4", "1"]:
+        try:
+            v = VENDORS.get(int(parts[6]))
+        except ValueError:
+            return None
+        return {**v, "enterprise": int(parts[6])} if v else {"name": f"Enterprise {parts[6]}", "profile": "fast", "hints": [],
+                                                           "enterprise": int(parts[6])}
+    return None
+
+
 class Session:
     def __init__(self, address: str, port: int, version: str, community: str | None, v3: dict | None,
-                 timeout: float = 3, retries: int = 1):
+                 timeout: float = 3, retries: int = 1, reps: int = 30):
         self.engine = SnmpEngine()
-        self.address, self.port, self.timeout, self.retries = address, port, timeout, retries
+        self.address, self.port, self.timeout, self.retries, self.reps = address, port, timeout, retries, reps
         if version == "3":
             v3 = v3 or {}
             auth = v3.get("auth_protocol") or "none"
@@ -83,15 +132,18 @@ class Session:
             out[key] = None if val.__class__.__name__ in ("NoSuchObject", "NoSuchInstance", "EndOfMibView") else val
         return out
 
-    async def walk(self, base: str, max_rows: int = 20000) -> dict[tuple, object]:
-        """Returns {index-suffix-tuple: value}. Missing tables yield {}."""
+    async def walk(self, base: str, max_rows: int = 20000, diag: dict | None = None) -> dict[tuple, object]:
+        """Returns {index-suffix-tuple: value}. Missing tables yield {}. A walk that breaks off midway returns the
+        rows read so far and notes the error in diag["partial"]."""
         prefix = tuple(int(x) for x in base.split("."))
         out = {}
         async for err, status, _, binds in bulk_walk_cmd(self.engine, self.auth, await self._target(), ContextData(),
-                                                         0, 30, ObjectType(ObjectIdentity(base)),
+                                                         0, self.reps, ObjectType(ObjectIdentity(base)),
                                                          lexicographicMode=False):
             if err:
                 if out:
+                    if diag is not None:
+                        diag["partial"] = str(err)
                     break
                 raise SnmpError(str(err))
             if status:
@@ -170,32 +222,79 @@ async def test(sess: Session) -> dict:
     return {"name": _str(vals["name"]), "descr": _str(vals["descr"])}
 
 
-async def collect(sess: Session, prev: dict | None = None) -> dict:
+# only the columns we use are walked (a 48-port ifTable has 22 columns, we need 13; ifXTable 19, we need 5)
+IF_COLS = (2, 3, 4, 5, 6, 7, 8, 9, 10, 13, 14, 16, 20)
+IFX_COLS = (1, 6, 10, 15, 18)
+LLDP_REM_COLS = (5, 7, 8, 9, 10)
+TABLE_LABELS = {"if": "Interfaces (IF-MIB)", "ifx": "Interfaces erweitert (64-bit, Namen)", "duplex": "Duplex (EtherLike)",
+                "baseport": "Bridge-Ports", "pvid": "Port-VLAN (PVID)", "vname": "VLAN-Namen", "vst_e": "VLAN statisch",
+                "vst_u": "VLAN statisch untagged", "vcur_e": "VLAN aktuell", "vcur_u": "VLAN aktuell untagged",
+                "lldp_loc_id": "LLDP lokale Ports", "lldp_loc_desc": "LLDP Portbeschreibung", "lldp_rem": "LLDP-Nachbarn",
+                "poe": "PoE", "fdb": "MAC-Tabelle"}
+
+
+async def collect(sess: Session, prev: dict | None = None, parallel: int = 8) -> dict:
     now = time.time()
-    sysv = await sess.get(SYS)
-    if all(v is None for v in sysv.values()):
-        raise SnmpError("Gerät antwortet nicht")
+    t0 = time.monotonic()
+    try:
+        sysv = await sess.get(SYS)
+        if all(v is None for v in sysv.values()):
+            raise SnmpError("Gerät antwortet nicht")
+    except SnmpError as e:
+        e.diag = {"duration_ms": int((time.monotonic() - t0) * 1000), "parallel": parallel, "reps": sess.reps,
+                  "timeout": sess.timeout, "retries": sess.retries, "failed": True, "stage": "system", "error": str(e), "tables": {}}
+        raise
     uptime = (_int(sysv["uptime"], 0) or 0) / 100
 
-    # walks in parallel (same engine, independent requests)
-    names = ["if", "ifx", "duplex", "baseport", "pvid", "vname", "vst_e", "vst_u", "vcur_e", "vcur_u",
-             "lldp_loc_id", "lldp_loc_desc", "lldp_rem", "poe"]
-    oids = [IF, IFX, DUPLEX, BASE_PORT_IF, PVID, VLAN_NAME, VLAN_STATIC_EGRESS, VLAN_STATIC_UNTAGGED,
-            VLAN_CUR_EGRESS, VLAN_CUR_UNTAGGED, LLDP_LOC_PORT_ID, LLDP_LOC_PORT_DESC, LLDP_REM, POE_STATUS]
+    # (table, oid, column) – tables split into the columns we need; limited concurrency per profile
+    jobs = [("if", f"{IF}.{c}", c) for c in IF_COLS] + [("ifx", f"{IFX}.{c}", c) for c in IFX_COLS] + \
+        [("lldp_rem", f"{LLDP_REM}.{c}", c) for c in LLDP_REM_COLS] + \
+        [(n, o, None) for n, o in (("duplex", DUPLEX), ("baseport", BASE_PORT_IF), ("pvid", PVID), ("vname", VLAN_NAME),
+                                   ("vst_e", VLAN_STATIC_EGRESS), ("vst_u", VLAN_STATIC_UNTAGGED), ("vcur_e", VLAN_CUR_EGRESS),
+                                   ("vcur_u", VLAN_CUR_UNTAGGED), ("lldp_loc_id", LLDP_LOC_PORT_ID),
+                                   ("lldp_loc_desc", LLDP_LOC_PORT_DESC), ("poe", POE_STATUS))]
+    sem = asyncio.Semaphore(max(1, parallel))
+    diag: dict[str, dict] = {}
 
-    async def safe(oid):
-        try:
-            return await sess.walk(oid)
-        except SnmpError as e:
-            log.debug("walk %s: %s", oid, e)
-            return {}
+    async def run(name, oid, col):
+        d = diag.setdefault(name, {"rows": 0, "ms": 0, "error": None, "partial": None})
+        async with sem:
+            t = time.monotonic()
+            info: dict = {}
+            try:
+                rows = await sess.walk(oid, diag=info)
+            except SnmpError as e:
+                log.debug("walk %s: %s", oid, e)
+                rows, d["error"] = {}, str(e)
+            d["ms"] += int((time.monotonic() - t) * 1000)
+            d["rows"] += len(rows)
+            d["partial"] = d["partial"] or info.get("partial")
+            return name, ({(col, *k): v for k, v in rows.items()} if col is not None else rows)
 
-    res = dict(zip(names, await asyncio.gather(*(safe(o) for o in oids))))
-    fdb = await safe(FDB_Q) or await safe(FDB_D)
+    res: dict[str, dict] = {}
+    for name, rows in await asyncio.gather(*(run(*j) for j in jobs)):
+        res.setdefault(name, {}).update(rows)
+
+    async def fdb_walk():
+        for oid in (FDB_Q, FDB_D):
+            name, rows = await run("fdb", oid, None)
+            if rows:
+                return rows
+        return {}
+    fdb = await fdb_walk()
+    for d in diag.values():
+        if d["rows"] and d["error"]:
+            d["error"] = None  # one column failed but others delivered – reported as partial
+            d["partial"] = d["partial"] or "einzelne Spalten ohne Antwort"
 
     iftab, ifx = res["if"], res["ifx"]
     if not iftab:
-        raise SnmpError("IF-MIB (Interfaces) nicht lesbar")
+        err = diag["if"]["error"] or "keine Daten"
+        e = SnmpError(f"IF-MIB (Interfaces) nicht lesbar: {err}")
+        e.diag = {"duration_ms": int((time.monotonic() - t0) * 1000), "parallel": parallel, "reps": sess.reps,
+                  "timeout": sess.timeout, "failed": True, "object_id": str(sysv["object_id"] or ""),
+                  "tables": {k: {**v, "label": TABLE_LABELS.get(k, k)} for k, v in diag.items()}}
+        raise e
     descr, itype, mtu, speed, phys = (_column(iftab, c) for c in (2, 3, 4, 5, 6))
     admin, oper, lastch = (_column(iftab, c) for c in (7, 8, 9))
     in_disc, in_err, out_err = (_column(iftab, c) for c in (13, 14, 20))
@@ -329,4 +428,7 @@ async def collect(sess: Session, prev: dict | None = None) -> dict:
         "macs": mac_rows[:5000], "mac_total": len(mac_rows), "counters": counters,
         "features": {"vlans": bool(vlans), "lldp": bool(res["lldp_rem"]), "fdb": bool(fdb), "poe": bool(res["poe"])},
         "absent_units": absent_units,
+        "vendor": vendor(str(sysv["object_id"] or "")),
+        "snmp_diag": {"duration_ms": int((time.monotonic() - t0) * 1000), "parallel": parallel, "reps": sess.reps,
+                      "timeout": sess.timeout, "tables": {k: {**v, "label": TABLE_LABELS.get(k, k)} for k, v in diag.items()}},
     }

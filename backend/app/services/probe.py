@@ -129,7 +129,7 @@ class _UdpRelay(asyncio.DatagramProtocol):
 
     async def _relay(self, data, addr):
         try:
-            r = await link_for(self.host_id).request(wait=10, t="udp", host=self.target, port=self.port,
+            r = await link_for(self.host_id).request(wait=12, t="udp", host=self.target, port=self.port, timeout=5,
                                                      d=base64.b64encode(data).decode())
             for rep in r.get("replies") or []:
                 self.transport.sendto(base64.b64decode(rep), addr)

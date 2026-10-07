@@ -31,11 +31,41 @@ def snmp_access(d: NetworkDevice) -> tuple[str, dict, str | None, str | None, st
     return d.version, decrypt_json(d.secrets), d.v3_user, d.v3_auth, d.v3_priv
 
 
-def make_session(d: NetworkDevice, timeout: float = 3) -> snmp.Session:
+def make_session(d: NetworkDevice, timeout: float = 3, profile: str | None = None, via_probe: bool = False) -> snmp.Session:
     version, sec, user, auth, priv = snmp_access(d)
     v3 = {"username": user, "auth_protocol": auth, "priv_protocol": priv,
           "auth_password": sec.get("auth_password"), "priv_password": sec.get("priv_password")}
-    return snmp.Session(d.address, d.port, version, sec.get("community"), v3, timeout=timeout)
+    p = snmp.PROFILES.get(profile or "") or {"timeout": timeout, "retries": 1, "reps": 30}
+    return snmp.Session(d.address, d.port, version, sec.get("community"), v3,
+                        timeout=p["timeout"] + (2 if via_probe else 0), retries=p["retries"], reps=p["reps"])
+
+
+def snmp_profile(d: NetworkDevice, prev: dict) -> tuple[str, bool]:
+    """(profile, automatic): fixed in the device settings, else learned from earlier polls, else by vendor."""
+    forced = (d.integration_config or {}).get("snmp_profile")
+    if forced in snmp.PROFILES:
+        return forced, False
+    learned = (prev.get("snmp_diag") or {}).get("profile")
+    if learned in snmp.PROFILES:
+        return learned, True
+    v = snmp.vendor((prev.get("system") or {}).get("object_id")) or {}
+    return v.get("profile", "fast"), True
+
+
+def _struggled(snap: dict) -> bool:
+    """Interface tables incomplete -> the device could not keep up with the fast profile."""
+    t = (snap.get("snmp_diag") or {}).get("tables") or {}
+    return any((t.get(k) or {}).get("partial") or (t.get(k) or {}).get("error") for k in ("if", "ifx"))
+
+
+async def _snmp_collect(d: NetworkDevice, prev: dict, profile: str, via_probe: bool) -> dict:
+    sess = make_session(d, profile=profile, via_probe=via_probe)
+    try:
+        snap = await snmp.collect(sess, prev, parallel=snmp.PROFILES[profile]["parallel"])
+    finally:
+        sess.close()
+    snap["snmp_diag"]["profile"] = profile
+    return snap
 
 
 def device_summary(d: NetworkDevice) -> dict:
@@ -338,11 +368,22 @@ async def _collect(d: NetworkDevice, prev: dict) -> dict:
             raise OSError(f"Keine Antwort auf Ping ({result['address']})")
         snap = {"ts": datetime.now(timezone.utc).timestamp(), "ping": result}
     else:
-        sess = make_session(d)
+        profile, auto = snmp_profile(real, prev)
+        via_probe = bool(real.probe_host_id)
         try:
-            snap = await snmp.collect(sess, prev)
-        finally:
-            sess.close()
+            snap = await _snmp_collect(d, prev, profile, via_probe)
+            if auto and profile == "fast" and _struggled(snap):
+                raise snmp.SnmpError("Interface-Tabellen unvollständig")
+        except Exception as e:  # noqa: BLE001
+            if getattr(e, "diag", None):
+                e.diag["profile"] = profile
+                e.diag["source"] = probe.probe_name(real.probe_host_id) if via_probe else "IT-Manager-Server"
+            if not auto or profile == "gentle":
+                raise
+            log.info("%s: schnelle SNMP-Abfrage gescheitert (%s) – wechsle auf schonende Abfrage", real.name, e)
+            snap = await _snmp_collect(d, prev, "gentle", via_probe)
+            snap["snmp_diag"]["switched"] = f"automatisch gewechselt: {e}"
+        snap["snmp_diag"]["auto"] = auto
     if d.integration == "sophos":
         snap["sophos"] = await _collect_sophos(d, prev, snap, real)
     elif d.integration in ("proxmox", "unifi"):
@@ -397,15 +438,18 @@ async def poll(device_id: int):
             prev = d.snapshot or {}
         now = datetime.now(timezone.utc)
         try:
-            snap = await asyncio.wait_for(_collect(d, prev), 120)
-            error = None
+            snap = await asyncio.wait_for(_collect(d, prev), 180)
+            error, fail_diag = None, None
         except Exception as e:  # noqa: BLE001
             snap, error = None, str(e) or e.__class__.__name__
+            fail_diag = getattr(e, "diag", None)
         with session() as db:
             d = db.get(NetworkDevice, device_id)
             if not d:
                 return
             d.last_poll = now
+            if not snap and fail_diag:  # keep the last good data, but show why this poll failed
+                d.snapshot = {**(d.snapshot or {}), "snmp_diag": fail_diag}
             if snap:
                 d.snapshot, d.status, d.last_seen, d.last_error = snap, "online", now, None
                 _store_metrics(d, snap, now, db)
