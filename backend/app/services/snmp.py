@@ -52,14 +52,16 @@ class SnmpError(Exception):
 PROFILES = {
     "fast": {"parallel": 8, "reps": 30, "timeout": 3, "retries": 1},
     "gentle": {"parallel": 2, "reps": 10, "timeout": 6, "retries": 2},
+    # fragile devices: one request at a time with a pause in between, polled at most every 5 minutes
+    "minimal": {"parallel": 1, "reps": 10, "timeout": 6, "retries": 1, "pace": 0.25, "min_interval": 300},
 }
 
 # sysObjectID enterprise number -> vendor; profile = default before auto-detection, hints shown in the UI
 VENDORS = {
-    171: {"name": "D-Link", "profile": "gentle", "hints": [
+    171: {"name": "D-Link", "profile": "minimal", "hints": [
         "LLDP ist ab Werk aus: L2 Features → LLDP → LLDP State „Enabled“ (sonst keine Nachbarn).",
         "SNMP: Management → SNMP Settings aktivieren; unter „Trusted Host“ ggf. die IP des abfragenden Systems eintragen.",
-        "Smart-Switches beantworten SNMP langsam – die schonende Abfrage ist voreingestellt."]},
+        "Smart-Switches (z.B. DGS-1210) vertragen wenig SNMP-Last – voreingestellt ist die minimale Abfrage (eine Anfrage zur Zeit, höchstens alle 5 Minuten)."]},
     4526: {"name": "Netgear", "profile": "fast", "hints": []},
     9: {"name": "Cisco", "profile": "fast", "hints": ["Ohne LLDP liefern Cisco-Geräte Nachbarn oft nur per CDP (wird nicht abgefragt): „lldp run“ aktivieren."]},
     11: {"name": "HPE", "profile": "fast", "hints": []},
@@ -98,9 +100,10 @@ def vendor(object_id: str | None) -> dict | None:
 
 class Session:
     def __init__(self, address: str, port: int, version: str, community: str | None, v3: dict | None,
-                 timeout: float = 3, retries: int = 1, reps: int = 30):
+                 timeout: float = 3, retries: int = 1, reps: int = 30, pace: float = 0):
         self.engine = SnmpEngine()
         self.address, self.port, self.timeout, self.retries, self.reps = address, port, timeout, retries, reps
+        self.pace = pace  # pause between requests (fragile devices)
         if version == "3":
             v3 = v3 or {}
             auth = v3.get("auth_protocol") or "none"
@@ -155,6 +158,8 @@ class Session:
                 out[t[len(prefix):]] = val
                 if len(out) >= max_rows:
                     return out
+            if self.pace:
+                await asyncio.sleep(self.pace)
         return out
 
     def close(self):
@@ -240,10 +245,11 @@ async def collect(sess: Session, prev: dict | None = None, parallel: int = 8) ->
         sysv = await sess.get(SYS)
         if all(v is None for v in sysv.values()):
             raise SnmpError("Gerät antwortet nicht")
-    except SnmpError as e:
-        e.diag = {"duration_ms": int((time.monotonic() - t0) * 1000), "parallel": parallel, "reps": sess.reps,
-                  "timeout": sess.timeout, "retries": sess.retries, "failed": True, "stage": "system", "error": str(e), "tables": {}}
-        raise
+    except Exception as e:  # noqa: BLE001 – timeouts, unreachable/unresolvable target: the device does not answer at all
+        err = e if isinstance(e, SnmpError) else SnmpError(str(e) or e.__class__.__name__)
+        err.diag = {"duration_ms": int((time.monotonic() - t0) * 1000), "parallel": parallel, "reps": sess.reps,
+                    "timeout": sess.timeout, "retries": sess.retries, "failed": True, "stage": "system", "error": str(err), "tables": {}}
+        raise err from (None if err is e else e)
     uptime = (_int(sysv["uptime"], 0) or 0) / 100
 
     # (table, oid, column) – tables split into the columns we need; limited concurrency per profile

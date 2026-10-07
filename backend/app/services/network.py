@@ -37,7 +37,7 @@ def make_session(d: NetworkDevice, timeout: float = 3, profile: str | None = Non
           "auth_password": sec.get("auth_password"), "priv_password": sec.get("priv_password")}
     p = snmp.PROFILES.get(profile or "") or {"timeout": timeout, "retries": 1, "reps": 30}
     return snmp.Session(d.address, d.port, version, sec.get("community"), v3,
-                        timeout=p["timeout"] + (2 if via_probe else 0), retries=p["retries"], reps=p["reps"])
+                        timeout=p["timeout"] + (2 if via_probe else 0), retries=p["retries"], reps=p["reps"], pace=p.get("pace", 0))
 
 
 def snmp_profile(d: NetworkDevice, prev: dict) -> tuple[str, bool]:
@@ -45,6 +45,9 @@ def snmp_profile(d: NetworkDevice, prev: dict) -> tuple[str, bool]:
     forced = (d.integration_config or {}).get("snmp_profile")
     if forced in snmp.PROFILES:
         return forced, False
+    chosen = snmp.VENDORS.get((d.integration_config or {}).get("vendor") or 0)
+    if chosen:  # vendor chosen in the device settings: its profile applies from the very first query
+        return chosen["profile"], True
     learned = (prev.get("snmp_diag") or {}).get("profile")
     if learned in snmp.PROFILES:
         return learned, True
@@ -76,6 +79,7 @@ def device_summary(d: NetworkDevice) -> dict:
     summary = {
         "id": d.id, "name": d.name, "address": d.address, "status": d.status, "tags": d.tags or [],
         "kind": d.kind or "switch", "kind_label": catalog.kind_label(d.kind or "switch"), "method": d.method or "snmp",
+        "paused": bool(d.paused), "snmp_blocked": d.snmp_blocked,
         "last_seen": d.last_seen, "last_error": d.last_error, "version": d.version,
         "sys_name": (s.get("system") or {}).get("name"), "model": (s.get("system") or {}).get("descr", "")[:120],
         "uptime": (s.get("system") or {}).get("uptime"),
@@ -361,7 +365,7 @@ async def _collect(d: NetworkDevice, prev: dict) -> dict:
     real = d
     if d.probe_host_id:
         d = await _probe_view(d)
-    if (d.method or "snmp") == "ping":
+    if (d.method or "snmp") == "ping" or real.snmp_blocked:
         result = await (probe.ping(real.probe_host_id, real.address, count=4, timeout=1.5) if real.probe_host_id
                         else ping.ping(d.address, count=4, timeout=1.5))
         if not result["received"]:
@@ -370,6 +374,15 @@ async def _collect(d: NetworkDevice, prev: dict) -> dict:
     else:
         profile, auto = snmp_profile(real, prev)
         via_probe = bool(real.probe_host_id)
+        if auto and not (real.integration_config or {}).get("vendor") and not (prev.get("system") or {}).get("object_id") \
+                and not (prev.get("snmp_diag") or {}).get("profile"):
+            # first contact: one tiny request for the vendor before any table is read
+            s0 = make_session(d, profile="minimal", via_probe=via_probe)
+            try:
+                oid = (await s0.get({"o": snmp.SYS["object_id"]}))["o"]
+                profile = (snmp.vendor(str(oid or "")) or {}).get("profile", profile)
+            finally:
+                s0.close()
         try:
             snap = await _snmp_collect(d, prev, profile, via_probe)
             if auto and profile == "fast" and _struggled(snap):
@@ -378,12 +391,15 @@ async def _collect(d: NetworkDevice, prev: dict) -> dict:
             if getattr(e, "diag", None):
                 e.diag["profile"] = profile
                 e.diag["source"] = probe.probe_name(real.probe_host_id) if via_probe else "IT-Manager-Server"
-            if not auto or profile == "gentle":
+            if not auto or profile in ("gentle", "minimal"):
                 raise
             log.info("%s: schnelle SNMP-Abfrage gescheitert (%s) – wechsle auf schonende Abfrage", real.name, e)
             snap = await _snmp_collect(d, prev, "gentle", via_probe)
             snap["snmp_diag"]["switched"] = f"automatisch gewechselt: {e}"
         snap["snmp_diag"]["auto"] = auto
+        chosen = (real.integration_config or {}).get("vendor")
+        if chosen in snmp.VENDORS:
+            snap["vendor"] = {**snmp.VENDORS[chosen], "enterprise": chosen, "manual": True}
     if d.integration == "sophos":
         snap["sophos"] = await _collect_sophos(d, prev, snap, real)
     elif d.integration in ("proxmox", "unifi"):
@@ -450,7 +466,13 @@ async def poll(device_id: int):
             d.last_poll = now
             if not snap and fail_diag:  # keep the last good data, but show why this poll failed
                 d.snapshot = {**(d.snapshot or {}), "snmp_diag": fail_diag}
+            stopped = _breaker(d, now, bool(snap and "ports" in snap), fail_diag)
+            if stopped:
+                d.snmp_blocked = stopped
+                log.warning("%s: SNMP-Notbremse – %s", d.name, stopped)
             if snap:
+                if d.snmp_blocked and (d.method or "snmp") == "snmp":
+                    snap = {**(d.snapshot or {}), **snap}  # ping only while stopped: keep the last SNMP data visible
                 d.snapshot, d.status, d.last_seen, d.last_error = snap, "online", now, None
                 _store_metrics(d, snap, now, db)
             else:
@@ -460,7 +482,10 @@ async def poll(device_id: int):
                     d.snapshot = {**(d.snapshot or {}), "ping": {**((d.snapshot or {}).get("ping") or {}),
                                                                   "loss": 100.0, "received": 0, "rtt_avg": None}}
             db.commit()
-            summary = device_summary(d)
+            summary, name = device_summary(d), d.name
+        if stopped:
+            from ..security import audit
+            audit("system", "snmp_blocked", name, stopped)
         hub.publish("netdev", summary)
         from .alerts import evaluate_device
         await evaluate_device(device_id)
@@ -468,11 +493,49 @@ async def poll(device_id: int):
         _polling.discard(device_id)
 
 
+def _interval(d: NetworkDevice) -> int:
+    base = max(15, d.interval or 60)
+    if (d.method or "snmp") == "snmp" and not d.snmp_blocked:
+        prof = (d.integration_config or {}).get("snmp_profile") or ((d.snapshot or {}).get("snmp_diag") or {}).get("profile")
+        base = max(base, snmp.PROFILES.get(prof or "", {}).get("min_interval", 0))
+    return base
+
+
+SILENT_LIMIT = 2  # consecutive polls without any SNMP answer after recent success -> emergency stop
+RECENT = timedelta(minutes=30)
+
+
+def _breaker(d: NetworkDevice, now: datetime, ok: bool, fail_diag: dict | None) -> str | None:
+    """Stop SNMP for a device that went completely silent right after answering – it may have crashed under the
+    queries (seen with D-Link smart switches). Returns the reason when the stop is triggered."""
+    if (d.method or "snmp") != "snmp" or d.snmp_blocked:
+        return None
+    snap = dict(d.snapshot or {})
+    if ok:
+        d.snmp_ok_at = now
+        if snap.get("snmp_silent"):
+            snap["snmp_silent"] = 0
+            d.snapshot = snap
+        return None
+    if not fail_diag or fail_diag.get("stage") != "system":
+        return None
+    silent = int(snap.get("snmp_silent") or 0) + 1
+    snap["snmp_silent"] = silent
+    d.snapshot = snap
+    last_ok = d.snmp_ok_at
+    if last_ok and last_ok.tzinfo is None:
+        last_ok = last_ok.replace(tzinfo=timezone.utc)
+    if silent >= SILENT_LIMIT and last_ok and now - last_ok <= RECENT:
+        return (f"{now.astimezone():%d.%m.%Y %H:%M}: Gerät antwortete bis {last_ok.astimezone():%H:%M} per SNMP und ist seitdem "
+                f"komplett stumm ({silent} Abfragen) – möglicherweise durch die Abfrage abgestürzt. SNMP gestoppt, nur noch Ping.")
+    return None
+
+
 async def poll_due():
     now = datetime.now(timezone.utc)
     with session() as db:
         due = [d.id for d in db.scalars(select(NetworkDevice))
-               if not d.last_poll or now - d.last_poll >= timedelta(seconds=max(15, d.interval or 60) - 5)]
+               if not d.paused and (not d.last_poll or now - d.last_poll >= timedelta(seconds=_interval(d) - 5))]
     sem = asyncio.Semaphore(16)
 
     async def one(i):

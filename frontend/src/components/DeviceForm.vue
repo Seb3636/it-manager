@@ -12,6 +12,8 @@ const emit = defineEmits(['close', 'saved'])
 const d = props.device
 const kinds = ref({})
 const creds = ref([])
+const vendors = ref([])
+const PROFILE_LABEL = { fast: 'schnell', gentle: 'schonend', minimal: 'minimal' }
 const sophosTargets = ref([])
 const testResult = ref(null)
 const busy = ref('')
@@ -33,6 +35,7 @@ const form = ref({
   fritz_tls: d?.integration === 'fritzbox' && !!d.integration_config?.tls,
   fritz_control: d?.integration === 'fritzbox' && !!d.integration_config?.control,
   snmp_profile: d?.integration_config?.snmp_profile || 'auto',
+  vendor: d?.integration_config?.vendor ?? null,
   probe_host_id: d?.probe_host_id ?? null,
   host_id: d?.host_id ?? props.presetHost?.id ?? null,
 })
@@ -75,6 +78,7 @@ onMounted(async () => {
   probes.value = allHosts.value.filter(h => h.agent_connected || h.id === form.value.probe_host_id)
   if (!d && props.presetHost && props.preset === 'unifi' && !form.value.unifi_url) form.value.unifi_url = `https://${props.presetHost.address}:8443`
   if (can('operator')) creds.value = await get('/network/credentials')
+  vendors.value = await get('/network/snmp-vendors', { silent: true }).catch(() => [])
   if (!d && creds.value.length) form.value.credential_id = creds.value[0].id
   if (can('admin')) sophosTargets.value = await get('/network/sophos-targets', { silent: true }).catch(() => [])
   if (!d && !sophosTargets.value.length) apiSource.value = 'manual'
@@ -230,11 +234,17 @@ async function save() {
           <label class="check"><input v-model="form.method" type="radio" value="ping" /> {{ isSophos ? 'Kein SNMP – nur Erreichbarkeit per Ping' : 'Ping (erreichbar, Antwortzeit)' }}</label>
         </div>
         <template v-if="form.method === 'snmp'">
+          <label class="field"><span>Hersteller</span>
+            <select v-model="form.vendor">
+              <option :value="null">Automatisch erkennen{{ device?.snapshot?.vendor && !device.snapshot.vendor.manual ? ` (erkannt: ${device.snapshot.vendor.name})` : '' }}</option>
+              <option v-for="v in vendors" :key="v.id" :value="v.id">{{ v.name }} – Abfrage {{ PROFILE_LABEL[v.profile] }}</option>
+            </select></label>
           <label class="field"><span>Abfrage</span>
             <select v-model="form.snmp_profile">
               <option value="auto">Automatisch (nach Hersteller, wechselt bei Zeitüberschreitungen auf schonend)</option>
               <option value="fast">Schnell – viele parallele Anfragen</option>
-              <option value="gentle">Schonend – für langsame Smart-Switches (z.B. D-Link, TP-Link) und Sonden</option>
+              <option value="gentle">Schonend – für langsame Smart-Switches (z.B. TP-Link) und Sonden</option>
+              <option value="minimal">Minimal – empfindliche Geräte (z.B. D-Link): eine Anfrage zur Zeit, höchstens alle 5 Minuten</option>
             </select></label>
           <label class="field"><span>SNMP-Zugang</span>
             <select v-model="form.credential_id">

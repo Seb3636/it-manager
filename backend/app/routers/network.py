@@ -140,7 +140,8 @@ class DeviceIn(BaseModel):
     fritz_password: str | None = None
     fritz_tls: bool = False
     fritz_control: bool = False  # allow reboot, WLAN on/off, WPS, WOL … from the UI
-    snmp_profile: str = "auto"  # auto | fast | gentle
+    snmp_profile: str = "auto"  # auto | fast | gentle | minimal
+    vendor: int | None = None  # SNMP enterprise number of the manufacturer; None = detect from sysObjectID
 
 
 def _apply(d: NetworkDevice, data: DeviceIn):
@@ -215,8 +216,11 @@ def _apply(d: NetworkDevice, data: DeviceIn):
         d.integration_config = {"user": (data.fritz_user or "").strip(), "tls": data.fritz_tls, "control": data.fritz_control}
     else:
         d.integration_config = {}
-    if data.snmp_profile in ("fast", "gentle"):
+    if data.snmp_profile in ("fast", "gentle", "minimal"):
         d.integration_config = {**(d.integration_config or {}), "snmp_profile": data.snmp_profile}
+    from ..services import snmp as _snmp
+    if data.vendor in _snmp.VENDORS:
+        d.integration_config = {**(d.integration_config or {}), "vendor": data.vendor}
     d.secrets = _merge_secrets(d.secrets, data)
 
 
@@ -491,6 +495,45 @@ async def fritzbox_action(did: int, data: FritzActionIn, db: Session = Depends(g
     if data.action not in ("reboot", "update"):
         asyncio.create_task(_repoll_later(did))
     return {"ok": True, "message": msg}
+
+
+@router.get("/snmp-vendors")
+def snmp_vendors(_=Depends(current_user)):
+    from ..services import snmp
+    return sorted(({"id": k, "name": v["name"], "profile": v["profile"]} for k, v in snmp.VENDORS.items()
+                   if k not in (2604, 8072)), key=lambda v: v["name"].lower())
+
+
+class PauseIn(BaseModel):
+    paused: bool
+
+
+@router.put("/devices/{did}/pause")
+def pause_device(did: int, data: PauseIn, db: Session = Depends(get_db), user=Depends(require("operator"))):
+    d = _get(db, NetworkDevice, did)
+    d.paused = data.paused or None
+    db.commit()
+    audit(user, "netdev_paused" if data.paused else "netdev_resumed", d.name)
+    return network.device_summary(d)
+
+
+class SnmpReleaseIn(BaseModel):
+    profile: str = "minimal"
+
+
+@router.post("/devices/{did}/snmp-release")
+def snmp_release(did: int, data: SnmpReleaseIn, db: Session = Depends(get_db), user=Depends(require("admin"))):
+    """Lift the SNMP emergency stop – by default with the minimal profile."""
+    from ..services import snmp
+    d = _get(db, NetworkDevice, did)
+    if data.profile not in snmp.PROFILES:
+        raise HTTPException(400, "Unbekanntes Profil")
+    d.snmp_blocked = None
+    d.integration_config = {**(d.integration_config or {}), "snmp_profile": data.profile}
+    d.snapshot = {**(d.snapshot or {}), "snmp_silent": 0}
+    db.commit()
+    audit(user, "snmp_released", d.name, data.profile)
+    return network.device_summary(d)
 
 
 async def _repoll_later(did: int):

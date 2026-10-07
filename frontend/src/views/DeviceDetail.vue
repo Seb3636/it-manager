@@ -133,6 +133,18 @@ async function pollNow() {
   busy.value = 'poll'
   try { dev.value = await post(`/network/devices/${props.id}/poll`) } finally { busy.value = '' }
 }
+async function setPaused(paused) {
+  dev.value = { ...dev.value, ...(await put(`/network/devices/${props.id}/pause`, { paused })) }
+  toast(paused ? 'Abfrage pausiert – das Gerät wird nicht mehr angesprochen' : 'Abfrage läuft wieder', 'success')
+}
+async function releaseSnmp() {
+  if (!confirm('SNMP-Abfrage wieder freigeben? Sie startet mit dem minimalen Profil (eine Anfrage zur Zeit, höchstens alle 5 Minuten). '
+    + 'Nur freigeben, wenn das Gerät wieder läuft und die Ursache geklärt ist.')) return
+  await post(`/network/devices/${props.id}/snmp-release`, { profile: 'minimal' })
+  toast('SNMP freigegeben (minimal)', 'success')
+  load()
+}
+
 async function remove() {
   if (!confirm(`Gerät ${dev.value.name} löschen?`)) return
   await del(`/network/devices/${props.id}`)
@@ -172,7 +184,15 @@ const macs = computed(() => (snap.value.macs || []).filter(m => !macFilter.value
       <RefreshButton v-if="can('operator')" :action="pollNow" title="Gerät jetzt abfragen" />
       <button v-if="can('admin')" @click="editing = true">✎ Bearbeiten</button>
     </div>
-    <div v-if="dev.status === 'offline'" class="card mb" style="border-color:var(--crit)"><strong style="color:var(--crit)">Nicht erreichbar:</strong> {{ dev.last_error }}</div>
+    <div v-if="dev.paused" class="card mb row" style="border-color:var(--warn)"><strong>Abfrage pausiert</strong>
+      <span class="muted">– das Gerät wird nicht angesprochen (kein SNMP, kein Ping), Werte sind eingefroren.</span><div class="spacer"></div>
+      <button v-if="can('operator')" class="primary" @click="setPaused(false)">Fortsetzen</button></div>
+    <div v-if="dev.snmp_blocked" class="card mb" style="border-color:var(--crit)">
+      <strong style="color:var(--crit)">SNMP-Notbremse aktiv</strong> – {{ dev.snmp_blocked }}
+      <p class="hint">Das Gerät wird bis zur Freigabe nur per Ping überwacht; angezeigte Port-/VLAN-Daten stammen von der letzten erfolgreichen Abfrage.</p>
+      <div class="row"><button v-if="can('admin')" @click="releaseSnmp">SNMP wieder freigeben (minimal)</button>
+        <button v-if="can('operator') && !dev.paused" @click="setPaused(true)">Ganz pausieren</button></div></div>
+    <div v-if="dev.status === 'offline' && !dev.paused" class="card mb" style="border-color:var(--crit)"><strong style="color:var(--crit)">Nicht erreichbar:</strong> {{ dev.last_error }}</div>
 
     <!-- PING DEVICE -->
     <template v-if="isPing">
@@ -387,7 +407,7 @@ const macs = computed(() => (snap.value.macs || []).filter(m => !macFilter.value
       <div v-if="diag" class="card mt">
         <div class="row"><h2 style="margin:0">SNMP-Diagnose</h2>
           <span class="badge" :class="diag.failed ? 'crit' : 'ok'">{{ diag.failed ? 'letzte Abfrage fehlgeschlagen' : 'letzte Abfrage ok' }}</span>
-          <span class="badge">{{ diag.profile === 'gentle' ? 'schonende Abfrage' : 'schnelle Abfrage' }}{{ diag.auto === false ? ' (fest eingestellt)' : '' }}</span>
+          <span class="badge">{{ { gentle: 'schonende', minimal: 'minimale', fast: 'schnelle' }[diag.profile] || 'schnelle' }} Abfrage{{ diag.auto === false ? ' (fest eingestellt)' : '' }}</span>
           <span class="muted small">{{ (diag.duration_ms / 1000).toFixed(1) }} s · {{ diag.parallel }} parallel · {{ diag.reps }} Werte/Paket · Timeout {{ diag.timeout }} s</span></div>
         <p v-if="diag.switched" class="hint">{{ diag.switched }}</p>
         <div v-if="diag.stage === 'system'" class="mt">
@@ -413,7 +433,10 @@ const macs = computed(() => (snap.value.macs || []).filter(m => !macFilter.value
     </template>
 
     <template v-if="tab === 'settings'">
-      <div class="row"><button class="primary" @click="editing = true">Bearbeiten</button><button class="danger" @click="remove">Löschen</button></div>
+      <div class="row"><button class="primary" @click="editing = true">Bearbeiten</button>
+        <button @click="setPaused(!dev.paused)">{{ dev.paused ? 'Abfrage fortsetzen' : 'Abfrage pausieren' }}</button>
+        <button class="danger" @click="remove">Löschen</button></div>
+      <p class="hint">Pausieren: Das Gerät wird gar nicht mehr angesprochen – z.B. bei Wartung oder wenn die Abfrage Probleme macht.</p>
     </template>
 
     </template>
