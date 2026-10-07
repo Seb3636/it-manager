@@ -16,3 +16,16 @@ services:
       ITM_METRIC_RETENTION_DAYS: ${ITM_METRIC_RETENTION_DAYS:-14}
     volumes:
       - ./data:/data
+    networks: [default, guac]
+
+  # Remote desktop (RDP/VNC) engine for the browser. Internal network only: it reaches hosts exclusively through
+  # per-session relays in the it-manager container (agent channel or direct), never the internet or LAN itself.
+  guacd:
+    image: guacamole/guacd:1.5.5
+    container_name: it-manager-guacd
+    restart: unless-stopped
+    networks: [guac]
+
+networks:
+  guac:
+    internal: true

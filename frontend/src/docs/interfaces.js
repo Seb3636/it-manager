@@ -126,6 +126,27 @@ export const SECTIONS = [
     requirements: ['Linux: python3 auf dem Host', 'Windows: OpenSSH-Server, PowerShell 5.1+'],
   },
   {
+    id: 'desktop', group: 'Hosts', title: 'Fernsteuerung (RDP/VNC)',
+    summary: 'Desktop eines Hosts im Browser über Apache Guacamole. guacd läuft als Zusatzcontainer in einem internen Netz ohne Internet- und LAN-Zugang; er erreicht Hosts nur über einen Relay im IT-Manager, der pro Sitzung geöffnet wird und ausschließlich Verbindungen von guacd annimmt.',
+    facts: [
+      ['Weg', 'Browser ⇄ WebSocket /api/hosts/{id}/desktop/ws (Guacamole-Protokoll) ⇄ IT-Manager ⇄ guacd:4822 ⇄ Sitzungs-Relay ⇄ Agent-Kanal (tcp_open) bzw. direkt ⇄ RDP/VNC des Hosts'],
+      ['Agent-Hosts', 'der Agent verbindet sich lokal (Standard 127.0.0.1) – keine offenen Ports, auch für Hosts außerhalb des Netzes'],
+      ['Protokolle', 'RDP (Windows Server/Pro, xrdp, KDE krdp, GNOME Remote Desktop) · VNC (x11vnc, TigerVNC …)'],
+      ['Rechte', 'nur Administratoren; Öffnen/Schließen mit Dauer im Audit-Log'],
+      ['Zugangsdaten', 'Passwort optional verschlüsselt gespeichert, sonst Abfrage je Sitzung; Übergabe per Einmal-Token (60 s), nie in der URL'],
+      ['Bild', 'dynamische Auflösung (RDP display-update), Skalierung an das Fenster, Vollbild'],
+      ['Tastatur', 'Server-Layout einstellbar (Standard de-de-qwertz), Strg+Alt+Entf-Button'],
+      ['Zwischenablage', 'Text in beide Richtungen (UTF-8)'],
+      ['Windows', '„RDP auf dem Host aktivieren“: fDenyTSConnections=0, NLA an, Firewall-Regeln RemoteDesktop-UserMode-In-TCP/UDP (nicht bei Home-Editionen)'],
+    ],
+    possible: [
+      ['Dateiübertragung', 'Guacamole RDP-Laufwerk / SFTP', 'Dateien per Drag & Drop'],
+      ['Audio', 'RDP-Audio-Umleitung', 'Ton der Sitzung (aktuell abgeschaltet)'],
+      ['Sitzungsaufzeichnung', 'guacd recording-path', 'Revisionssichere Aufzeichnung von Admin-Sitzungen'],
+      ['Zustimmung am Gerät', 'nicht mit RDP/VNC möglich', 'nur mit eigenen Fernwartungs-Agents (z. B. MeshCentral)'],
+    ],
+  },
+  {
     id: 'checks', group: 'Hosts', title: 'Checks',
     summary: 'Eigene Prüfungen pro Host oder Tag-Gruppe. Laufen über SSH/Agent auf dem Host oder vom Server aus.',
     tables: [{

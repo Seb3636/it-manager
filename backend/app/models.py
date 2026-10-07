@@ -79,6 +79,8 @@ class Host(Base):
     last_error: Mapped[str | None] = mapped_column(Text)
     snapshot: Mapped[dict] = mapped_column(JSON, default=dict)
     created: Mapped[datetime] = mapped_column(TS(), default=utcnow)
+    desktop: Mapped[dict | None] = mapped_column(JSON)  # remote desktop settings (protocol, port, user, …)
+    desktop_secrets: Mapped[str | None] = mapped_column(Text)  # encrypted json: {"password": …} if saved
     credential: Mapped[Credential | None] = relationship(lazy="joined")
 
 

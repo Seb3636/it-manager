@@ -14,6 +14,8 @@ import ConnectedTo from '../components/ConnectedTo.vue'
 import ProxmoxView from '../components/ProxmoxView.vue'
 import UnifiView from '../components/UnifiView.vue'
 import DeviceForm from '../components/DeviceForm.vue'
+import RemoteDesktop from '../components/RemoteDesktop.vue'
+import DesktopSettings from '../components/DesktopSettings.vue'
 import { can, showRun, store, toast } from '../store'
 import { ago, bytes, duration, fmtValue, rate } from '../utils'
 
@@ -31,6 +33,11 @@ const output = ref(null) // { title, text }
 async function load() {
   host.value = await get(`/hosts/${props.id}`)
 }
+// remote desktop (admins only): settings loaded when enabled
+const desk = ref(null)
+async function loadDesk() { desk.value = can('admin') && host.value?.desktop?.enabled ? await get(`/hosts/${props.id}/desktop`) : null }
+watch(() => host.value?.desktop?.enabled, loadDesk)
+async function deskSaved() { await load(); await loadDesk() }
 async function loadMetrics() { metrics.value = await get(`/hosts/${props.id}/metrics?hours=${hours.value}`) }
 onMounted(async () => {
   await load()
@@ -259,6 +266,7 @@ const tabs = computed(() => [
   ...(isWin.value && !containers.value.length ? [] : [['docker', `Docker (${containers.value.length})`]]),
   ...(can('operator') ? [['services', 'Dienste'], ['logs', isWin.value ? 'Ereignisanzeige' : 'Logs'], ['updates', 'Updates'],
     ['exec', isWin.value ? 'PowerShell' : 'Befehl'], ['terminal', 'Terminal']] : []),
+  ...(desk.value?.enabled ? [['desktop', 'Bildschirm']] : []),
   ...(can('admin') ? [['settings', 'Einstellungen']] : []),
 ])
 </script>
@@ -543,6 +551,7 @@ const tabs = computed(() => [
 
     <!-- TERMINAL -->
     <template v-if="tab === 'terminal'"><Terminal :host-id="id" /></template>
+    <RemoteDesktop v-if="tab === 'desktop' && desk" :key="JSON.stringify(desk)" :host="host" :cfg="desk" @settings="tab = 'settings'" />
 
     <!-- SETTINGS -->
     <template v-if="tab === 'settings' && form">
@@ -605,6 +614,7 @@ const tabs = computed(() => [
               <span v-if="pve" class="badge" :class="pve.proxmox?.api_ok ? 'ok' : 'crit'" :title="pve.proxmox?.api_error">{{ pve.proxmox?.api_ok ? 'verbunden' : 'API-Fehler' }}</span>
             </div>
           </div>
+          <DesktopSettings :host="host" @saved="deskSaved" />
           <div class="card">
             <h2>UniFi Network</h2>
             <p class="muted small">Läuft auf diesem Host die UniFi-Network-Anwendung (z.B. Docker/Linux), erscheint jede verbundene Site als eigener Reiter.</p>

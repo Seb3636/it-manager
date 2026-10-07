@@ -608,3 +608,190 @@ def delete_host_proxmox(hid: int, db: Session = Depends(get_db), user=Depends(re
         db.commit()
         audit(user, "host_proxmox_removed", _host(db, hid).name)
     return {"ok": True}
+
+
+# ------------------------------------------------------------------ remote desktop (RDP/VNC in the browser via guacd)
+class DesktopIn(BaseModel):
+    enabled: bool = True
+    protocol: str = "rdp"
+    port: int | None = None
+    target: str | None = None
+    username: str = ""
+    domain: str = ""
+    security: str = "any"
+    ignore_cert: bool = True
+    layout: str = "de-de-qwertz"
+    color_depth: int = 24
+    password: str | None = None  # None = unchanged
+    save_password: bool = False
+
+
+def _desktop_view(h: Host) -> dict:
+    from ..crypto import decrypt_json
+    from ..services import desktop
+    cfg = desktop.config(h)
+    return {**cfg, "has_password": bool(decrypt_json(h.desktop_secrets).get("password")),
+            "effective_target": desktop.target(h, cfg), "via_agent": (h.transport or "ssh") == "agent",
+            "layouts": desktop.LAYOUTS, "securities": desktop.SECURITY}
+
+
+@router.get("/hosts/{hid}/desktop")
+def get_desktop(hid: int, db: Session = Depends(get_db), _=Depends(require("admin"))):
+    return _desktop_view(_host(db, hid))
+
+
+@router.put("/hosts/{hid}/desktop")
+def set_desktop(hid: int, data: DesktopIn, db: Session = Depends(get_db), user=Depends(require("admin"))):
+    from ..crypto import encrypt_json
+    from ..services import desktop
+    h = _host(db, hid)
+    if data.protocol not in desktop.PROTOCOLS:
+        raise HTTPException(400, "Protokoll RDP oder VNC")
+    if data.security not in desktop.SECURITY or data.layout not in desktop.LAYOUTS:
+        raise HTTPException(400, "Ungültige Sicherheits- oder Tastatureinstellung")
+    if data.port is not None and not 1 <= data.port <= 65535:
+        raise HTTPException(400, "Ungültiger Port")
+    h.desktop = {"enabled": data.enabled, "protocol": data.protocol, "port": data.port, "target": (data.target or "").strip() or None,
+                 "username": data.username.strip(), "domain": data.domain.strip(), "security": data.security,
+                 "ignore_cert": data.ignore_cert, "layout": data.layout, "color_depth": data.color_depth}
+    if not data.save_password:
+        h.desktop_secrets = None
+    elif data.password:
+        h.desktop_secrets = encrypt_json({"password": data.password})
+    db.commit()
+    audit(user, "desktop_settings", h.name, f"{data.protocol} {'aktiv' if data.enabled else 'aus'}")
+    return _desktop_view(h)
+
+
+@router.post("/hosts/{hid}/desktop/test")
+async def test_desktop(hid: int, db: Session = Depends(get_db), _=Depends(require("admin"))):
+    from ..services import desktop
+    h = _host(db, hid)
+    try:
+        return {"ok": True, "message": await desktop.test_reachable(h, desktop.config(h))}
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(400, str(e)) from e
+
+
+ENABLE_RDP = r"""
+$ErrorActionPreference = 'Stop'
+$os = Get-CimInstance Win32_OperatingSystem
+if ($os.Caption -match 'Home') { Write-Output "FEHLER: $($os.Caption) hat keinen RDP-Server (nur Pro, Enterprise, Server)"; exit 2 }
+$ts = 'HKLM:\System\CurrentControlSet\Control\Terminal Server'
+Set-ItemProperty -Path $ts -Name fDenyTSConnections -Value 0
+Set-ItemProperty -Path "$ts\WinStations\RDP-Tcp" -Name UserAuthentication -Value 1
+Get-NetFirewallRule -Name 'RemoteDesktop-UserMode-In-TCP', 'RemoteDesktop-UserMode-In-UDP' -ErrorAction SilentlyContinue | Enable-NetFirewallRule
+Set-Service TermService -StartupType Manual -ErrorAction SilentlyContinue
+Start-Service TermService -ErrorAction SilentlyContinue
+$port = (Get-ItemProperty "$ts\WinStations\RDP-Tcp").PortNumber
+Write-Output "RDP aktiviert auf $($os.Caption): Port $port, NLA an, Firewall-Regel freigegeben"
+"""
+
+
+@router.post("/hosts/{hid}/desktop/enable-rdp")
+async def enable_rdp(hid: int, db: Session = Depends(get_db), user=Depends(require("admin"))):
+    from ..services import windows
+    h = _host(db, hid)
+    if (h.platform or "") != "windows":
+        raise HTTPException(400, "Nur für Windows-Hosts")
+    audit(user, "desktop_enable_rdp", h.name)
+    try:
+        r = await windows.run_ps(h, ENABLE_RDP, timeout=90)
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(400, f"Fehlgeschlagen: {e}") from e
+    out = (str(r.stdout or "") + str(r.stderr or "")).strip()
+    if r.exit_status != 0:
+        raise HTTPException(400, out[-400:] or f"Exit {r.exit_status}")
+    return {"ok": True, "message": out[-400:]}
+
+
+class DesktopSessionIn(BaseModel):
+    username: str | None = None
+    password: str | None = None
+    domain: str | None = None
+
+
+@router.post("/hosts/{hid}/desktop/session")
+def desktop_session(hid: int, data: DesktopSessionIn, db: Session = Depends(get_db), user=Depends(require("admin"))):
+    """One-time token for the WebSocket – keeps the password out of the URL (proxies/WAF log URLs)."""
+    from ..services import desktop
+    h = _host(db, hid)
+    cfg = desktop.config(h)
+    if not cfg.get("enabled"):
+        raise HTTPException(400, "Fernsteuerung ist für diesen Host nicht eingerichtet")
+    creds = desktop.session_creds(h, cfg, data.model_dump())
+    return {"token": desktop.issue_token(user.id, hid, creds)}
+
+
+@router.websocket("/hosts/{hid}/desktop/ws")
+async def desktop_ws(ws: WebSocket, hid: int):
+    from ..services import desktop
+    user = ws_user(ws)
+    if not user or ROLES.get(user.role, 0) < ROLES["admin"]:
+        await ws.close(code=4401)
+        return
+    creds = desktop.take_token(ws.query_params.get("token", ""), user.id, hid)
+    with session() as db:
+        h = db.get(Host, hid)
+    if not h or creds is None:
+        await ws.close(code=4403)
+        return
+    await ws.accept(subprotocol="guacamole" if "guacamole" in ws.headers.get("sec-websocket-protocol", "") else None)
+    cfg = desktop.config(h)
+
+    def num(k, d, lo, hi):
+        try:
+            return max(lo, min(hi, int(float(ws.query_params.get(k, d)))))
+        except ValueError:
+            return d
+    width, height, dpi = num("width", 1280, 320, 7680), num("height", 800, 240, 4320), num("dpi", 96, 48, 300)
+    started = datetime.now(timezone.utc)
+    relay = gw = None
+    try:
+        relay = await desktop.open_relay(h, cfg)
+        gr, gw, parser, pending = await desktop.connect_guacd(h, cfg, creds, relay.sockets[0].getsockname()[1], width, height, dpi)
+    except Exception as e:  # noqa: BLE001
+        msg = str(e) or e.__class__.__name__
+        await ws.send_text(desktop.encode("", desktop.new_uuid()) + desktop.encode("error", msg, "519"))
+        await ws.close()
+        if relay:
+            relay.close()
+        return
+    audit(user, "desktop_opened", h.name, f"{cfg['protocol'].upper()} {desktop.target(h, cfg)}:{cfg['port']}")
+    await ws.send_text(desktop.encode("", desktop.new_uuid()) + "".join(pending))
+
+    async def from_guacd():
+        try:
+            while data := await gr.read(65536):
+                instrs = parser.feed(data.decode("utf-8", "replace"))
+                if instrs:
+                    await ws.send_text("".join(instrs))
+        except Exception:  # noqa: BLE001
+            pass
+
+    async def to_guacd():
+        try:
+            while True:
+                msg = await ws.receive_text()
+                if msg.startswith("0.,"):  # tunnel-internal (ping) – answered here, never sent to guacd
+                    await ws.send_text(msg)
+                    continue
+                gw.write(msg.encode())
+                await gw.drain()
+        except Exception:  # noqa: BLE001
+            pass
+
+    tasks = [asyncio.create_task(from_guacd()), asyncio.create_task(to_guacd())]
+    try:
+        await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        for t in tasks:
+            t.cancel()
+        gw.close()
+        relay.close()
+        try:
+            await ws.close()
+        except Exception:  # noqa: BLE001
+            pass
+        mins = (datetime.now(timezone.utc) - started).total_seconds() / 60
+        audit(user, "desktop_closed", h.name, f"{mins:.0f} min")
