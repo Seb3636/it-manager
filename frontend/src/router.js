@@ -38,6 +38,7 @@ const routes = [
   { path: '/integrations/backup', redirect: '/backups?tab=targets' },
   { path: '/api-tokens', redirect: '/integrations/api' },
   { path: '/audit', component: () => import('./views/Audit.vue') },
+  { path: '/docs', component: () => import('./views/Docs.vue') },
   { path: '/:pathMatch(.*)*', redirect: '/' },
 ]
 

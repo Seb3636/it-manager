@@ -81,6 +81,7 @@ const NAV = [
   { to: '/users', label: 'Benutzer', ico: '☺', role: 'admin' },
   { to: '/settings', label: 'Einstellungen', ico: '☷', role: 'admin' },
   { to: '/audit', label: 'Audit-Log', ico: '✎', role: 'admin', module: 'audit' },
+  { to: '/docs', label: 'Dokumentation', ico: '?' },
 ]
 // hidden modules and missing roles remove items; a section without visible items disappears too
 const nav = computed(() => {
