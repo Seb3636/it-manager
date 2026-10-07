@@ -26,6 +26,10 @@ const DAYS = { Monday: 'Mo', Tuesday: 'Di', Wednesday: 'Mi', Thursday: 'Do', Fri
 const FREQ = { Daily: 'täglich', Weekly: 'wöchentlich', Monthly: 'monatlich' }
 const backupText = b => [FREQ[b.frequency] || b.frequency, b.frequency === 'Weekly' && b.day ? DAYS[b.day] || b.day : null,
   b.frequency === 'Monthly' && b.date ? `am ${b.date}.` : null, b.time].filter(Boolean).join(' ')
+const WIDE = ['rules', 'nat', 'certs']  // wide tables: tab card spans the full width, right column moves below
+// same rule as SophosRules: expired/expiring (21 d)/wrong domain/unreachable/untrusted
+const certIssues = computed(() => ((so.value.certs || {}).results || []).filter(r => r.error || r.days <= 21 || r.domain_ok === false
+  || (r.trusted === false && !r.self_signed)).length)
 const BACKUP_MODE = { Mail: 'per E-Mail an', FTP: 'per FTP an', Local: 'lokal' }
 const tab = ref('interfaces')
 const hours = ref(24)
@@ -171,13 +175,19 @@ const pingHist = computed(() => history.value.filter(m => m.rtt != null || m.los
 
   <!-- MAIN GRID -->
   <div class="grid main-grid mb">
-    <div class="card">
-      <div class="tabs" style="margin-bottom:10px">
+    <div class="card" :class="{ wide: WIDE.includes(tab) }">
+      <div class="tabs wrap" style="margin-bottom:10px">
         <button :class="{ active: tab === 'interfaces' }" @click="tab = 'interfaces'">Interfaces ({{ interfaces.length }})</button>
         <button :class="{ active: tab === 'vpn' }" @click="tab = 'vpn'">VPN ({{ sum.vpn_total || 0 }})</button>
         <button :class="{ active: tab === 'routing' }" @click="tab = 'routing'">Routing, DHCP &amp; DNS</button>
+        <button :class="{ active: tab === 'rules' }" @click="tab = 'rules'">Firewall-Regeln ({{ (api.rules || []).length }})</button>
+        <button :class="{ active: tab === 'nat' }" @click="tab = 'nat'">NAT-Regeln ({{ (api.nat || []).length }})</button>
+        <button :class="{ active: tab === 'certs' }" @click="tab = 'certs'">Zertifikate ({{ (api.certificates || []).length }})
+          <span v-if="certIssues" class="badge warn small">{{ certIssues }}</span></button>
         <button :class="{ active: tab === 'config' }" @click="tab = 'config'">Konfiguration</button>
       </div>
+
+      <SophosRules v-if="WIDE.includes(tab)" :api="api" :certs="so.certs" :view="tab" />
 
       <div v-if="tab === 'interfaces'" class="table-wrap">
         <table>
@@ -286,8 +296,6 @@ const pingHist = computed(() => history.value.filter(m => m.rtt != null || m.los
     </div>
   </div>
 
-  <SophosRules :api="api" :certs="so.certs" />
-
   <!-- CHARTS -->
   <div class="card mb">
     <div class="row between mb"><h2 style="margin:0">Verlauf</h2>
@@ -318,6 +326,10 @@ const pingHist = computed(() => history.value.filter(m => m.rtt != null || m.los
 .kpi-gauges { flex-wrap: nowrap !important; }
 .kpi-gauges { display: flex; justify-content: space-around; align-items: center; gap: 6px; flex-wrap: wrap; }
 .main-grid { grid-template-columns: minmax(0, 2fr) minmax(280px, 1fr); align-items: start; }
+.main-grid > .wide { grid-column: 1 / -1; }
+.tabs.wrap { flex-wrap: wrap; overflow: visible; }
+.tabs.wrap button { padding: 8px 10px; white-space: nowrap; }
+.main-grid > .wide + .col { grid-column: 1 / -1; display: grid !important; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); align-items: start; }
 .mini { border: 1px solid var(--border); border-radius: var(--radius); padding: 8px 10px; background: var(--bg); }
 @media (max-width: 1200px) { .kpis { grid-template-columns: 1fr 1fr; } .main-grid { grid-template-columns: 1fr; } }
 </style>

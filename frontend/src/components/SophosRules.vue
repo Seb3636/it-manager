@@ -3,8 +3,9 @@
 import { computed, ref } from 'vue'
 import { ago } from '../utils'
 
-const props = defineProps({ api: Object, certs: Object, threshold: { type: Number, default: 21 } })
-const tab = ref('rules')
+// view: 'rules' | 'nat' | 'certs' – the tab itself lives in SophosView's tab bar
+const props = defineProps({ api: Object, certs: Object, view: String, threshold: { type: Number, default: 21 } })
+const tab = computed(() => props.view)
 const q = ref('')
 const type = ref('')
 const state = ref('')
@@ -60,21 +61,12 @@ const date = s => s ? new Date(s).toLocaleDateString('de-DE') : '–'
 </script>
 
 <template>
-  <div class="card mb">
-    <div class="row mb" style="flex-wrap:wrap">
-      <div class="tabs" style="margin:0">
-        <button :class="{ active: tab === 'rules' }" @click="tab = 'rules'">Firewall-Regeln ({{ rules.length }})</button>
-        <button :class="{ active: tab === 'nat' }" @click="tab = 'nat'">NAT-Regeln ({{ nat.length }})</button>
-        <button :class="{ active: tab === 'certs' }" @click="tab = 'certs'">Zertifikate ({{ (api?.certificates || []).length }})
-          <span v-if="certProblems" class="badge warn small">{{ certProblems }}</span></button>
-      </div>
-      <div class="spacer"></div>
-      <input v-if="tab !== 'certs'" v-model="q" type="search" placeholder="Filtern: Name, Zone, Netz, Dienst …" style="max-width:280px" />
-    </div>
+  <div>
 
     <!-- FIREWALL RULES -->
     <template v-if="tab === 'rules'">
       <div class="row small mb" style="flex-wrap:wrap">
+        <input v-model="q" type="search" placeholder="Filtern: Name, Zone, Netz, Dienst …" style="max-width:260px" />
         <select v-model="type" style="width:auto"><option value="">Alle Typen</option><option>Netzwerk</option><option>Benutzer</option><option>WAF</option></select>
         <select v-model="state" style="width:auto"><option value="">aktiv + inaktiv</option><option value="on">nur aktive</option><option value="off">nur inaktive</option></select>
         <select v-if="groups.length" v-model="group" style="width:auto"><option value="">Alle Gruppen</option><option v-for="g in groups" :key="g">{{ g }}</option></select>
@@ -139,6 +131,7 @@ const date = s => s ? new Date(s).toLocaleDateString('de-DE') : '–'
     </template>
 
     <!-- NAT RULES -->
+    <input v-if="tab === 'nat'" v-model="q" type="search" placeholder="Filtern: Name, Netz, Dienst …" class="mb" style="max-width:260px" />
     <div v-if="tab === 'nat'" class="table-wrap"><table class="rules">
       <thead><tr><th>#</th><th>Regel</th><th>Original: Quelle → Ziel</th><th>Dienste</th><th>Übersetzt: Quelle → Ziel</th><th>Dienst</th><th>Interfaces</th></tr></thead>
       <tr v-for="r in natShown" :key="r.pos" :class="{ off: !r.enabled }">
