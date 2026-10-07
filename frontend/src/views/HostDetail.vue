@@ -53,6 +53,9 @@ watch(() => store.hosts[props.id]?.last_seen, (n, o) => { if (o && n !== o) load
 const snap = computed(() => host.value?.snapshot || {})
 const isWin = computed(() => host.value?.platform === 'windows')
 const containers = computed(() => snap.value.docker?.containers || [])
+// Docker tab only where Docker is installed: the Linux agent reports docker=null without a Docker socket;
+// Windows agents always send an empty list, so there it needs actual containers
+const hasDocker = computed(() => !!snap.value.docker && (!isWin.value || containers.value.length > 0))
 const projects = computed(() => {
   const g = {}
   containers.value.forEach(c => (g[c.project || '— ohne Compose —'] ||= []).push(c))
@@ -263,7 +266,7 @@ const histUptime = computed(() => checkHist.value.length ? Math.round(checkHist.
 const tabs = computed(() => [
   ['overview', 'Übersicht'], ...(pve.value ? [['proxmox', 'Proxmox']] : []),
   ...unifis.value.map(u => [`unifi${u.id}`, unifis.value.length > 1 ? `UniFi · ${u.unifi?.site || u.name}` : 'UniFi']), ['checks', `Checks${checkRows.value.length ? ` (${checkRows.value.length})` : ''}`],
-  ...(isWin.value && !containers.value.length ? [] : [['docker', `Docker (${containers.value.length})`]]),
+  ...(hasDocker.value ? [['docker', `Docker (${containers.value.length})`]] : []),
   ...(can('operator') ? [['services', 'Dienste'], ['logs', isWin.value ? 'Ereignisanzeige' : 'Logs'], ['updates', 'Updates'],
     ['exec', isWin.value ? 'PowerShell' : 'Befehl'], ['terminal', 'Terminal']] : []),
   ...(desk.value?.enabled ? [['desktop', 'Bildschirm']] : []),
@@ -560,7 +563,9 @@ const tabs = computed(() => [
           <h2>Host</h2>
           <form class="form two" @submit.prevent="saveHost">
             <label class="field"><span>Name</span><input v-model="form.name" /></label>
-            <label class="field"><span>Adresse</span><input v-model="form.address" /></label>
+            <label class="field"><span>Adresse</span><input v-model="form.address" />
+              <span v-if="host.transport === 'agent'" class="hint">Nur zur Anzeige und für Port-Zuordnung/Fernsteuerung – die Verbindung baut der Agent
+                selbst zum IT-Manager auf. Nach einer IP-Änderung muss der Host die Server-URL weiterhin erreichen (Gateway, DNS, Firewall).</span></label>
             <label class="field"><span>Port</span><input v-model.number="form.port" type="number" /></label>
             <label class="field"><span>Betriebssystem</span><select v-model="form.platform"><option value="auto">automatisch erkennen</option>
               <option value="linux">Linux</option><option value="windows">Windows</option></select></label>
