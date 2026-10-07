@@ -139,6 +139,7 @@ class DeviceIn(BaseModel):
     fritz_user: str | None = None
     fritz_password: str | None = None
     fritz_tls: bool = False
+    fritz_control: bool = False  # allow reboot, WLAN on/off, WPS, WOL … from the UI
 
 
 def _apply(d: NetworkDevice, data: DeviceIn):
@@ -210,7 +211,7 @@ def _apply(d: NetworkDevice, data: DeviceIn):
         d.integration_config = {"url": data.unifi_url.rstrip("/"), "site": (data.unifi_site or "").strip(),
                                 "verify_tls": data.unifi_verify_tls}
     elif data.integration == "fritzbox":
-        d.integration_config = {"user": (data.fritz_user or "").strip(), "tls": data.fritz_tls}
+        d.integration_config = {"user": (data.fritz_user or "").strip(), "tls": data.fritz_tls, "control": data.fritz_control}
     else:
         d.integration_config = {}
     d.secrets = _merge_secrets(d.secrets, data)
@@ -445,6 +446,48 @@ async def proxmox_action(did: int, data: GuestActionIn, db: Session = Depends(ge
         raise HTTPException(400, f"Proxmox: {e}")
     asyncio.create_task(_repoll_later(did))
     return {"ok": True, "task": upid}
+
+
+class FritzActionIn(BaseModel):
+    action: str
+    wlan: str | None = None
+    enable: bool | None = None
+    mac: str | None = None
+    ain: str | None = None
+    state: str | None = None
+
+
+FRITZ_ADMIN_ACTIONS = {"reboot", "update"}
+
+
+@router.post("/devices/{did}/fritzbox/action")
+async def fritzbox_action(did: int, data: FritzActionIn, db: Session = Depends(get_db), user=Depends(require("operator"))):
+    from ..security import ROLES
+    d = _get(db, NetworkDevice, did)
+    if d.integration != "fritzbox":
+        raise HTTPException(400, "Keine FRITZ!Box-Integration")
+    if not (d.integration_config or {}).get("control"):
+        raise HTTPException(403, "Steuerung ist für diese FRITZ!Box nicht freigegeben (Gerät bearbeiten → „Steuerung erlauben“)")
+    if data.action in FRITZ_ADMIN_ACTIONS and ROLES.get(user.role, -1) < ROLES["admin"]:
+        raise HTTPException(403, "Neustart und FRITZ!OS-Update nur für Administratoren")
+    api = ((d.snapshot or {}).get("fritzbox") or {}).get("api") or {}
+    detail = data.action
+    if data.wlan:
+        w = next((x for x in api.get("wlans", []) if x["id"] == data.wlan), None)
+        detail += f" {w['ssid'] if w else data.wlan}{'' if data.enable is None else ' an' if data.enable else ' aus'}"
+    if data.mac:
+        detail += f" {data.mac}"
+    if data.ain:
+        detail += f" {data.ain} {data.state}"
+    audit(user, "fritzbox_action", d.name, detail)
+    try:
+        msg = await asyncio.wait_for(network.fritz_action(d, data.action, wlan=data.wlan, enable=data.enable, mac=data.mac,
+                                                          ain=data.ain, state=data.state), 60)
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(400, f"FRITZ!Box: {e}")
+    if data.action not in ("reboot", "update"):
+        asyncio.create_task(_repoll_later(did))
+    return {"ok": True, "message": msg}
 
 
 async def _repoll_later(did: int):

@@ -3,7 +3,7 @@ import RefreshButton from './RefreshButton.vue'
 import Tag from './Tag.vue'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { get, post } from '../api'
-import { can, on } from '../store'
+import { can, on, toast } from '../store'
 import { ago, bytes, duration, ms, rate } from '../utils'
 import MetricChart from './MetricChart.vue'
 
@@ -16,6 +16,23 @@ const wan = computed(() => api.value.wan || {})
 const dsl = computed(() => api.value.dsl)
 const upd = computed(() => api.value.update || {})
 const tab = ref('hosts')
+// control (reboot, WLAN, WPS, WOL, switches) – only when enabled in the device settings
+const control = computed(() => !!props.dev.integration_config?.control)
+const lan = computed(() => api.value.lan || null)
+const storage = computed(() => api.value.storage || null)
+const busyAct = ref('')
+async function act(action, params = {}, confirmText = null) {
+  if (confirmText && !confirm(confirmText)) return
+  busyAct.value = `${action}:${params.wlan || params.mac || params.ain || ''}`
+  try {
+    const r = await post(`/network/devices/${props.dev.id}/fritzbox/action`, { action, ...params })
+    toast(r.message, 'success')
+    emit('changed')
+  } finally { busyAct.value = '' }
+}
+const isBusy = (action, key = '') => busyAct.value === `${action}:${key}`
+const portRate = kbit => kbit ? (kbit >= 1e6 ? `${(kbit / 1e6).toLocaleString('de-DE')} Gbit/s` : `${Math.round(kbit / 1e3)} Mbit/s`) : '–'
+const WPS_STATUS = { off: 'aus', inprogress: 'läuft', success: 'erfolgreich', err_common: '–', err_timeout: 'Zeit abgelaufen', err_reconfig: 'Neukonfiguration', err_internal: 'Fehler', err_abort: 'abgebrochen' }
 const hours = ref(24)
 const history = ref([])
 const events = ref([])
@@ -134,6 +151,7 @@ const pingHist = computed(() => history.value.filter(m => m.rtt != null || m.los
     <div class="card">
       <div class="tabs" style="margin-bottom:10px">
         <button :class="{ active: tab === 'hosts' }" @click="tab = 'hosts'">Geräte ({{ activeHosts.length }})</button>
+        <button v-if="lan" :class="{ active: tab === 'lan' }" @click="tab = 'lan'">LAN-Ports ({{ lan.ports.filter(p => p.connected).length }}/{{ lan.ports.length }})</button>
         <button :class="{ active: tab === 'ports' }" @click="tab = 'ports'">Portfreigaben ({{ (api.port_forwards || []).length }})</button>
         <button v-if="smarthome.length" :class="{ active: tab === 'smart' }" @click="tab = 'smart'">Smart Home ({{ smarthome.length }})</button>
         <button :class="{ active: tab === 'log' }" @click="tab = 'log'">Ereignisse</button>
@@ -143,7 +161,7 @@ const pingHist = computed(() => history.value.filter(m => m.rtt != null || m.los
         <div class="row mb"><input v-model="hostFilter" placeholder="Name, IP oder MAC" style="max-width:240px" />
           <label class="check"><input v-model="onlyActive" type="checkbox" /> nur aktive</label></div>
         <div class="table-wrap" style="max-height:520px;overflow:auto"><table>
-          <thead><tr><th></th><th>Name</th><th>IP</th><th>MAC</th><th>Verbindung</th><th></th></tr></thead>
+          <thead><tr><th></th><th>Name</th><th>IP</th><th>MAC</th><th>Verbindung</th><th></th><th v-if="control"></th></tr></thead>
           <tr v-for="h in hosts" :key="h.mac || h.ip" :style="{ opacity: h.active ? 1 : .5 }">
             <td><span class="dot" :class="h.active ? 'ok' : ''"></span></td>
             <td><strong>{{ h.name || '–' }}</strong></td>
@@ -152,9 +170,31 @@ const pingHist = computed(() => history.value.filter(m => m.rtt != null || m.los
             <td class="small nowrap">{{ ifaceLabel(h.iface) }}<span v-if="h.speed" class="muted"> · {{ h.speed }} Mbit/s</span></td>
             <td class="small nowrap"><span v-if="h.guest" class="badge small">Gast</span><span v-if="h.vpn" class="badge small">VPN</span>
               <span v-if="h.disallow || h.wan_access === 'denied'" class="badge warn small" title="Internetzugang gesperrt">gesperrt</span></td>
+            <td v-if="control" class="right"><button v-if="!h.active && h.mac" class="sm" :disabled="isBusy('wol', h.mac)" title="Wake-on-LAN"
+              @click="act('wol', { mac: h.mac })">⏻ Wecken</button></td>
           </tr>
           <tr v-if="!hosts.length"><td colspan="6" class="empty">Keine Geräte</td></tr>
         </table></div>
+      </template>
+
+      <template v-if="tab === 'lan' && lan">
+        <div class="table-wrap"><table>
+          <thead><tr><th>Port</th><th>Status</th><th>Geschwindigkeit</th><th>Gegenstelle</th><th>Geräte dahinter</th></tr></thead>
+          <tr v-for="p in lan.ports" :key="p.port" :style="{ opacity: p.connected ? 1 : .5 }">
+            <td><strong>LAN {{ p.port }}</strong></td>
+            <td><span class="badge" :class="p.connected ? 'ok' : ''">{{ p.connected ? 'verbunden' : 'frei' }}</span></td>
+            <td class="small">{{ portRate(p.rate) }}<span v-if="p.max_rate && p.max_rate !== p.rate" class="muted"> (max. {{ portRate(p.max_rate) }})</span>
+              <span v-if="p.rate && p.rate < 1e6" class="badge warn small" title="unter 1 Gbit/s – Kabel oder Gegenstelle prüfen">langsam</span></td>
+            <td>{{ p.peer || p.devices[0] || '–' }}</td>
+            <td class="small">{{ p.devices.length ? p.devices.join(', ') : '–' }}</td>
+          </tr>
+        </table></div>
+        <h3 class="mt">LAN gesamt <span class="muted small">(seit Neustart, Status {{ lan.status }})</span></h3>
+        <table class="small">
+          <tr><td class="muted">Gesendet</td><td>{{ bytes(lan.bytes_sent) }}</td><td class="muted">{{ (lan.packets_sent || 0).toLocaleString('de-DE') }} Pakete</td></tr>
+          <tr><td class="muted">Empfangen</td><td>{{ bytes(lan.bytes_received) }}</td><td class="muted">{{ (lan.packets_received || 0).toLocaleString('de-DE') }} Pakete</td></tr>
+        </table>
+        <p class="hint">Status und Geschwindigkeit pro Port stammen aus der Mesh-Übersicht der FRITZ!Box. Byte-Zähler liefert TR-064 nur für das LAN gesamt, nicht pro Port.</p>
       </template>
 
       <template v-if="tab === 'ports'">
@@ -172,7 +212,7 @@ const pingHist = computed(() => history.value.filter(m => m.rtt != null || m.los
 
       <template v-if="tab === 'smart'">
         <table>
-          <thead><tr><th>Gerät</th><th>Typ</th><th>Status</th><th>Leistung</th><th>Temperatur</th></tr></thead>
+          <thead><tr><th>Gerät</th><th>Typ</th><th>Status</th><th>Leistung</th><th>Temperatur</th><th v-if="control"></th></tr></thead>
           <tr v-for="(s, i) in smarthome" :key="i" :style="{ opacity: s.present ? 1 : .5 }">
             <td><strong>{{ s.name }}</strong></td><td class="small muted">{{ s.product }}</td>
             <td><span v-if="!s.present" class="badge">nicht verbunden</span>
@@ -180,6 +220,9 @@ const pingHist = computed(() => history.value.filter(m => m.rtt != null || m.los
               <span v-else class="badge ok">verbunden</span></td>
             <td class="small">{{ s.power != null ? `${s.power.toFixed(1).replace('.', ',')} W` : '–' }}</td>
             <td class="small">{{ s.temp != null ? `${s.temp.toFixed(1).replace('.', ',')} °C` : '–' }}<span v-if="s.target" class="muted"> → {{ s.target }} °C</span></td>
+            <td v-if="control" class="right nowrap"><template v-if="s.switch && s.ain && s.present">
+              <button class="sm" :disabled="isBusy('switch', s.ain)" @click="act('switch', { ain: s.ain, state: s.switch === 'ON' ? 'OFF' : 'ON' }, s.switch === 'ON' ? `${s.name} ausschalten?` : null)">
+                {{ s.switch === 'ON' ? 'Ausschalten' : 'Einschalten' }}</button></template></td>
           </tr>
         </table>
       </template>
@@ -195,6 +238,16 @@ const pingHist = computed(() => history.value.filter(m => m.rtt != null || m.los
 
     <!-- RIGHT -->
     <div class="col" style="gap:16px">
+      <div v-if="control && api.model" class="card">
+        <h2>Steuerung</h2>
+        <div class="row" style="flex-wrap:wrap">
+          <button :disabled="isBusy('reconnect')" @click="act('reconnect', {}, 'Internetverbindung neu aufbauen? Die Verbindung ist kurz unterbrochen, die öffentliche IP kann sich ändern.')">↻ Internet neu verbinden</button>
+          <button v-if="can('admin')" class="danger" :disabled="isBusy('reboot')" @click="act('reboot', {}, `${dev.name} jetzt neu starten? Internet, WLAN und Telefonie sind 2–3 Minuten weg.`)">⏻ Neustart</button>
+          <button v-if="can('admin') && upd.available" class="primary" :disabled="isBusy('update')"
+            @click="act('update', {}, `FRITZ!OS ${upd.version} jetzt installieren? Die Box startet dabei neu (mehrere Minuten offline).`)">⬆ FRITZ!OS {{ upd.version }} installieren</button>
+        </div>
+        <p class="hint">WLAN und WPS schaltest du in der WLAN-Karte, Wake-on-LAN bei den Geräten. Alle Aktionen landen im Audit-Log.</p>
+      </div>
       <div class="card">
         <h2>Internetverbindung</h2>
         <table class="small">
@@ -223,10 +276,27 @@ const pingHist = computed(() => history.value.filter(m => m.rtt != null || m.los
           <tr v-for="w in wlans" :key="w.id" :style="{ opacity: w.enabled ? 1 : .5 }">
             <td><strong>{{ w.ssid || '–' }}</strong> <span v-if="w.guest" class="badge small">Gast</span>
               <div class="muted">{{ w.band }} · Kanal {{ w.channel || '–' }}{{ w.standard ? ` · 802.11${w.standard}` : '' }}</div></td>
-            <td class="right nowrap"><span class="badge" :class="w.enabled ? 'ok' : ''">{{ w.enabled ? `${w.clients ?? 0} Clients` : 'aus' }}</span></td>
+            <td class="right nowrap"><span class="badge" :class="w.enabled ? 'ok' : ''">{{ w.enabled ? `${w.clients ?? 0} Clients` : 'aus' }}</span>
+              <div v-if="control" class="row" style="justify-content:flex-end;gap:4px;margin-top:4px">
+                <button v-if="w.enabled && !w.guest && w.wps" class="sm" :disabled="isBusy('wps', w.id)" :title="`WPS-Status: ${WPS_STATUS[w.wps.status] || w.wps.status}`"
+                  @click="act('wps', { wlan: w.id, enable: w.wps.mode !== 'pbc' })">{{ w.wps.mode === 'pbc' ? 'WPS stoppen' : 'WPS' }}</button>
+                <button class="sm" :disabled="isBusy('wlan', w.id)" @click="act('wlan', { wlan: w.id, enable: !w.enabled },
+                  w.enabled ? `WLAN „${w.ssid}“ (${w.band}) ausschalten? Verbundene Geräte verlieren die Verbindung.` : null)">{{ w.enabled ? 'Ausschalten' : 'Einschalten' }}</button>
+              </div></td>
           </tr>
           <tr v-if="!wlans.length"><td class="muted">Kein WLAN</td></tr>
         </table>
+      </div>
+      <div v-if="storage" class="card">
+        <h2>Speicher (FRITZ!NAS)</h2>
+        <table class="small">
+          <tr><td class="muted">SMB (Heimnetz)</td><td><span class="badge" :class="storage.smb ? 'ok' : ''">{{ storage.smb ? 'an' : 'aus' }}</span></td></tr>
+          <tr><td class="muted">FTP (Heimnetz)</td><td><span class="badge" :class="storage.ftp ? 'ok' : ''">{{ storage.ftp ? 'an' : 'aus' }}</span> <span class="muted">{{ storage.ftp_status }}</span></td></tr>
+          <tr><td class="muted">FTP aus dem Internet</td><td><span class="badge" :class="storage.ftp_wan ? 'warn' : ''">{{ storage.ftp_wan ? `an (Port ${storage.ftp_wan_port}${storage.ftp_wan_ssl_only ? ', nur TLS' : ''})` : 'aus' }}</span></td></tr>
+          <tr v-if="storage.nas_user != null"><td class="muted">FRITZ!NAS-Zugang</td><td>{{ storage.nas_user ? 'aktiv' : 'aus' }}</td></tr>
+          <tr v-if="storage.media_server != null"><td class="muted">Mediaserver</td><td>{{ storage.media_server ? 'an' : 'aus' }}</td></tr>
+        </table>
+        <p class="hint">Belegung/Kapazität des USB-Speichers liefert TR-064 nicht.</p>
       </div>
       <div class="card">
         <h2>System</h2>

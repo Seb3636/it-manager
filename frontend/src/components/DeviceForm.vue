@@ -31,6 +31,7 @@ const form = ref({
   unifi_site: d?.integration_config?.site || '', unifi_verify_tls: d?.integration === 'unifi' && !!d.integration_config?.verify_tls,
   fritz_user: d?.integration === 'fritzbox' ? d.integration_config?.user || '' : '', fritz_password: '',
   fritz_tls: d?.integration === 'fritzbox' && !!d.integration_config?.tls,
+  fritz_control: d?.integration === 'fritzbox' && !!d.integration_config?.control,
   probe_host_id: d?.probe_host_id ?? null,
   host_id: d?.host_id ?? props.presetHost?.id ?? null,
 })
@@ -212,6 +213,8 @@ async function save() {
           <label class="field"><span>Benutzer</span><input v-model="form.fritz_user" autocomplete="off" placeholder="itm-monitor" /></label>
           <label class="field"><span>Passwort{{ has('fritz_password') ? ' (leer = unverändert)' : '' }}</span><input v-model="form.fritz_password" type="password" autocomplete="new-password" /></label>
           <label class="check full"><input v-model="form.fritz_tls" type="checkbox" /> verschlüsselt (Port 49443 statt 49000)</label>
+          <label class="check full"><input v-model="form.fritz_control" type="checkbox" /> Steuerung erlauben – Neustart, Internet neu verbinden,
+            WLAN an/aus, WPS, Wake-on-LAN, Smart-Home-Schalter, FRITZ!OS-Update (Neustart/Update nur Admins)</label>
         </div>
         <p class="hint">Auf der FRITZ!Box: <em>Heimnetz → Netzwerk → Netzwerkeinstellungen → „Zugriff für Anwendungen zulassen“</em> und unter
           <em>System → FRITZ!Box-Benutzer</em> einen eigenen Benutzer mit dem Recht „FRITZ!Box Einstellungen“ anlegen. Die IP-Adresse oben ist die der FRITZ!Box.</p>

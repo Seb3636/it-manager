@@ -63,6 +63,8 @@ def _wlans(fc) -> list[dict]:
                     "status": i.get("NewStatus"), "channel": ch, "band": band, "standard": i.get("NewStandard"),
                     "bssid": i.get("NewBSSID"),
                     "clients": _call(fc, svc, "GetTotalAssociations").get("NewTotalAssociations")})
+        wps = _call(fc, svc, "X_AVM-DE_GetWPSInfo") if "X_AVM-DE_GetWPSInfo" in fc.services[svc].actions else {}
+        out[-1]["wps"] = {"mode": wps.get("NewX_AVM-DE_WPSMode"), "status": wps.get("NewX_AVM-DE_WPSStatus")} if wps else None
     # the last configured WLAN with its own SSID is usually the guest network on AVM boxes
     if len(out) >= 3:
         out[-1]["guest"] = True
@@ -122,13 +124,65 @@ def _smarthome(fc) -> list[dict]:
         if not d:
             break
         temp = d.get("NewTemperatureCelsius") if d.get("NewTemperatureIsEnabled") == "ENABLED" else None
-        out.append({"name": d.get("NewDeviceName"), "product": d.get("NewProductName"), "present": d.get("NewPresent") == "CONNECTED",
+        out.append({"name": d.get("NewDeviceName"), "product": d.get("NewProductName"), "ain": d.get("NewAIN"), "present": d.get("NewPresent") == "CONNECTED",
                     "switch": d.get("NewSwitchState") if d.get("NewSwitchIsEnabled") == "ENABLED" else None,
                     "power": (d.get("NewMultimeterPower") or 0) / 100 if d.get("NewMultimeterIsEnabled") == "ENABLED" else None,
                     "energy": d.get("NewMultimeterEnergy") if d.get("NewMultimeterIsEnabled") == "ENABLED" else None,
                     "temp": temp / 10 if temp is not None else None,
                     "target": (d.get("NewHkrSetTemperature") or 0) / 10 if d.get("NewHkrIsEnabled") == "ENABLED" else None})
     return out
+
+
+def _lan(fc, hosts: list[dict]) -> dict:
+    """LAN totals (LANEthernetInterfaceConfig1) + per-port link state from the mesh topology of the box itself."""
+    from fritzconnection.lib.fritzhosts import FritzHosts
+    info = _call(fc, "LANEthernetInterfaceConfig1", "GetInfo")
+    st = _call(fc, "LANEthernetInterfaceConfig1", "GetStatistics")
+    ports = []
+    mesh = _safe(lambda: FritzHosts(fc).get_mesh_topology()) or {}
+    nodes = mesh.get("nodes") or []
+    names = {n.get("uid"): n.get("device_name") for n in nodes}
+    master = next((n for n in nodes if n.get("mesh_role") == "master"), None) or (nodes[0] if nodes else None)
+    behind: dict[int, list[str]] = {}
+    for h in hosts:
+        if h.get("active") and h.get("port"):
+            behind.setdefault(int(h["port"]), []).append(h.get("name") or h.get("ip") or "?")
+    seen = set()
+    for i in (master or {}).get("node_interfaces") or []:
+        if i.get("type") != "LAN" or not (i.get("name") or "").startswith("LAN:"):
+            continue
+        n = int(i["name"].split(":")[1])
+        seen.add(n)
+        link = next((lk for lk in i.get("node_links") or [] if lk.get("state") == "CONNECTED"), None)
+        peer = None
+        if link:
+            other = link.get("node_2_uid") if link.get("node_1_uid") == master.get("uid") else link.get("node_1_uid")
+            peer = names.get(other) or names.get(link.get("node_2_uid"))
+        ports.append({"port": n, "connected": bool(link), "rate": (link or {}).get("cur_data_rate_rx"),
+                      "max_rate": (link or {}).get("max_data_rate_rx"), "peer": peer, "devices": sorted(behind.get(n, []))})
+    for n in sorted(set(behind) - seen):  # boxes without mesh data: derive from the host list
+        ports.append({"port": n, "connected": True, "rate": None, "max_rate": None, "peer": None, "devices": sorted(behind[n])})
+    if ports:
+        for n in range(1, max(4, max(p["port"] for p in ports)) + 1):
+            if n not in {p["port"] for p in ports}:
+                ports.append({"port": n, "connected": False, "rate": None, "max_rate": None, "peer": None, "devices": []})
+    return {"status": info.get("NewStatus"), "mac": info.get("NewMACAddress"),
+            "bytes_sent": st.get("NewBytesSent"), "bytes_received": st.get("NewBytesReceived"),
+            "packets_sent": st.get("NewPacketsSent"), "packets_received": st.get("NewPacketsReceived"),
+            "ports": sorted(ports, key=lambda p: p["port"])}
+
+
+def _storage(fc) -> dict | None:
+    """USB storage / FRITZ!NAS – only on boxes with the storage service (models with USB)."""
+    if "X_AVM-DE_Storage1" not in fc.services:
+        return None
+    i = _call(fc, "X_AVM-DE_Storage1", "GetInfo")
+    u = _call(fc, "X_AVM-DE_Storage1", "GetUserInfo") if "GetUserInfo" in fc.services["X_AVM-DE_Storage1"].actions else {}
+    upnp = _call(fc, "X_AVM-DE_UPnP1", "GetInfo") if "X_AVM-DE_UPnP1" in fc.services else {}
+    return {"ftp": bool(i.get("NewFTPEnable")), "ftp_status": i.get("NewFTPStatus"), "smb": bool(i.get("NewSMBEnable")),
+            "ftp_wan": bool(i.get("NewFTPWANEnable")), "ftp_wan_ssl_only": bool(i.get("NewFTPWANSSLOnly")),
+            "ftp_wan_port": i.get("NewFTPWANPort"), "nas_user": bool(u.get("NewEnable")) if u else None,
+            "media_server": bool(upnp.get("NewUPnPMediaServer")) if upnp else None}
 
 
 def collect_sync(address: str, user: str, password: str, tls: bool = False, port: int | None = None) -> dict:
@@ -172,7 +226,9 @@ def collect_sync(address: str, user: str, password: str, tls: bool = False, port
                    "info_url": ui.get("NewX_AVM-DE_InfoURL") or None},
         "dsl": _dsl(fc),
         "wlans": _wlans(fc),
-        "hosts": _safe(lambda: _hosts(fc), []),
+        "hosts": (hosts := _safe(lambda: _hosts(fc), [])),
+        "lan": _safe(lambda: _lan(fc, hosts)),
+        "storage": _safe(lambda: _storage(fc)),
         "port_forwards": _safe(lambda: _port_forwards(fc, conn_svc), []),
         "smarthome": _safe(lambda: _smarthome(fc), []),
         "log": [line for line in log_text.splitlines() if line.strip()][:80],
@@ -184,3 +240,50 @@ def collect_sync(address: str, user: str, password: str, tls: bool = False, port
 async def collect(address: str, user: str, password: str, tls: bool = False, port: int | None = None) -> dict:
     import asyncio
     return await asyncio.to_thread(collect_sync, address, user, password, tls, port)
+
+
+# ------------------------------------------------------------------ control (only when "Steuerung" is enabled on the device)
+ACTIONS = {"reboot", "reconnect", "wlan", "wps", "wol", "switch", "update"}
+
+
+def action_sync(address: str, user: str, password: str, tls: bool, port: int | None, name: str, *, wlan: str | None = None,
+                enable: bool | None = None, mac: str | None = None, ain: str | None = None, state: str | None = None) -> str:
+    if name not in ACTIONS:
+        raise FritzError("Unbekannte Aktion")
+    fc = _connection(address, user, password, tls, port)
+    svc = f"WLANConfiguration{int(wlan)}" if wlan and str(wlan).isdigit() else None
+    if name in ("wlan", "wps") and svc not in fc.services:
+        raise FritzError("WLAN nicht gefunden")
+    if name == "reboot":
+        fc.call_action("DeviceConfig1", "Reboot")
+        return "FRITZ!Box startet neu (ca. 2–3 Minuten offline)"
+    if name == "reconnect":
+        fc.reconnect()
+        return "Internetverbindung wird neu aufgebaut"
+    if name == "wlan":
+        fc.call_action(svc, "SetEnable", NewEnable=1 if enable else 0)
+        return f"WLAN {'eingeschaltet' if enable else 'ausgeschaltet'}"
+    if name == "wps":
+        mode = "pbc" if enable is not False else "stop"
+        r = fc.call_action(svc, "X_AVM-DE_SetWPSConfig", **{"NewX_AVM-DE_WPSMode": mode})
+        return ("WPS aktiv – jetzt am Gerät WPS drücken (2 Minuten)" if mode == "pbc" else "WPS beendet") + \
+            (f" · Status: {r.get('NewX_AVM-DE_WPSStatus')}" if r.get("NewX_AVM-DE_WPSStatus") else "")
+    if name == "wol":
+        if not mac:
+            raise FritzError("MAC-Adresse fehlt")
+        fc.call_action("Hosts1", "X_AVM-DE_WakeOnLANByMACAddress", NewMACAddress=mac)
+        return f"Wake-on-LAN an {mac} gesendet"
+    if name == "switch":
+        if not ain or state not in ("ON", "OFF", "TOGGLE"):
+            raise FritzError("Schalter/Zustand fehlt")
+        fc.call_action("X_AVM-DE_Homeauto1", "SetSwitch", NewAIN=ain, NewSwitchState=state)
+        return f"Schalter {state}"
+    if name == "update":
+        r = fc.call_action("UserInterface1", "X_AVM-DE_DoUpdate")
+        return f"FRITZ!OS-Update gestartet ({r.get('NewX_AVM-DE_UpdateState') or 'läuft'}) – die Box startet danach neu"
+    raise FritzError("Unbekannte Aktion")
+
+
+async def action(address: str, user: str, password: str, tls: bool, port: int | None, name: str, **kw) -> str:
+    import asyncio
+    return await asyncio.to_thread(action_sync, address, user, password, tls, port, name, **kw)

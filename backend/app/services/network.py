@@ -133,6 +133,13 @@ async def fritz_collect(d: NetworkDevice) -> dict:
                                   bool(cfg.get("tls")), cfg.get("port"))
 
 
+async def fritz_action(d: NetworkDevice, name: str, **kw) -> str:
+    view = await _probe_view(d) if d.probe_host_id else d
+    cfg = view.integration_config or {}
+    return await fritzbox.action(view.address, cfg.get("user") or "", decrypt_json(d.secrets).get("fritz_password", ""),
+                                 bool(cfg.get("tls")), cfg.get("port"), name, **kw)
+
+
 async def _probe_view(d: NetworkDevice) -> NetworkDevice:
     """Transient copy of the device whose addresses point at local forwarders through the probe's agent."""
     pid = d.probe_host_id
