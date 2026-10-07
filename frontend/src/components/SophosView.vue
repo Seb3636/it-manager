@@ -8,6 +8,7 @@ import { ago, daysUntil, duration, ms, rate, speed } from '../utils'
 import Gauge from './Gauge.vue'
 import MetricChart from './MetricChart.vue'
 import PortTarget from './PortTarget.vue'
+import SophosRules from './SophosRules.vue'
 
 const props = defineProps({ dev: Object, links: Object })
 const emit = defineEmits(['changed', 'edit', 'remove', 'link'])
@@ -20,6 +21,12 @@ const fw = computed(() => so.value.snmp || {})
 const upd = computed(() => so.value.updates || null)
 const sum = computed(() => props.dev.sophos || {})
 const watched = computed(() => new Set(props.dev.watched_names || []))
+const backup = computed(() => api.value.backup || null)
+const DAYS = { Monday: 'Mo', Tuesday: 'Di', Wednesday: 'Mi', Thursday: 'Do', Friday: 'Fr', Saturday: 'Sa', Sunday: 'So' }
+const FREQ = { Daily: 'täglich', Weekly: 'wöchentlich', Monthly: 'monatlich' }
+const backupText = b => [FREQ[b.frequency] || b.frequency, b.frequency === 'Weekly' && b.day ? DAYS[b.day] || b.day : null,
+  b.frequency === 'Monthly' && b.date ? `am ${b.date}.` : null, b.time].filter(Boolean).join(' ')
+const BACKUP_MODE = { Mail: 'per E-Mail an', FTP: 'per FTP an', Local: 'lokal' }
 const tab = ref('interfaces')
 const hours = ref(24)
 const history = ref([])
@@ -168,7 +175,7 @@ const pingHist = computed(() => history.value.filter(m => m.rtt != null || m.los
       <div class="tabs" style="margin-bottom:10px">
         <button :class="{ active: tab === 'interfaces' }" @click="tab = 'interfaces'">Interfaces ({{ interfaces.length }})</button>
         <button :class="{ active: tab === 'vpn' }" @click="tab = 'vpn'">VPN ({{ sum.vpn_total || 0 }})</button>
-        <button :class="{ active: tab === 'routing' }" @click="tab = 'routing'">Routing &amp; DHCP</button>
+        <button :class="{ active: tab === 'routing' }" @click="tab = 'routing'">Routing, DHCP &amp; DNS</button>
         <button :class="{ active: tab === 'config' }" @click="tab = 'config'">Konfiguration</button>
       </div>
 
@@ -210,7 +217,20 @@ const pingHist = computed(() => history.value.filter(m => m.rtt != null || m.los
           <table class="small"><tr v-for="p in api.sdwan" :key="p.name"><td>{{ p.name }}</td><td>{{ p.strategy }}</td><td>{{ p.gateways.join(', ') }}</td></tr></table></div>
         <div><h3>DHCP-Server</h3>
           <table class="small"><tr v-for="x in api.dhcp" :key="x.name"><td>{{ x.name }}</td><td class="mono">{{ x.range }}</td>
-            <td><span class="badge" :class="x.enabled ? 'ok' : ''">{{ x.enabled ? 'aktiv' : 'aus' }}</span></td></tr></table></div>
+            <td><span class="badge" :class="x.enabled ? 'ok' : ''">{{ x.enabled ? 'aktiv' : 'aus' }}</span></td></tr></table>
+          <template v-if="api.dns"><h3 class="mt">DNS-Server</h3>
+            <table class="small">
+              <tr v-for="f in ['ipv4', 'ipv6']" :key="f"><td class="muted">{{ f === 'ipv4' ? 'IPv4' : 'IPv6' }}</td>
+                <td class="mono">{{ api.dns[f].servers.join(', ') || '–' }}</td><td class="muted">{{ api.dns[f].mode === 'Static' ? 'statisch' : api.dns[f].mode }}</td></tr>
+              <tr><td class="muted">Abfrage</td><td colspan="2">{{ { ChooseIPv4DNSServerOverIPv6: 'IPv4-Server bevorzugt', ChooseIPv6DNSServerOverIPv4: 'IPv6-Server bevorzugt',
+                ChooseIPv4DNSServerOnly: 'nur IPv4-Server', ChooseIPv6DNSServerOnly: 'nur IPv6-Server' }[api.dns.query] || api.dns.query }}</td></tr>
+            </table></template></div>
+        <div v-if="api.dns?.hosts?.length" style="grid-column: 1 / -1"><h3>DNS-Host-Einträge ({{ api.dns.hosts.length }})</h3>
+          <div class="table-wrap"><table class="small">
+            <thead><tr><th>Hostname</th><th>Adresse</th><th>TTL</th><th>Optionen</th></tr></thead>
+            <tr v-for="h in api.dns.hosts" :key="h.name"><td class="mono">{{ h.name }}</td><td class="mono">{{ h.addresses.join(', ') }}</td><td>{{ h.ttl }}</td>
+              <td><span v-if="h.reverse" class="badge small">Reverse-DNS</span> <span v-if="h.wan" class="badge warn small">im WAN veröffentlicht</span></td></tr>
+          </table></div></div>
       </div>
 
       <div v-if="tab === 'config'">
@@ -242,6 +262,10 @@ const pingHist = computed(() => history.value.filter(m => m.rtt != null || m.los
           <tr><td class="muted">Signaturen</td><td><span class="badge" :class="api.auto_updates?.pattern_auto ? 'ok' : 'warn'">{{ api.auto_updates?.pattern_auto ? `automatisch (${api.auto_updates.pattern_interval})` : 'manuell' }}</span></td></tr>
           <tr v-if="fw.ips_version"><td class="muted">IPS-Signaturen</td><td>{{ fw.ips_version }}</td></tr>
           <tr><td class="muted">Threat Protection</td><td><span class="badge" :class="api.atp?.enabled ? 'ok' : 'crit'">{{ api.atp?.enabled ? 'aktiv' : 'aus' }}</span> <span class="muted">{{ api.atp?.policy }}</span></td></tr>
+          <tr v-if="backup"><td class="muted">Konfig-Backup</td><td>
+            <template v-if="backup.scheduled"><span class="badge ok">{{ backupText(backup) }}</span>
+              <div class="muted">{{ BACKUP_MODE[backup.mode] || backup.mode }} {{ backup.mode === 'Local' ? '' : backup.target }}{{ backup.encrypted ? ' · verschlüsselt' : '' }}</div></template>
+            <span v-else class="badge warn">nicht geplant</span></td></tr>
           <tr v-if="upd?.checked"><td class="muted">Geprüft</td><td class="muted">{{ ago(new Date(upd.checked * 1000)) }}</td></tr>
         </table>
       </div>
@@ -261,6 +285,8 @@ const pingHist = computed(() => history.value.filter(m => m.rtt != null || m.los
       </div>
     </div>
   </div>
+
+  <SophosRules :api="api" :certs="so.certs" />
 
   <!-- CHARTS -->
   <div class="card mb">

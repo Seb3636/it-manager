@@ -29,11 +29,11 @@ const recipientsText = ref('')
 const SEV = { info: 'Info und höher', warning: 'Warnung und höher', critical: 'Nur kritisch' }
 const HOST_KINDS = ['cpu', 'mem', 'disk', 'load', 'offline', 'service', 'container', 'updates', 'reboot', 'job_failed']
 const CERT_KINDS = ['cert_expiry', 'cert_error']
-const DEVICE_KINDS = ['switch_offline', 'port_down', 'port_errors', 'ping_latency', 'packet_loss', 'fw_service', 'fw_license', 'fw_vpn', 'fw_resource', 'fw_ha', 'fw_update', 'px_node', 'px_guest', 'px_storage', 'px_backup', 'px_disk', 'px_updates', 'ui_device', 'ui_firmware', 'fb_wan', 'fb_update']
+const DEVICE_KINDS = ['switch_offline', 'port_down', 'port_errors', 'ping_latency', 'packet_loss', 'fw_service', 'fw_license', 'fw_vpn', 'fw_resource', 'fw_ha', 'fw_update', 'fw_cert', 'fw_backup', 'px_node', 'px_guest', 'px_storage', 'px_backup', 'px_disk', 'px_updates', 'ui_device', 'ui_firmware', 'fb_wan', 'fb_update']
 const GROUPS = [
   ['Hosts & Systeme', ['offline', 'cpu', 'mem', 'disk', 'load', 'service', 'container', 'updates', 'reboot', 'check']],
   ['Netzwerkgeräte', ['switch_offline', 'port_down', 'port_errors', 'ping_latency', 'packet_loss']],
-  ['Firewall (Sophos)', ['fw_service', 'fw_license', 'fw_vpn', 'fw_resource', 'fw_ha', 'fw_update']],
+  ['Firewall (Sophos)', ['fw_service', 'fw_license', 'fw_vpn', 'fw_resource', 'fw_ha', 'fw_update', 'fw_cert', 'fw_backup']],
   ['Proxmox VE', ['px_node', 'px_guest', 'px_storage', 'px_backup', 'px_disk', 'px_updates']],
   ['UniFi', ['ui_device', 'ui_firmware']],
   ['FRITZ!Box', ['fb_wan', 'fb_update']],

@@ -224,11 +224,69 @@ def sophos_api(d: NetworkDevice) -> sophos.Api | None:
                       bool(cfg.get("verify_tls", False)))
 
 
-async def _collect_sophos(d: NetworkDevice, prev: dict, base: dict) -> dict:
+CERT_CHECK_INTERVAL = 6 * 3600
+
+
+def _cert_targets(real: NetworkDevice, api: dict) -> list[tuple]:
+    """(certificate, usage label, host, port, sni, domains) for every TLS endpoint that uses a firewall certificate."""
+    from urllib.parse import urlparse
+    import ipaddress
+    u = urlparse((real.integration_config or {}).get("url") or "")
+    ips = {}
+    for i in api.get("interfaces") or []:
+        if i.get("ip"):
+            ips.setdefault(i.get("hardware") or "", i["ip"])
+            ips.setdefault(i.get("name") or "", i["ip"])
+
+    def is_ip(h):
+        try:
+            ipaddress.ip_address(h)
+            return True
+        except ValueError:
+            return False
+    out = []
+    for c in api.get("certificates") or []:
+        for us in c["usage"]:
+            if us["kind"] == "webadmin" and u.hostname:
+                out.append((c["name"], us["label"], u.hostname, int(us.get("port") or u.port or 4444),
+                            None if is_ip(u.hostname) else u.hostname, ()))
+            elif us["kind"] == "waf" and us.get("enabled") and us.get("domains"):
+                hosted = (us.get("hosted") or "").lstrip("#").split(":")[0]
+                domain = next((x for x in us["domains"] if not x.startswith("*")), us["domains"][0].lstrip("*."))
+                host = hosted if is_ip(hosted) else ips.get(hosted) or domain
+                out.append((c["name"], us["label"], host, int(us.get("port") or 443), domain, tuple(us["domains"])))
+    return out
+
+
+async def _sophos_cert_checks(real: NetworkDevice, api: dict, old: dict | None, now: float) -> dict | None:
+    targets = _cert_targets(real, api)
+    sig = [list(t[:5]) for t in targets]
+    if old and old.get("sig") == sig and now - old.get("ts", 0) < CERT_CHECK_INTERVAL:
+        return old
+    sem = asyncio.Semaphore(4)
+
+    async def one(t):
+        name, label, host, port, sni, domains = t
+        res = {"certificate": name, "usage": label, "host": host, "port": port, "sni": sni, "domains": list(domains)}
+        async with sem:
+            try:
+                h, p = (("127.0.0.1", await probe.tcp_forward(real.probe_host_id, host, port)) if real.probe_host_id
+                        else (host, port))
+                tls = await sophos.tls_cert(h, p, sni)
+                names = tls["sans"] or [tls["subject"]]
+                res.update(tls, error=None, domain_ok=all(sophos._san_match(x, names) for x in domains) if domains else None)
+            except Exception as e:  # noqa: BLE001
+                res.update(error=str(e) or e.__class__.__name__)
+        return res
+    return {"ts": now, "sig": sig, "results": list(await asyncio.gather(*(one(t) for t in targets)))}
+
+
+async def _collect_sophos(d: NetworkDevice, prev: dict, base: dict, real: NetworkDevice | None = None) -> dict:
     """Vendor data on top of SNMP/ping. Errors here never make the device 'offline'."""
+    real = real or d
     old = prev.get("sophos") or {}
     out = {"api": old.get("api"), "api_error": old.get("api_error"), "snmp": None, "snmp_error": None,
-           "updates": old.get("updates")}
+           "updates": old.get("updates"), "certs": old.get("certs")}
     api = sophos_api(d)
     if api and (not old.get("api") or base["ts"] - (old["api"] or {}).get("ts", 0) >= SOPHOS_API_INTERVAL
                 or old.get("api_error")):
@@ -244,6 +302,11 @@ async def _collect_sophos(d: NetworkDevice, prev: dict, base: dict) -> dict:
             out["snmp_error"] = str(e) or e.__class__.__name__
         finally:
             sess.close()
+    if out["api"] and out["api"].get("certificates") is not None:
+        try:
+            out["certs"] = await asyncio.wait_for(_sophos_cert_checks(real, out["api"], old.get("certs"), base["ts"]), 120)
+        except Exception as e:  # noqa: BLE001
+            log.info("Sophos-Zertifikatsprüfung fehlgeschlagen: %s", e)
     firmware = (out["snmp"] or {}).get("firmware") or ((old.get("snmp") or {}).get("firmware"))
     upd = out["updates"] or {}
     # release notes are cached for 6 h inside sophos_updates; re-evaluate when firmware changed (after an upgrade)
@@ -274,7 +337,7 @@ async def _collect(d: NetworkDevice, prev: dict) -> dict:
         finally:
             sess.close()
     if d.integration == "sophos":
-        snap["sophos"] = await _collect_sophos(d, prev, snap)
+        snap["sophos"] = await _collect_sophos(d, prev, snap, real)
     elif d.integration in ("proxmox", "unifi"):
         snap[d.integration] = await _collect_vendor(d, prev)
     elif d.integration == "fritzbox":

@@ -41,6 +41,7 @@ NEW_RULES = [("Netzwerkgerät nicht erreichbar", "switch_offline", 0), ("Überwa
              ("Firewall-Lizenz läuft in < 30 Tagen ab", "fw_license", 30), ("VPN-Tunnel down", "fw_vpn", 0),
              ("Firewall-Auslastung > 90 %", "fw_resource", 90), ("Firewall-HA gestört", "fw_ha", 0),
              ("Firewall-Firmware-Update verfügbar", "fw_update", 0),
+             ("Firewall-Zertifikat läuft in < 21 Tagen ab", "fw_cert", 21), ("Firewall ohne geplantes Konfigurations-Backup", "fw_backup", 0),
              ("Proxmox-Node offline / Quorum verloren", "px_node", 0), ("Überwachte VM/Container gestoppt", "px_guest", 0),
              ("Proxmox-Storage > 90 %", "px_storage", 90), ("Proxmox-Backup fehlgeschlagen", "px_backup", 0),
              ("Proxmox-Festplatte meldet Fehler", "px_disk", 0), ("Proxmox-Updates verfügbar", "px_updates", 1),

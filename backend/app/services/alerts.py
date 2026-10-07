@@ -23,6 +23,7 @@ LABELS = {
     "fw_service": "Firewall-Dienst ausgefallen", "fw_license": "Firewall-Lizenz läuft ab",
     "fw_vpn": "VPN-Tunnel down", "fw_resource": "Firewall-Auslastung (CPU/RAM/Disk)", "fw_ha": "Firewall-HA gestört",
     "fw_update": "Firewall-Firmware-Update verfügbar",
+    "fw_cert": "Firewall-Zertifikat läuft ab / passt nicht", "fw_backup": "Firewall: kein geplantes Konfigurations-Backup",
     "px_node": "Proxmox-Node offline / Quorum verloren", "px_guest": "Überwachte VM/Container gestoppt",
     "px_storage": "Proxmox-Storage voll", "px_backup": "Proxmox-Backup fehlgeschlagen",
     "px_disk": "Proxmox-Festplatte meldet Fehler (SMART)", "px_updates": "Proxmox-Updates verfügbar",
@@ -198,7 +199,7 @@ async def notify_event(kind: str, title: str, message: str, severity="warning", 
 
 
 SWITCH_KINDS = {"switch_offline", "port_down", "port_errors", "ping_latency", "packet_loss",
-                "fw_service", "fw_license", "fw_vpn", "fw_resource", "fw_ha", "fw_update",
+                "fw_service", "fw_license", "fw_vpn", "fw_resource", "fw_ha", "fw_update", "fw_cert", "fw_backup",
                 "px_node", "px_guest", "px_storage", "px_backup", "px_disk", "px_updates", "ui_device", "ui_firmware",
                 "fb_wan", "fb_update"}
 DEVICE_KINDS = SWITCH_KINDS
@@ -325,6 +326,25 @@ def _firewall_checks(rule, d, s) -> list[tuple[str, str | None]]:
             bad = lic["status"] == "abgelaufen" or (days is not None and days <= t)
             txt = "abgelaufen" if lic["status"] == "abgelaufen" or (days is not None and days < 0) else f"läuft in {days} Tagen ab"
             out.append((f"lic:{lic['name']}", f"{d.name}: Lizenz {lic['name']} {txt} ({lic['expires_raw']})" if bad else None))
+    elif rule.kind == "fw_cert":
+        for c in (so.get("certs") or {}).get("results", []):
+            key = f"cert:{c['usage']}"
+            if c.get("error"):
+                out.append((key, None))  # unreachable endpoint is not a certificate problem
+                continue
+            problems = []
+            if c["days"] < 0:
+                problems.append(f"abgelaufen seit {-c['days']} Tagen")
+            elif c["days"] <= t:
+                problems.append(f"läuft in {c['days']} Tagen ab")
+            if c.get("domain_ok") is False:
+                problems.append(f"passt nicht zu {', '.join(c['domains'])}")
+            out.append((key, f"{d.name}: Zertifikat „{c['certificate']}“ ({c['usage']}) {' und '.join(problems)}"
+                        if problems else None))
+    elif rule.kind == "fw_backup":
+        b = api.get("backup")
+        if b is not None:
+            out.append(("backup", None if b["scheduled"] else f"{d.name}: kein geplantes Konfigurations-Backup eingerichtet"))
     elif rule.kind == "fw_vpn":
         for tun in fw.get("ipsec", []):
             out.append((f"vpn:{tun['name']}", f"VPN {tun['name']} auf {d.name} ist {tun['status']}"

@@ -19,6 +19,10 @@ class SophosError(Exception):
 
 # ------------------------------------------------------------------ XML API
 def _clean(xml: str) -> str:
+    # Get <Certificate> comes wrapped in stray export data (tar header before, file contents after the XML)
+    start, end = xml.find("<?xml"), xml.rfind("</Response>")
+    if start > 0 or end > 0:
+        xml = xml[max(start, 0):(end + len("</Response>")) if end > 0 else None]
     xml = xml[xml.find("<"):]
     xml = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", "", xml)  # SFOS sometimes returns control characters
     return re.sub(r"&(?!(amp|lt|gt|quot|apos|#\d+|#x[0-9a-fA-F]+);)", "&amp;", xml)
@@ -70,7 +74,8 @@ async def collect_api(api: Api) -> dict:
         entities = ["Interface", "VLAN", "LAG", "Alias", "Zone", "SystemServices", "VPNIPSecConnection",
                     "SSLTunnelAccessSettings", "FirewallRule", "NATRule", "IPHost", "DHCPServer", "GatewayConfiguration",
                     "SDWANProfile", "ATP", "AdminSettings", "WirelessAccessPoint", "REDDevice", "User",
-                    "SNMPAgentConfiguration", "HAConfigure", "WebFilterPolicy", "IPSPolicy", "PatternDownload", "Hotfix"]
+                    "SNMPAgentConfiguration", "HAConfigure", "WebFilterPolicy", "IPSPolicy", "PatternDownload", "Hotfix",
+                    "Certificate", "BackupRestore", "DNS", "DNSHostEntry", "FirewallRuleGroup"]
         # SFOS does not cope well with many parallel API logins -> small concurrency, one retry
         sem = asyncio.Semaphore(2)
 
@@ -122,6 +127,9 @@ async def collect_api(api: Api) -> dict:
             gateways.append({"name": _t(g, "Name"), "ip": _t(g, "IPAddress"), "type": _t(g, "Type"), "weight": _t(g, "Weight")})
     rules = data["FirewallRule"]
     admin = data["AdminSettings"][0] if data["AdminSettings"] else None
+    ssl_vpn = data["SSLTunnelAccessSettings"][0] if data["SSLTunnelAccessSettings"] else None
+    fw_rules = _fw_rules(rules, data["FirewallRuleGroup"])
+    certs = _certificates(data["Certificate"], fw_rules, admin, ssl_vpn)
     atp = data["ATP"][0] if data["ATP"] else None
     snmp_cfg = data["SNMPAgentConfiguration"][0] if data["SNMPAgentConfiguration"] else None
     pattern = data["PatternDownload"][0] if data["PatternDownload"] else None
@@ -132,6 +140,9 @@ async def collect_api(api: Api) -> dict:
         "webadmin_cert": _t(admin, "WebAdminSettings/Certificate") if admin is not None else None,
         "webadmin_port": _t(admin, "WebAdminSettings/HTTPSport") if admin is not None else None,
         "interfaces": interfaces, "services": services, "vpn": vpn, "gateways": gateways,
+        "rules": fw_rules, "nat": _nat_rules(data["NATRule"]), "certificates": certs,
+        "dns": _dns(data["DNS"][0] if data["DNS"] else None, data["DNSHostEntry"]),
+        "backup": _backup(data["BackupRestore"][0] if data["BackupRestore"] else None),
         "sdwan": [{"name": _t(e, "Name"), "strategy": _t(e, "RoutingStrategy"),
                    "gateways": [_t(g, "gatewayname") for g in e.findall("GatewayPreferences/Gateway")]} for e in data["SDWANProfile"]],
         "dhcp": [{"name": _t(e, "Name"), "interface": _t(e, "Interface"), "range": _t(e, "IPLease/IP"),
@@ -149,6 +160,175 @@ async def collect_api(api: Api) -> dict:
             "aliases": len(data["Alias"]),
         },
     }
+
+
+# ------------------------------------------------------------------ rule base, NAT, DNS, backup, certificates
+def _list(e: ET.Element | None, path: str) -> list[str]:
+    return [] if e is None else [x.text.strip() for x in e.findall(path) if (x.text or "").strip()]
+
+
+def _on(e: ET.Element | None, path: str) -> bool:
+    return _t(e, path) in ("Enable", "1", "true") if e is not None else False
+
+
+def _opt(v: str) -> str | None:
+    return None if v in ("", "None", "-1") else v
+
+
+RULE_TYPES = {"Network": "Netzwerk", "User": "Benutzer", "HTTPBased": "WAF"}
+
+
+def _fw_rules(rules: list[ET.Element], groups: list[ET.Element]) -> list[dict]:
+    """Rules in evaluation order (the API returns them in the order of the rule table)."""
+    group_of = {name: _t(g, "Name") for g in groups for name in _list(g, "SecurityPolicyList/SecurityPolicy")}
+    out = []
+    for pos, r in enumerate(rules, 1):
+        ptype = _t(r, "PolicyType")
+        rule = {"pos": pos, "name": _t(r, "Name"), "description": _t(r, "Description"), "enabled": _t(r, "Status") == "Enable",
+                "type": RULE_TYPES.get(ptype, ptype), "ip_family": _t(r, "IPFamily"), "group": group_of.get(_t(r, "Name"))}
+        if ptype == "HTTPBased":
+            p = r.find("HTTPBasedPolicy")
+            paths = [] if p is None else [{"path": _t(a, "path"), "backends": _list(a, "backend"), "allowed": _list(a, "allowed_networks"),
+                                           "auth": _opt(_t(a, "auth_profile")), "websocket": _t(a, "websocket_passthrough") == "1"}
+                                          for a in p.findall("AccessPaths/AccessPath")]
+            rule.update({
+                "action": "Accept", "hosted_address": _t(p, "HostedAddress"), "port": _t(p, "ListenPort"), "https": _on(p, "HTTPS"),
+                "redirect_http": _on(p, "RedirectHTTP"), "domains": _list(p, "Domains/Domain"), "certificate": _opt(_t(p, "Certificate")),
+                "paths": paths, "exceptions": len(p.findall("Exceptions/Exception")) if p is not None else 0,
+                "protection": _opt(_t(p, "ProtocolSecurity")), "ips": _opt(_t(p, "IntrusionPrevention")),
+                "shaping": _opt(_t(p, "TrafficShapingPolicy")), "pass_host": _on(p, "PassHostHeader"),
+                "src_zones": ["WAN"], "src_networks": [], "dst_zones": [], "dst_networks": sorted({b for a in paths for b in a["backends"]}),
+                "services": [f"HTTP{'S' if _on(p, 'HTTPS') else ''}/{_t(p, 'ListenPort')}"],
+            })
+        else:
+            p = r.find("NetworkPolicy" if ptype == "Network" else "UserPolicy")
+            rule.update({
+                "action": _t(p, "Action"), "log": _on(p, "LogTraffic"), "schedule": _opt(_t(p, "Schedule")),
+                "src_zones": _list(p, "SourceZones/Zone"), "src_networks": _list(p, "SourceNetworks/Network"),
+                "dst_zones": _list(p, "DestinationZones/Zone"), "dst_networks": _list(p, "DestinationNetworks/Network"),
+                "services": _list(p, "Services/Service"), "identity": _list(p, "Identity/Member"),
+                "exclusions": {k: _list(p, f"Exclusions/{k}/*") for k in ("SourceZones", "SourceNetworks", "DestinationZones",
+                                                                         "DestinationNetworks", "Services")
+                               if _list(p, f"Exclusions/{k}/*")},
+                "security": {k: v for k, v in {
+                    "Web-Filter": _opt(_t(p, "WebFilter")), "IPS": _opt(_t(p, "IntrusionPrevention")),
+                    "App-Kontrolle": _opt(_t(p, "ApplicationControl")), "Traffic-Shaping": _opt(_t(p, "TrafficShappingPolicy")),
+                    "Virenscan": "an" if _on(p, "ScanVirus") else None, "Zero-Day": "an" if _on(p, "ZeroDayProtection") else None,
+                    "HTTPS-Entschlüsselung": "an" if _on(p, "DecryptHTTPS") else None, "Web-Proxy": "an" if _on(p, "ProxyMode") else None,
+                    "QUIC blockieren": "an" if _on(p, "BlockQuickQuic") else None,
+                    "Mail-Scan": ", ".join(x for x in ("SMTP", "SMTPS", "IMAP", "IMAPS", "POP3", "POP3S") if _on(p, f"Scan{x}")) or None,
+                    "FTP-Scan": "an" if _on(p, "ScanFTP") else None,
+                    "Heartbeat Quelle": _t(p, "MinimumSourceHBPermitted") if _on(p, "SourceSecurityHeartbeat") else None,
+                    "Heartbeat Ziel": _t(p, "MinimumDestinationHBPermitted") if _on(p, "DestSecurityHeartbeat") else None,
+                    "DSCP": _opt(_t(p, "DSCPMarking")),
+                }.items() if v},
+            })
+        out.append(rule)
+    return out
+
+
+def _nat_rules(nat: list[ET.Element]) -> list[dict]:
+    out = []
+    for pos, r in enumerate(nat, 1):
+        out.append({
+            "pos": pos, "name": _t(r, "Name"), "description": _t(r, "Description"), "enabled": _t(r, "Status") == "Enable",
+            "ip_family": _t(r, "IPFamily"), "linked_rule": _opt(_t(r, "LinkedFirewallrule")),
+            "src": _list(r, "OriginalSourceNetworks/Network"), "dst": _list(r, "OriginalDestinationNetworks/Network"),
+            "services": _list(r, "OriginalServices/Service"),
+            "to_src": _t(r, "TranslatedSource") or "Original", "to_dst": _t(r, "TranslatedDestination") or "Original",
+            "to_service": _t(r, "TranslatedService") or "Original",
+            "in": _list(r, "InboundInterfaces/Interface"), "out": _list(r, "OutboundInterfaces/Interface"),
+            "override_if_nat": _on(r, "OverrideInterfaceNATPolicy"), "health_check": _on(r, "HealthCheck"),
+            "lb_method": _opt(_t(r, "NATMethod")),
+        })
+    return out
+
+
+def _dns(dns: ET.Element | None, hosts: list[ET.Element]) -> dict | None:
+    if dns is None:
+        return None
+    fam = lambda k: {"mode": _t(dns, f"{k}/ObtainDNSFrom"), "servers": _list(dns, f"{k}/DNSIPList/*")}  # noqa: E731
+    return {"ipv4": fam("IPv4Settings"), "ipv6": fam("IPv6Settings"), "query": _t(dns, "DNSQueryConfiguration"),
+            "hosts": [{"name": _t(h, "HostName"), "addresses": [_t(a, "IPAddress") for a in h.findall("AddressList/Address")],
+                       "ttl": _t(h, "AddressList/Address/TTL"), "reverse": _on(h, "AddReverseDNSLookUp"),
+                       "wan": _on(h, "AddressList/Address/PublishOnWAN")} for h in hosts]}
+
+
+def _backup(b: ET.Element | None) -> dict | None:
+    """Scheduled configuration backup – never returns passwords (only whether encryption is set)."""
+    if b is None:
+        return None
+    s = b.find("ScheduleBackup")
+    freq = _t(s, "BackupFrequency")
+    mode = _t(s, "BackupMode")
+    target = {"Mail": _t(s, "EmailAddress"), "FTP": f"{_t(s, 'FTPServer')}{_t(s, 'FtpPath')}"}.get(mode, "auf der Firewall")
+    return {"mode": mode, "frequency": freq, "scheduled": freq not in ("", "Never", "None"), "day": _opt(_t(s, "Day")),
+            "date": _opt(_t(s, "Date")), "time": f"{_t(s, 'Hour') or '00'}:{_t(s, 'Minute') or '00'}", "target": target,
+            "prefix": _t(s, "BackupPrefix"), "encrypted": bool(_t(s, "EncryptionPassword"))}
+
+
+def _certificates(certs: list[ET.Element], rules: list[dict], admin: ET.Element | None, ssl_vpn: ET.Element | None) -> list[dict]:
+    """Certificates with their known usages. The XML API only returns names – expiry is read from the live TLS endpoints."""
+    usage: dict[str, list[dict]] = {}
+    if admin is not None and _t(admin, "WebAdminSettings/Certificate"):
+        usage.setdefault(_t(admin, "WebAdminSettings/Certificate"), []).append(
+            {"kind": "webadmin", "label": "Admin- & Benutzerportal", "port": _t(admin, "WebAdminSettings/HTTPSport") or "4444"})
+    if ssl_vpn is not None and _t(ssl_vpn, "SSLServerCertificate"):
+        usage.setdefault(_t(ssl_vpn, "SSLServerCertificate"), []).append({"kind": "sslvpn", "label": "SSL-VPN"})
+    for r in rules:
+        if r["type"] == "WAF" and r.get("certificate") and r.get("https"):
+            usage.setdefault(r["certificate"], []).append({"kind": "waf", "label": f"WAF: {r['name']}", "rule": r["name"],
+                                                           "enabled": r["enabled"], "domains": r["domains"],
+                                                           "hosted": r["hosted_address"], "port": r["port"]})
+    names = [_t(c, "Name") for c in certs] + [n for n in usage if n not in {_t(c, "Name") for c in certs}]
+    return [{"name": n, "usage": usage.get(n, [])} for n in names if n]
+
+
+def _san_match(domain: str, names: list[str]) -> bool:
+    d = domain.lower().rstrip(".")
+    for n in names:
+        n = n.lower().rstrip(".")
+        if n == d or (n.startswith("*.") and d.count(".") == n.count(".") and d.endswith(n[1:])):
+            return True
+    return False
+
+
+async def tls_cert(host: str, port: int, sni: str | None, timeout: float = 10) -> dict:
+    """Certificate actually served at host:port (SNI) – expiry, names, issuer, chain trust."""
+    import ssl
+    from datetime import timezone
+    from cryptography import x509
+    from cryptography.x509.oid import ExtensionOID, NameOID
+    ctx = ssl.create_default_context()
+    ctx.check_hostname, ctx.verify_mode = False, ssl.CERT_NONE
+    _, w = await asyncio.wait_for(asyncio.open_connection(host, port, ssl=ctx, server_hostname=sni or None), timeout)
+    try:
+        der = w.get_extra_info("ssl_object").getpeercert(binary_form=True)
+    finally:
+        w.close()
+    cert = x509.load_der_x509_certificate(der)
+    try:
+        sans = cert.extensions.get_extension_for_oid(ExtensionOID.SUBJECT_ALTERNATIVE_NAME).value.get_values_for_type(x509.DNSName)
+    except x509.ExtensionNotFound:
+        sans = []
+    cn = [a.value for a in cert.subject.get_attributes_for_oid(NameOID.COMMON_NAME)]
+    issuer = [a.value for a in cert.issuer.get_attributes_for_oid(NameOID.ORGANIZATION_NAME)] or \
+        [a.value for a in cert.issuer.get_attributes_for_oid(NameOID.COMMON_NAME)]
+    trusted = True
+    try:  # second handshake with chain verification (hostname checked separately against the configured domains)
+        vctx = ssl.create_default_context()
+        vctx.check_hostname = False
+        _, w2 = await asyncio.wait_for(asyncio.open_connection(host, port, ssl=vctx, server_hostname=sni or None), timeout)
+        w2.close()
+    except ssl.SSLCertVerificationError:
+        trusted = False
+    except Exception:  # noqa: BLE001
+        trusted = None
+    not_after = cert.not_valid_after_utc.astimezone(timezone.utc)
+    return {"subject": cn[0] if cn else "", "sans": sans[:50], "issuer": issuer[0] if issuer else "",
+            "not_before": cert.not_valid_before_utc.isoformat(), "not_after": not_after.isoformat(),
+            "days": int((not_after.timestamp() - time.time()) // 86400), "trusted": trusted,
+            "self_signed": cert.issuer == cert.subject}
 
 
 # ------------------------------------------------------------------ SNMP (SFOS-FIREWALL-MIB, 1.3.6.1.4.1.2604.5)
