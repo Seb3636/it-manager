@@ -126,6 +126,32 @@ export const SECTIONS = [
     requirements: ['Linux: python3 auf dem Host', 'Windows: OpenSSH-Server, PowerShell 5.1+'],
   },
   {
+    id: 'hyperv', group: 'Hosts', title: 'Hyper-V (Windows-Hosts)',
+    summary: 'Auf Windows-Hosts mit Hyper-V-Rolle erscheint der Reiter „Hyper-V“. Abfrage per PowerShell (Hyper-V-Modul) über den vorhandenen Kanal (Agent oder SSH); Host-Snapshots des Agents bleiben unverändert.',
+    facts: [
+      ['Erkennung', 'alle 6 h: Dienst vmms vorhanden und Modul Hyper-V verfügbar (nur Hosts, die Befehle annehmen – nicht bei Nur-Monitoring)'],
+      ['Abfrage', 'jede Minute: Get-VMHost, Get-VM, Get-VMNetworkAdapter, Get-VMHardDiskDrive + Get-VHD, Get-VMSnapshot, Get-VMReplication, Get-VMSwitch'],
+      ['Aktionen (Operator)', 'Start-VM, Stop-VM (Herunterfahren über Integrationsdienste), Restart-VM, Save-VM, Suspend-VM/Resume-VM, Stop-VM -TurnOff – mit Rückfrage, im Audit-Log'],
+      ['Alarme', 'Replikation nicht „Normal“, Prüfpunkt älter als 7 Tage (einstellbar)'],
+    ],
+    tables: [{ title: 'Abgefragte Werte', cols: Q, rows: [
+      ['Host: logische Prozessoren, RAM gesamt/frei, VM-/VHD-Pfad, NUMA-Spanning, Live-Migration', 'Get-VMHost, Win32_OperatingSystem', 'Kennzahlen, Host-Karte'],
+      ['VM: Zustand, Status, CPU-%, vCPUs, RAM zugewiesen/Bedarf/Start, dynamisch, Laufzeit, Generation, Version, Heartbeat', 'Get-VM', 'VM-Tabelle'],
+      ['VM: IPv4-Adressen, verbundene Switches', 'Get-VMNetworkAdapter', 'VM-Tabelle'],
+      ['VM: virtuelle Disks mit Pfad, Größe und belegtem Platz', 'Get-VMHardDiskDrive, Get-VHD', 'Details'],
+      ['VM: Anzahl und Alter der Prüfpunkte', 'Get-VMSnapshot', 'Hinweis, Alarm'],
+      ['VM: Replikation (Modus, Partner, Zustand, Health, letzte Replikation)', 'Get-VMReplication', 'Alarm'],
+      ['VM: automatische Start-/Stopp-Aktion, Notizen', 'Get-VM', 'Details'],
+      ['Virtuelle Switches: Typ, Netzwerkkarte, Host-Zugang', 'Get-VMSwitch', 'Host-Karte'],
+    ] }],
+    possible: [
+      ['Leistungszähler je VM (Disk-IO, Netz)', 'Get-Counter „Hyper-V Virtual Storage Device“ / „Hyper-V Virtual Network Adapter“', 'Verlauf je VM'],
+      ['Integrationsdienste-Version', 'Get-VMIntegrationService', 'veraltete Integrationsdienste erkennen'],
+      ['Prüfpunkt anlegen/löschen', 'Checkpoint-VM / Remove-VMSnapshot', 'Wartung (bewusst nicht eingebaut)'],
+      ['Failover-Cluster', 'Get-ClusterNode, Get-ClusterGroup', 'Cluster-Hosts'],
+    ],
+  },
+  {
     id: 'desktop', group: 'Hosts', title: 'Fernsteuerung (RDP/VNC)',
     summary: 'Desktop eines Hosts im Browser über Apache Guacamole. guacd läuft als Zusatzcontainer in einem internen Netz ohne Internet- und LAN-Zugang; er erreicht Hosts nur über einen Relay im IT-Manager, der pro Sitzung geöffnet wird und ausschließlich Verbindungen von guacd annimmt.',
     facts: [

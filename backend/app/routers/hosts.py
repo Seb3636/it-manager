@@ -795,3 +795,53 @@ async def desktop_ws(ws: WebSocket, hid: int):
             pass
         mins = (datetime.now(timezone.utc) - started).total_seconds() / 60
         audit(user, "desktop_closed", h.name, f"{mins:.0f} min")
+
+
+# ------------------------------------------------------------------ Hyper-V (Windows hosts with the role installed)
+@router.get("/hosts/{hid}/hyperv")
+def get_hyperv(hid: int, db: Session = Depends(get_db), _=Depends(current_user)):
+    h = _host(db, hid)
+    return h.hyperv or {}
+
+
+@router.post("/hosts/{hid}/hyperv/refresh")
+async def refresh_hyperv(hid: int, db: Session = Depends(get_db), _=Depends(require("operator"))):
+    from ..services import hyperv
+    h = _host(db, hid)
+    db.expunge(h)
+    if not hyperv.usable(h):
+        raise HTTPException(400, "Host nicht erreichbar oder Befehle nicht erlaubt (Nur-Monitoring/Freigabe)")
+    if not await hyperv.detect(h):
+        raise HTTPException(400, "Hyper-V ist auf diesem Host nicht installiert")
+    await hyperv.collect(h)
+    with session() as s2:
+        return s2.get(Host, hid).hyperv or {}
+
+
+class HyperVActionIn(BaseModel):
+    vm_id: str
+    action: str
+
+
+@router.post("/hosts/{hid}/hyperv/action")
+async def hyperv_action(hid: int, data: HyperVActionIn, db: Session = Depends(get_db), user=Depends(require("operator"))):
+    from ..services import hyperv
+    h = _host(db, hid)
+    db.expunge(h)
+    vms = (((h.hyperv or {}).get("data") or {}).get("vms")) or []
+    vm = next((v for v in vms if v.get("id") == data.vm_id), None)
+    if not vm:
+        raise HTTPException(404, "VM nicht gefunden")
+    if not hyperv.usable(h):
+        raise HTTPException(400, "Host nicht erreichbar oder Befehle nicht erlaubt")
+    audit(user, f"hyperv_{data.action}", f"{h.name}/{vm['name']}")
+    try:
+        msg = await hyperv.vm_action(h, data.vm_id, data.action)
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(400, f"Hyper-V: {e}") from e
+
+    async def later():
+        await asyncio.sleep(3)
+        await hyperv.collect(h)
+    asyncio.create_task(later())
+    return {"ok": True, "message": msg}

@@ -73,6 +73,15 @@ def _agent_connected(host_id: int) -> bool:
     return is_connected(host_id)
 
 
+def _hv_summary(h: Host) -> dict | None:
+    hv = h.hyperv or {}
+    if not hv.get("installed"):
+        return None
+    vms = ((hv.get("data") or {}).get("vms")) or []
+    return {"installed": True, "vms": len(vms), "running": sum(1 for v in vms if v.get("state") == "Running"),
+            "error": hv.get("error")}
+
+
 def host_summary(h: Host) -> dict:
     s = h.snapshot or {}
     disks = s.get("disks") or []
@@ -82,7 +91,8 @@ def host_summary(h: Host) -> dict:
         "monitor_mode": h.monitor_mode, "last_seen": h.last_seen, "last_error": h.last_error,
         "platform": h.platform or "linux", "transport": h.transport or "ssh",
         "agent_connected": _agent_connected(h.id), "proxmox": _pve_summary(h.id), "linked": _linked(h.id),
-        "desktop": {"enabled": bool((h.desktop or {}).get("enabled")), "protocol": (h.desktop or {}).get("protocol")}, "approved": h.approved is not False, "monitor_only": bool(h.monitor_only),
+        "desktop": {"enabled": bool((h.desktop or {}).get("enabled")), "protocol": (h.desktop or {}).get("protocol")},
+        "hyperv": _hv_summary(h), "approved": h.approved is not False, "monitor_only": bool(h.monitor_only),
         "os": s.get("os"), "cpu": s.get("cpu"), "mem": (s.get("mem") or {}).get("percent"),
         "disk": max((d["percent"] for d in disks), default=None), "load": (s.get("load") or [None])[0],
         "uptime": s.get("uptime"), "net": s.get("net"),

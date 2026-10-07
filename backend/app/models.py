@@ -80,6 +80,7 @@ class Host(Base):
     snapshot: Mapped[dict] = mapped_column(JSON, default=dict)
     created: Mapped[datetime] = mapped_column(TS(), default=utcnow)
     desktop: Mapped[dict | None] = mapped_column(JSON)  # remote desktop settings (protocol, port, user, …)
+    hyperv: Mapped[dict | None] = mapped_column(JSON)  # Hyper-V role: {installed, checked, ts, data, error}
     desktop_secrets: Mapped[str | None] = mapped_column(Text)  # encrypted json: {"password": …} if saved
     credential: Mapped[Credential | None] = relationship(lazy="joined")
 

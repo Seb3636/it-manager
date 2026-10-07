@@ -15,6 +15,7 @@ import ProxmoxView from '../components/ProxmoxView.vue'
 import UnifiView from '../components/UnifiView.vue'
 import DeviceForm from '../components/DeviceForm.vue'
 import RemoteDesktop from '../components/RemoteDesktop.vue'
+import HyperVView from '../components/HyperVView.vue'
 import DesktopSettings from '../components/DesktopSettings.vue'
 import { can, showRun, store, toast } from '../store'
 import { ago, bytes, duration, fmtValue, rate } from '../utils'
@@ -265,6 +266,7 @@ const histUptime = computed(() => checkHist.value.length ? Math.round(checkHist.
 
 const tabs = computed(() => [
   ['overview', 'Übersicht'], ...(pve.value ? [['proxmox', 'Proxmox']] : []),
+  ...(host.value?.hyperv?.installed ? [['hyperv', `Hyper-V (${host.value.hyperv.running}/${host.value.hyperv.vms})`]] : []),
   ...unifis.value.map(u => [`unifi${u.id}`, unifis.value.length > 1 ? `UniFi · ${u.unifi?.site || u.name}` : 'UniFi']), ['checks', `Checks${checkRows.value.length ? ` (${checkRows.value.length})` : ''}`],
   ...(hasDocker.value ? [['docker', `Docker (${containers.value.length})`]] : []),
   ...(can('operator') ? [['services', 'Dienste'], ['logs', isWin.value ? 'Ereignisanzeige' : 'Logs'], ['updates', 'Updates'],
@@ -554,6 +556,7 @@ const tabs = computed(() => [
 
     <!-- TERMINAL -->
     <template v-if="tab === 'terminal'"><Terminal :host-id="id" /></template>
+    <HyperVView v-if="tab === 'hyperv'" :host="host" />
     <RemoteDesktop v-if="tab === 'desktop' && desk" :key="JSON.stringify(desk)" :host="host" :cfg="desk" @settings="tab = 'settings'" />
 
     <!-- SETTINGS -->

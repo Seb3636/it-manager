@@ -11,7 +11,7 @@ from .mail import route_event
 
 log = logging.getLogger("itm.alerts")
 
-HOST_KINDS = {"cpu", "mem", "disk", "load", "offline", "service", "container", "updates", "reboot"}
+HOST_KINDS = {"cpu", "mem", "disk", "load", "offline", "service", "container", "updates", "reboot", "hv_replication", "hv_checkpoint"}
 LABELS = {
     "cpu": "CPU-Last", "mem": "RAM-Auslastung", "disk": "Festplattenbelegung", "load": "Load",
     "offline": "Host offline", "service": "Fehlgeschlagene Dienste", "container": "Container gestoppt/unhealthy",
@@ -29,6 +29,7 @@ LABELS = {
     "px_disk": "Proxmox-Festplatte meldet Fehler (SMART)", "px_updates": "Proxmox-Updates verfügbar",
     "ui_device": "UniFi-Gerät offline", "ui_firmware": "UniFi-Firmware-Update verfügbar",
     "fb_wan": "FRITZ!Box: Internet getrennt", "fb_update": "FRITZ!OS-Update verfügbar",
+    "hv_replication": "Hyper-V-Replikation gestört", "hv_checkpoint": "Hyper-V-Prüfpunkt zu alt",
     "ups_power": "USV im Batteriebetrieb", "ups_battery": "USV-Batterie: niedrig, Fehler oder Austausch nötig",
     "ups_load": "USV-Last hoch", "ups_runtime": "USV-Restlaufzeit niedrig",
     "backup_failed": "Backup fehlgeschlagen",
@@ -46,6 +47,32 @@ def _applies(rule: AlertRule, host: Host) -> bool:
     return True
 
 
+def _hyperv_checks(rule: AlertRule, host: Host) -> list[tuple[str, str | None]]:
+    hv = host.hyperv or {}
+    vms = ((hv.get("data") or {}).get("vms")) or []
+    if not hv.get("installed") or not vms:
+        return []
+    out = []
+    if rule.kind == "hv_replication":
+        for v in vms:
+            rep = v.get("replication") or {}
+            if rep:
+                bad = rep.get("health") not in ("Normal", "", None) or rep.get("state") in ("Error", "Critical", "Suspended")
+                out.append((f"hvrep:{v['id']}", f"{host.name}: Replikation von VM {v['name']} {rep.get('health')}/{rep.get('state')}"
+                            if bad else None))
+    elif rule.kind == "hv_checkpoint":
+        now = datetime.now(timezone.utc)
+        for v in vms:
+            ts = v.get("oldest_checkpoint")
+            if not ts:
+                out.append((f"hvcp:{v['id']}", None))
+                continue
+            age = (now - datetime.fromisoformat(ts.replace("Z", "+00:00"))).days
+            out.append((f"hvcp:{v['id']}", f"{host.name}: VM {v['name']} hat {v.get('checkpoints')} Prüfpunkt(e), ältester {age} Tage "
+                        f"(Schwelle {rule.threshold:g})" if age >= rule.threshold else None))
+    return out
+
+
 def _host_checks(rule: AlertRule, host: Host) -> list[tuple[str, str | None]]:
     """Returns list of (key-suffix, message or None if ok)."""
     s = host.snapshot or {}
@@ -53,6 +80,8 @@ def _host_checks(rule: AlertRule, host: Host) -> list[tuple[str, str | None]]:
     if rule.kind == "offline":
         return [("", f"{host.name} ist offline" + (f": {host.last_error}" if host.last_error else ""))
                 if host.status == "offline" else ("", None)]
+    if rule.kind.startswith("hv_"):
+        return _hyperv_checks(rule, host)
     if host.status != "online" or not s:
         return []
     if rule.kind == "cpu":
