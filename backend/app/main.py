@@ -20,6 +20,7 @@ from .routers import (agent, alerts, auth, backups, branding, catalog, certs, ch
                       push, scripts, system, users, widget)
 from .security import hash_password
 from .ws import hub
+from . import selfcheck
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 logging.getLogger("apscheduler").setLevel(logging.WARNING)
@@ -130,6 +131,8 @@ async def lifespan(app: FastAPI):
     await resume_orphans()
     from .services.backup import mark_interrupted
     mark_interrupted()
+    selfcheck.report_previous()
+    selfcheck.start()
     yield
     watchdog.cancel()
     scheduler.scheduler.shutdown(wait=False)
@@ -148,7 +151,7 @@ async def unhandled(request: Request, exc: Exception):
 
 
 @app.get("/api/health")
-def health():
+async def health():  # async on purpose: answers only while the event loop is alive (used by the watchdog)
     return {"ok": True, "boot": BOOT_ID}
 
 
