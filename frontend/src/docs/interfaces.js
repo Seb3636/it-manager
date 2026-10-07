@@ -401,8 +401,13 @@ export const SECTIONS = [
       ['Schreibzugriffe', 'keine'],
     ],
     requirements: ['UniFi Network → Einstellungen → Control Plane → Integrationen: API-Key erstellen'],
-    tables: [{ title: 'Abgefragte Endpunkte', cols: Q, rows: [
+    tables: [{ title: 'UniFi-Geräte als Netzwerkgeräte', cols: ['Was', 'Wie', 'Verwendung'], rows: [
+      ['Übernehmen', 'Reiter Geräte im Controller: „Übernehmen“ / „Alle übernehmen“ oder Netzwerkgerät mit Überwachung „Über UniFi-Controller“', 'eigener Eintrag in der Netzwerkliste, Port-Zuordnung, Alarme'],
+      ['Daten', 'aus dem letzten Controller-Abbild (MAC als Schlüssel), kein eigener Verkehr zum Gerät', 'Status, Ports (Link, Speed, PoE), Clients, Firmware, CPU/RAM, Uplink'],
+      ['Veraltet', 'Controller-Daten älter als 10 min', 'Gerät gilt als nicht erreichbar'],
+    ] }, { title: 'Abgefragte Endpunkte', cols: Q, rows: [
       ['Info', 'GET /v1/info', 'Network-Version, Prefix-Erkennung'],
+      ['Version ohne Anmeldung', 'GET /proxy/network/status bzw. /status', 'Fehlerdiagnose: Version < 9.0 oder falsche Adresse'],
       ['Sites', 'GET /v1/sites', 'Site-Auswahl'],
       ['Geräte', 'GET /v1/sites/{site}/devices', 'Name, Modell, MAC, IP, Zustand, Funktionen'],
       ['Gerätedetails', 'GET /v1/sites/{site}/devices/{id}', 'Firmware, Update verfügbar, Uplink-Gerät, Ports (Status, Speed, Stecker, PoE), Funkmodule (Band, Standard, Kanal, Breite)'],

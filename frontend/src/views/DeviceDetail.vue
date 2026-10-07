@@ -62,6 +62,8 @@ function linkSaved(r) { links.value = r; editLink.value = null }
 watch(hours, loadHistory)
 watch(selected, loadHistory)
 const isPing = computed(() => dev.value?.method === 'ping')
+const isUnifi = computed(() => dev.value?.method === 'unifi')
+const ud = computed(() => snap.value.unifi_dev || null)
 const pingInfo = computed(() => snap.value.ping || {})
 watch(tab, t => router.replace({ query: { tab: t } }))
 watch(() => store.netdevs[props.id]?.last_seen, (n, o) => { if (o && n !== o) load() })
@@ -180,7 +182,7 @@ const macs = computed(() => (snap.value.macs || []).filter(m => !macFilter.value
       <span class="muted mono small">{{ dev.address }}</span>
       <Tag v-for="t in dev.tags" :key="t" :name="t" />
       <div class="spacer"></div>
-      <span class="muted small">{{ isPing ? 'Ping' : 'SNMP' }} · alle {{ dev.interval }} s · {{ ago(dev.last_seen) }}</span>
+      <span class="muted small">{{ isPing ? 'Ping' : isUnifi ? 'über UniFi-Controller' : 'SNMP' }} · alle {{ dev.interval }} s · {{ ago(dev.last_seen) }}</span>
       <RefreshButton v-if="can('operator')" :action="pollNow" title="Gerät jetzt abfragen" />
       <button v-if="can('admin')" @click="editing = true">✎ Bearbeiten</button>
     </div>
@@ -223,11 +225,27 @@ const macs = computed(() => (snap.value.macs || []).filter(m => !macFilter.value
     </template>
 
     <template v-else>
+    <div v-if="isUnifi && ud" class="card mb">
+      <div class="row"><h2 style="margin:0">UniFi</h2><span class="badge" :class="ud.online ? 'ok' : 'crit'">{{ ud.state }}</span>
+        <span class="muted small">verwaltet von <router-link :to="`/network/${ud.controller.id}`">{{ ud.controller.name }}</router-link>{{ ud.site ? ` · Site ${ud.site}` : '' }}
+          · Controller-Daten {{ ud.data_age }} s alt</span></div>
+      <div class="grid g4 mt">
+        <div><div class="muted small">Modell / Firmware</div>{{ ud.model }} · {{ ud.firmware || '–' }}
+          <span v-if="ud.firmware_updatable" class="badge warn small">Update</span></div>
+        <div><div class="muted small">Clients</div>{{ ud.clients ?? 0 }}</div>
+        <div><div class="muted small">CPU / RAM</div>{{ ud.cpu ?? '–' }} % / {{ ud.mem ?? '–' }} %</div>
+        <div><div class="muted small">Uplink</div>{{ ud.uplink_name ? `${ud.uplink_name} · ` : '' }}↓ {{ rate(ud.rx_bps != null ? ud.rx_bps / 8 : null) }} ↑ {{ rate(ud.tx_bps != null ? ud.tx_bps / 8 : null) }}</div>
+      </div>
+      <div v-if="(ud.radios || []).length" class="row small mt"><span v-for="r in ud.radios" :key="r.band" class="badge">{{ r.band }} GHz · Kanal {{ r.channel }} · {{ r.width }} MHz · {{ r.standard }}</span></div>
+      <p class="hint">Status und Ports kommen vom UniFi-Controller – das Gerät selbst wird nicht abgefragt.</p>
+    </div>
     <div class="grid g4 mb">
       <div class="card stat"><div class="label">Ports aktiv</div><div class="value">{{ dev.ports_up }}<span class="muted" style="font-size:16px"> / {{ dev.ports_total }}</span></div>
         <div class="sub">{{ dev.ports_admin_down }} deaktiviert</div></div>
-      <div class="card stat"><div class="label">Traffic gesamt</div><div class="value" style="font-size:18px">↓ {{ rate(dev.in_rate) }}</div><div class="sub">↑ {{ rate(dev.out_rate) }}</div></div>
-      <div class="card stat"><div class="label">VLANs</div><div class="value">{{ dev.vlans }}</div><div class="sub">{{ snap.mac_total ?? 0 }} MAC-Adressen gelernt</div></div>
+      <div v-if="isUnifi" class="card stat"><div class="label">Uplink-Traffic</div><div class="value" style="font-size:18px">↓ {{ rate(ud?.rx_bps != null ? ud.rx_bps / 8 : null) }}</div><div class="sub">↑ {{ rate(ud?.tx_bps != null ? ud.tx_bps / 8 : null) }}</div></div>
+      <div v-else class="card stat"><div class="label">Traffic gesamt</div><div class="value" style="font-size:18px">↓ {{ rate(dev.in_rate) }}</div><div class="sub">↑ {{ rate(dev.out_rate) }}</div></div>
+      <div v-if="isUnifi" class="card stat"><div class="label">Clients</div><div class="value">{{ ud?.clients ?? 0 }}</div><div class="sub">{{ ud?.model }}</div></div>
+      <div v-else class="card stat"><div class="label">VLANs</div><div class="value">{{ dev.vlans }}</div><div class="sub">{{ snap.mac_total ?? 0 }} MAC-Adressen gelernt</div></div>
       <div class="card stat"><div class="label">Uptime</div><div class="value" style="font-size:20px">{{ duration(sys.uptime) }}</div>
         <div class="sub" :title="sys.descr">{{ sys.name }}</div></div>
     </div>
@@ -313,9 +331,11 @@ const macs = computed(() => (snap.value.macs || []).filter(m => !macFilter.value
 
     <div class="tabs">
       <button :class="{ active: tab === 'ports' }" @click="tab = 'ports'">Portliste</button>
+      <template v-if="!isUnifi">
       <button :class="{ active: tab === 'vlans' }" @click="tab = 'vlans'">VLANs ({{ vlans.length }})</button>
       <button :class="{ active: tab === 'lldp' }" @click="tab = 'lldp'">Nachbarn ({{ (snap.neighbours || []).length }})</button>
       <button :class="{ active: tab === 'macs' }" @click="tab = 'macs'">MAC-Tabelle ({{ snap.mac_total ?? 0 }})</button>
+      </template>
       <button :class="{ active: tab === 'info' }" @click="tab = 'info'">System &amp; Diagnose</button>
       <button v-if="can('admin')" :class="{ active: tab === 'settings' }" @click="tab = 'settings'">Einstellungen</button>
     </div>

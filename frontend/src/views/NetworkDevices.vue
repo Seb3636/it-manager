@@ -72,7 +72,7 @@ async function findMac() {
         <td><strong>{{ d.name }}</strong><div class="muted small">{{ d.sys_name || '' }}</div>
           <Tag v-for="t in d.tags" :key="t" :name="t" /></td>
         <td class="nowrap"><span :title="d.kind_label">{{ DEVICE_ICONS[d.kind] }}</span> {{ d.kind_label }}
-          <span class="badge small" style="margin-left:4px">{{ d.method === 'ping' ? 'Ping' : 'SNMP' }}</span>
+          <span class="badge small" style="margin-left:4px">{{ { ping: 'Ping', unifi: 'UniFi' }[d.method] || 'SNMP' }}</span>
           <span v-if="d.paused" class="badge warn small">pausiert</span>
           <span v-if="d.snmp_blocked" class="badge crit small" :title="d.snmp_blocked">SNMP gestoppt</span>
           <span v-if="d.probe" class="badge small" :title="`Abfrage über den Agent von ${d.probe}`">⇢ {{ d.probe }}</span>

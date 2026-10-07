@@ -3,7 +3,7 @@ import Tag from './Tag.vue'
 import RefreshButton from './RefreshButton.vue'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { get, post } from '../api'
-import { can, on } from '../store'
+import { can, on, toast } from '../store'
 import { ago, duration, ms } from '../utils'
 import Bar from './Bar.vue'
 
@@ -14,6 +14,19 @@ const ui = computed(() => props.dev.snapshot?.unifi || {})
 const api = computed(() => ui.value.api || {})
 const sum = computed(() => props.dev.unifi || {})
 const urlNote = computed(() => props.dev.snapshot?.unifi?.api?.url_note)
+// UniFi devices as network devices (port mapping, own entry in the network list; data stays from the controller)
+const linked = ref({})
+async function loadLinked() {
+  const ctrl = (await get('/network/unifi-devices', { silent: true }).catch(() => [])).find(c => c.id === props.dev.id)
+  linked.value = Object.fromEntries((ctrl?.devices || []).filter(d => d.linked).map(d => [d.mac, d.linked]))
+}
+onMounted(loadLinked)
+const unlinked = computed(() => (api.value.devices || []).filter(d => d.mac && !linked.value[(d.mac || '').toLowerCase()]))
+async function importDevices(list) {
+  const r = await post('/network/unifi-import', { ctrl_id: props.dev.id, macs: list.map(d => d.mac) })
+  toast(`${r.created} Gerät(e) als Netzwerkgerät übernommen`, 'success')
+  loadLinked()
+}
 const tab = ref('devices')
 const filter = ref('')
 const clientFilter = ref('')
@@ -124,9 +137,12 @@ const typeLabel = { WIRELESS: 'WLAN', WIRED: 'LAN', VPN: 'VPN', TELEPORT: 'Telep
     </div>
 
     <template v-if="tab === 'devices'">
-      <input v-model="filter" class="mb" placeholder="Filter: Name, Modell, IP, MAC" style="max-width:280px" />
+      <div class="row mb"><input v-model="filter" placeholder="Filter: Name, Modell, IP, MAC" style="max-width:280px" />
+        <div class="spacer"></div>
+        <button v-if="can('admin') && unlinked.length" class="sm" title="Als Netzwerkgeräte anlegen: Port-Zuordnung, eigene Einträge in der Liste, Alarme – Daten kommen weiter vom Controller"
+          @click="importDevices(unlinked)">Alle als Netzwerkgeräte übernehmen ({{ unlinked.length }})</button></div>
       <div class="table-wrap"><table>
-        <thead><tr><th></th><th>Gerät</th><th>Modell</th><th>IP</th><th>Firmware</th><th style="width:100px">CPU</th><th style="width:100px">RAM</th><th>Uplink ↓/↑</th><th>Clients</th><th>Uptime</th></tr></thead>
+        <thead><tr><th></th><th>Gerät</th><th>Modell</th><th>IP</th><th>Firmware</th><th style="width:100px">CPU</th><th style="width:100px">RAM</th><th>Uplink ↓/↑</th><th>Clients</th><th>Uptime</th><th>Netzwerkgerät</th></tr></thead>
         <tr v-for="d in devices" :key="d.id" class="click" :style="{ opacity: d.online ? 1 : .7 }" @click="selected = selected === d.id ? null : d.id">
           <td><span class="dot" :class="d.online ? 'ok' : 'crit'"></span></td>
           <td><strong>{{ role(d)[1] }} {{ d.name }}</strong><div class="muted small">{{ role(d)[0] }}{{ d.ports_total ? ` · ${d.ports_up}/${d.ports_total} Ports` : '' }}</div></td>
@@ -138,6 +154,9 @@ const typeLabel = { WIRELESS: 'WLAN', WIRED: 'LAN', VPN: 'VPN', TELEPORT: 'Telep
           <td class="mono small nowrap">{{ d.online ? `${bps(d.rx_bps)} / ${bps(d.tx_bps)}` : '–' }}</td>
           <td>{{ d.clients || '–' }}</td>
           <td class="small nowrap">{{ d.online ? duration(d.uptime) : d.state?.toLowerCase() }}</td>
+          <td class="nowrap" @click.stop>
+            <router-link v-if="linked[(d.mac || '').toLowerCase()]" :to="`/network/${linked[(d.mac || '').toLowerCase()].id}`" class="small">→ {{ linked[(d.mac || '').toLowerCase()].name }}</router-link>
+            <button v-else-if="can('admin') && d.mac" class="sm" @click="importDevices([d])">Übernehmen</button></td>
         </tr>
       </table></div>
       <div v-if="sel" class="card mt" style="background:var(--bg)">

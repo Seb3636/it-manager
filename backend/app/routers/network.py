@@ -142,11 +142,28 @@ class DeviceIn(BaseModel):
     fritz_control: bool = False  # allow reboot, WLAN on/off, WPS, WOL … from the UI
     snmp_profile: str = "auto"  # auto | fast | gentle | minimal
     vendor: int | None = None  # SNMP enterprise number of the manufacturer; None = detect from sysObjectID
+    unifi_ctrl_id: int | None = None  # method "unifi": controller device …
+    unifi_mac: str | None = None  # … and the UniFi device's MAC
 
 
 def _apply(d: NetworkDevice, data: DeviceIn):
-    if data.method not in ("snmp", "ping"):
-        raise HTTPException(400, "Methode muss snmp oder ping sein")
+    if data.method not in ("snmp", "ping", "unifi"):
+        raise HTTPException(400, "Methode muss snmp, ping oder unifi sein")
+    if data.method == "unifi":
+        with session() as db:
+            ctrl = db.get(NetworkDevice, data.unifi_ctrl_id) if data.unifi_ctrl_id else None
+            if not ctrl or ctrl.integration != "unifi":
+                raise HTTPException(400, "UniFi-Controller wählen")
+            if not data.unifi_mac or not any((x.get("mac") or "").lower() == data.unifi_mac.lower() for x in network.unifi_devices(ctrl)):
+                raise HTTPException(400, "Gerät im UniFi-Controller nicht gefunden")
+            taken = db.scalar(select(NetworkDevice).where(NetworkDevice.unifi_ctrl_id == ctrl.id,
+                                                          NetworkDevice.unifi_mac == data.unifi_mac.lower(),
+                                                          NetworkDevice.id != (d.id or 0)))
+            if taken:
+                raise HTTPException(400, f"Dieses UniFi-Gerät ist bereits als „{taken.name}“ angelegt")
+        d.unifi_ctrl_id, d.unifi_mac = ctrl.id, data.unifi_mac.lower()
+    else:
+        d.unifi_ctrl_id = d.unifi_mac = None
     if data.kind not in catalog.kinds():
         raise HTTPException(400, "Unbekannter Gerätetyp")
     if data.version not in ("2c", "3"):
@@ -173,7 +190,7 @@ def _apply(d: NetworkDevice, data: DeviceIn):
         d.host_id = data.host_id
     else:
         d.host_id = None
-    d.interval = max(15 if data.method == "ping" else 30, min(data.interval, 3600))
+    d.interval = max(15 if data.method in ("ping", "unifi") else 30, min(data.interval, 3600))
     if data.integration not in (None, "", *network.INTEGRATIONS):
         raise HTTPException(400, "Unbekannte Integration")
     d.integration = data.integration or None
@@ -495,6 +512,51 @@ async def fritzbox_action(did: int, data: FritzActionIn, db: Session = Depends(g
     if data.action not in ("reboot", "update"):
         asyncio.create_task(_repoll_later(did))
     return {"ok": True, "message": msg}
+
+
+@router.get("/unifi-devices")
+def unifi_device_list(db: Session = Depends(get_db), _=Depends(current_user)):
+    """UniFi controllers with their devices and – if already present – the matching network device."""
+    linked = {(d.unifi_ctrl_id, d.unifi_mac): {"id": d.id, "name": d.name}
+              for d in db.scalars(select(NetworkDevice).where(NetworkDevice.unifi_ctrl_id.is_not(None)))}
+    out = []
+    for c in db.scalars(select(NetworkDevice).where(NetworkDevice.integration == "unifi").order_by(NetworkDevice.name)):
+        devs = [{"mac": (x.get("mac") or "").lower(), "name": x.get("name"), "model": x.get("model"), "ip": x.get("ip"),
+                 "online": x.get("online"), "kind": network.unifi_kind(x.get("features")),
+                 "linked": linked.get((c.id, (x.get("mac") or "").lower()))} for x in network.unifi_devices(c)]
+        out.append({"id": c.id, "name": c.name, "host_id": c.host_id, "devices": devs})
+    return out
+
+
+class UnifiImportIn(BaseModel):
+    ctrl_id: int
+    macs: list[str]
+
+
+@router.post("/unifi-import")
+async def unifi_import(data: UnifiImportIn, db: Session = Depends(get_db), user=Depends(require("admin"))):
+    """Create network devices for UniFi devices (status/ports via the controller, no own polling traffic)."""
+    ctrl = _get(db, NetworkDevice, data.ctrl_id)
+    if ctrl.integration != "unifi":
+        raise HTTPException(400, "Kein UniFi-Controller")
+    devs = {(x.get("mac") or "").lower(): x for x in network.unifi_devices(ctrl)}
+    exist = {d.unifi_mac for d in db.scalars(select(NetworkDevice).where(NetworkDevice.unifi_ctrl_id == ctrl.id))}
+    created = []
+    for mac in {m.lower() for m in data.macs}:
+        x = devs.get(mac)
+        if not x or mac in exist:
+            continue
+        nd = NetworkDevice(name=x.get("name") or mac, address=x.get("ip") or "", kind=network.unifi_kind(x.get("features")),
+                           method="unifi", interval=60, unifi_ctrl_id=ctrl.id, unifi_mac=mac, tags=list(ctrl.tags or []),
+                           description=f"{x.get('model') or 'UniFi'} – verwaltet von {ctrl.name}", integration_config={})
+        db.add(nd)
+        db.flush()
+        created.append((nd.id, nd.name, mac))
+    db.commit()
+    for i, name, mac in created:  # audit after commit (its own session must not wait for our write lock)
+        audit(user, "netdev_created", name, f"unifi {mac} via {ctrl.name}")
+        asyncio.create_task(network.poll(i))
+    return {"created": len(created)}
 
 
 @router.get("/snmp-vendors")

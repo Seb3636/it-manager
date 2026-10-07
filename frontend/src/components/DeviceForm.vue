@@ -13,6 +13,15 @@ const d = props.device
 const kinds = ref({})
 const creds = ref([])
 const vendors = ref([])
+const unifiCtrls = ref([]) // controllers with their devices – for method "über UniFi-Controller"
+const unifiChoices = computed(() => (unifiCtrls.value.find(c => c.id === form.value.unifi_ctrl_id)?.devices || [])
+  .filter(x => !x.linked || x.linked.id === d?.id))
+function pickUnifi(mac) {
+  const x = unifiChoices.value.find(v => v.mac === mac)
+  if (!x) return
+  if (!form.value.name) form.value.name = x.name
+  if (!form.value.address && x.ip) form.value.address = x.ip
+}
 const PROFILE_LABEL = { fast: 'schnell', gentle: 'schonend', minimal: 'minimal' }
 const sophosTargets = ref([])
 const testResult = ref(null)
@@ -36,6 +45,7 @@ const form = ref({
   fritz_control: d?.integration === 'fritzbox' && !!d.integration_config?.control,
   snmp_profile: d?.integration_config?.snmp_profile || 'auto',
   vendor: d?.integration_config?.vendor ?? null,
+  unifi_ctrl_id: d?.unifi_ctrl_id ?? null, unifi_mac: d?.unifi_mac ?? null,
   probe_host_id: d?.probe_host_id ?? null,
   host_id: d?.host_id ?? props.presetHost?.id ?? null,
 })
@@ -79,6 +89,7 @@ onMounted(async () => {
   if (!d && props.presetHost && props.preset === 'unifi' && !form.value.unifi_url) form.value.unifi_url = `https://${props.presetHost.address}:8443`
   if (can('operator')) creds.value = await get('/network/credentials')
   vendors.value = await get('/network/snmp-vendors', { silent: true }).catch(() => [])
+  unifiCtrls.value = await get('/network/unifi-devices', { silent: true }).catch(() => [])
   if (!d && creds.value.length) form.value.credential_id = creds.value[0].id
   if (can('admin')) sophosTargets.value = await get('/network/sophos-targets', { silent: true }).catch(() => [])
   if (!d && !sophosTargets.value.length) apiSource.value = 'manual'
@@ -232,7 +243,20 @@ async function save() {
         <div class="row mb">
           <label class="check"><input v-model="form.method" type="radio" value="snmp" /> SNMP{{ isSophos ? ' (empfohlen)' : ' (Ports, VLANs, Traffic)' }}</label>
           <label class="check"><input v-model="form.method" type="radio" value="ping" /> {{ isSophos ? 'Kein SNMP – nur Erreichbarkeit per Ping' : 'Ping (erreichbar, Antwortzeit)' }}</label>
+          <label v-if="!form.integration && unifiCtrls.length" class="check"><input v-model="form.method" type="radio" value="unifi" /> Über UniFi-Controller</label>
         </div>
+        <template v-if="form.method === 'unifi'">
+          <div class="form two">
+            <label class="field"><span>UniFi-Controller</span>
+              <select v-model="form.unifi_ctrl_id" @change="form.unifi_mac = null"><option :value="null">– wählen –</option>
+                <option v-for="c in unifiCtrls" :key="c.id" :value="c.id">{{ c.name }} ({{ c.devices.length }} Geräte)</option></select></label>
+            <label class="field"><span>UniFi-Gerät</span>
+              <select v-model="form.unifi_mac" @change="pickUnifi(form.unifi_mac)"><option :value="null">– wählen –</option>
+                <option v-for="x in unifiChoices" :key="x.mac" :value="x.mac">{{ x.name }} · {{ x.model }} · {{ x.ip || x.mac }}{{ x.online ? '' : ' (offline)' }}</option></select></label>
+          </div>
+          <p class="hint">Status, Ports, Clients, Firmware und Auslastung kommen vom UniFi-Controller – das Gerät selbst wird nicht angesprochen.
+            So lassen sich UniFi-Geräte Switch-Ports zuordnen und erscheinen als eigenes Netzwerkgerät.</p>
+        </template>
         <template v-if="form.method === 'snmp'">
           <label class="field"><span>Hersteller</span>
             <select v-model="form.vendor">
@@ -269,7 +293,7 @@ async function save() {
         </template>
       </fieldset>
 
-      <fieldset class="block">
+      <fieldset v-if="form.method !== 'unifi'" class="block">
         <legend>Abfrage von <span class="muted small">– für Geräte in anderen Netzen (Kunde, Homeoffice, Außenstelle)</span></legend>
         <select v-model="form.probe_host_id">
           <option :value="null">IT-Manager-Server (direkt)</option>
@@ -280,11 +304,11 @@ async function save() {
       </fieldset>
 
       <div class="form two">
-        <label class="field"><span>Abfrageintervall (Sekunden, min. {{ form.method === 'ping' ? 15 : 30 }})</span><input v-model.number="form.interval" type="number" /></label>
+        <label class="field"><span>Abfrageintervall (Sekunden, min. {{ form.method === 'snmp' ? 30 : 15 }})</span><input v-model.number="form.interval" type="number" /></label>
         <label class="field"><span>Beschreibung / Standort</span><input v-model="form.description" /></label>
       </div>
       <div class="row">
-        <button type="button" :disabled="busy === 'test'" @click="test"><span v-if="busy === 'test'" class="spin"></span>Verbindung testen</button>
+        <button v-if="form.method !== 'unifi'" type="button" :disabled="busy === 'test'" @click="test"><span v-if="busy === 'test'" class="spin"></span>Verbindung testen</button>
         <span v-if="testResult" class="badge ok">✓ {{ testResult.name || 'erreichbar' }}</span>
       </div>
       <p v-if="testResult" class="hint">{{ testResult.descr }}</p>

@@ -80,6 +80,9 @@ def device_summary(d: NetworkDevice) -> dict:
         "id": d.id, "name": d.name, "address": d.address, "status": d.status, "tags": d.tags or [],
         "kind": d.kind or "switch", "kind_label": catalog.kind_label(d.kind or "switch"), "method": d.method or "snmp",
         "paused": bool(d.paused), "snmp_blocked": d.snmp_blocked,
+        "unifi_ctrl_id": d.unifi_ctrl_id, "unifi_mac": d.unifi_mac,
+        "unifi_dev": {k: (s.get("unifi_dev") or {}).get(k) for k in ("clients", "firmware_updatable", "model", "controller")}
+        if s.get("unifi_dev") else None,
         "last_seen": d.last_seen, "last_error": d.last_error, "version": d.version,
         "sys_name": (s.get("system") or {}).get("name"), "model": (s.get("system") or {}).get("descr", "")[:120],
         "uptime": (s.get("system") or {}).get("uptime"),
@@ -383,7 +386,67 @@ async def _collect_sophos(d: NetworkDevice, prev: dict, base: dict, real: Networ
     return out
 
 
+UNIFI_KIND = (("accessPoint", "ap"), ("gateway", "router"), ("switching", "switch"))
+UNIFI_POE = {"UP": "liefert", "DOWN": "aus", "DISABLED": "aus", "FAULT": "Fehler"}
+UNIFI_STALE = 600  # controller data older than this is not trusted for status
+
+
+def unifi_kind(features: list | None) -> str:
+    f = set(features or [])
+    return next((k for feat, k in UNIFI_KIND if feat in f), "other")
+
+
+def unifi_devices(ctrl: NetworkDevice) -> list[dict]:
+    return ((((ctrl.snapshot or {}).get("unifi") or {}).get("api") or {}).get("devices")) or []
+
+
+def _unifi_ports(dev: dict) -> list[dict]:
+    out = []
+    for p in dev.get("ports") or []:
+        idx = p.get("idx")
+        if idx is None:
+            continue
+        up = (p.get("state") or "").upper() == "UP"
+        out.append({"index": int(idx), "name": f"Port {idx}", "descr": p.get("connector") or "", "alias": "", "type": 6,
+                    "mtu": None, "mac": "", "speed": p.get("speed") if up else None, "admin": "up", "oper": "up" if up else "down",
+                    "duplex": None, "last_change": None, "in_errors": 0, "out_errors": 0, "in_discards": 0,
+                    "in_rate": None, "out_rate": None, "err_delta": None, "physical": True, "lag": False, "unit": None,
+                    "pvid": None, "untagged": [], "tagged": [], "lldp": None, "macs": 0, "mac_list": [],
+                    "poe": UNIFI_POE.get((p.get("poe") or "").upper()) if p.get("poe") else None,
+                    "max_speed": p.get("max_speed")})
+    return out
+
+
+async def _collect_unifi(d: NetworkDevice) -> dict:
+    """Device managed by a UniFi controller: status and ports come from the controller's last API data (no own traffic)."""
+    with session() as db:
+        ctrl = db.get(NetworkDevice, d.unifi_ctrl_id) if d.unifi_ctrl_id else None
+    if not ctrl or ctrl.integration != "unifi":
+        raise OSError("UniFi-Controller nicht gefunden")
+    api = (((ctrl.snapshot or {}).get("unifi") or {}).get("api")) or {}
+    if not api:
+        raise OSError(f"Noch keine Daten vom UniFi-Controller {ctrl.name}")
+    age = datetime.now(timezone.utc).timestamp() - (api.get("ts") or 0)
+    if age > UNIFI_STALE:
+        raise OSError(f"Daten des UniFi-Controllers {ctrl.name} sind veraltet ({int(age // 60)} min) – Controller prüfen")
+    mac = (d.unifi_mac or "").lower()
+    dev = next((x for x in api.get("devices") or [] if (x.get("mac") or "").lower() == mac), None)
+    if not dev:
+        raise OSError(f"Gerät {d.unifi_mac} ist im UniFi-Controller {ctrl.name} nicht (mehr) vorhanden")
+    if not dev.get("online"):
+        raise OSError(f"Laut UniFi-Controller {ctrl.name}: {dev.get('state') or 'offline'}")
+    names = {x.get("id"): x.get("name") for x in api.get("devices") or []}
+    return {"ts": datetime.now(timezone.utc).timestamp(),
+            "unifi_dev": {**dev, "uplink_name": names.get(dev.get("uplink_device")), "controller": {"id": ctrl.id, "name": ctrl.name},
+                          "site": (api.get("site") or {}).get("name"), "data_age": int(age)},
+            "ports": _unifi_ports(dev),
+            "system": {"name": dev.get("name"), "descr": f"UniFi {dev.get('model') or ''} · Firmware {dev.get('firmware') or '?'}",
+                       "uptime": dev.get("uptime"), "location": "", "contact": "", "object_id": ""}}
+
+
 async def _collect(d: NetworkDevice, prev: dict) -> dict:
+    if (d.method or "snmp") == "unifi":
+        return await _collect_unifi(d)
     real = d
     if d.probe_host_id:
         d = await _probe_view(d)
@@ -436,6 +499,13 @@ async def _collect(d: NetworkDevice, prev: dict) -> dict:
 
 
 def _store_metrics(d: NetworkDevice, snap: dict, now: datetime, db):
+    if "unifi_dev" in snap:
+        u = snap["unifi_dev"]
+        db.add(NetMetric(device_id=d.id, ts=now, cpu=u.get("cpu"), mem=u.get("mem"),
+                         in_rate=(u["rx_bps"] / 8) if u.get("rx_bps") is not None else None,
+                         out_rate=(u["tx_bps"] / 8) if u.get("tx_bps") is not None else None,
+                         ports_up=sum(1 for p in snap.get("ports") or [] if p["oper"] == "up") or None))
+        return
     fw = ((snap.get("sophos") or {}).get("snmp")) or {}
     if d.integration == "proxmox" and (snap.get("proxmox") or {}).get("api"):
         d_tmp = NetworkDevice(snapshot=snap, watched_names=[])
