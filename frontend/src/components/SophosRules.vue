@@ -31,6 +31,29 @@ const natShown = computed(() => {
   return nat.value.filter(r => !t || [r.name, r.description, ...r.src, ...r.dst, ...r.services, r.to_src, r.to_dst, r.to_service, ...r.in, ...r.out, r.linked_rule]
     .join(' ').toLowerCase().includes(t))
 })
+// consecutive rules of one rule group form a collapsible block (Sophos keeps group members together); collapsed by default
+const expanded = ref(new Set())
+const searching = computed(() => !!q.value.trim() || !!group.value)  // while filtering, matching groups open automatically
+const items = computed(() => {
+  const out = []
+  let cur = null
+  for (const r of shown.value) {
+    if (!r.group) { cur = null; out.push({ kind: 'rule', r }); continue }
+    if (!cur || cur.name !== r.group) {
+      cur = { kind: 'group', name: r.group, key: `${r.group}@${r.pos}`, rules: [] }
+      out.push(cur)
+    }
+    cur.rules.push(r)
+  }
+  return out.flatMap(it => it.kind === 'rule' ? [it]
+    : [it, ...((searching.value || expanded.value.has(it.key)) ? it.rules.map(r => ({ kind: 'rule', r, inGroup: true })) : [])])
+})
+const groupKeys = computed(() => items.value.filter(i => i.kind === 'group').map(i => i.key))
+function toggleGroup(k) { const s = new Set(expanded.value); s.has(k) ? s.delete(k) : s.add(k); expanded.value = s }
+const allOpen = computed(() => groupKeys.value.length && groupKeys.value.every(k => expanded.value.has(k)))
+function toggleAll() { expanded.value = allOpen.value ? new Set() : new Set(groupKeys.value) }
+const groupActions = g => [...new Set(g.rules.map(r => r.action))]
+
 function toggle(k) { const s = new Set(open.value); s.has(k) ? s.delete(k) : s.add(k); open.value = s }
 const actionClass = a => ({ Accept: 'ok', Drop: 'crit', Reject: 'crit' }[a] || '')
 const ACTION = { Accept: 'Erlauben', Drop: 'Verwerfen', Reject: 'Ablehnen' }
@@ -71,14 +94,27 @@ const date = s => s ? new Date(s).toLocaleDateString('de-DE') : '–'
         <select v-model="state" style="width:auto"><option value="">aktiv + inaktiv</option><option value="on">nur aktive</option><option value="off">nur inaktive</option></select>
         <select v-if="groups.length" v-model="group" style="width:auto"><option value="">Alle Gruppen</option><option v-for="g in groups" :key="g">{{ g }}</option></select>
         <span class="muted">{{ shown.length }} von {{ rules.length }} · Reihenfolge = Auswertungsreihenfolge</span>
+        <div class="spacer"></div>
+        <button v-if="groupKeys.length && !searching" class="sm" @click="toggleAll">{{ allOpen ? 'Alle Gruppen einklappen' : 'Alle Gruppen aufklappen' }}</button>
       </div>
       <div class="table-wrap"><table class="rules">
         <thead><tr><th>#</th><th>Regel</th><th>Quelle</th><th>Ziel</th><th>Dienste</th><th>Aktion</th><th>Schutz</th></tr></thead>
-        <template v-for="r in shown" :key="r.pos">
-          <tr class="click" :class="{ off: !r.enabled }" @click="toggle(r.pos)">
+        <template v-for="it in items" :key="it.kind === 'group' ? it.key : it.r.pos">
+          <tr v-if="it.kind === 'group'" class="click group-row" @click="!searching && toggleGroup(it.key)">
+            <td class="muted">{{ searching || expanded.has(it.key) ? '▾' : '▸' }}</td>
+            <td colspan="6"><strong>{{ it.name }}</strong>
+              <span class="muted small"> · {{ it.rules.length }} Regel{{ it.rules.length === 1 ? '' : 'n' }}
+                (#{{ it.rules[0].pos }}{{ it.rules.length > 1 ? `–${it.rules[it.rules.length - 1].pos}` : '' }})
+                · {{ it.rules.filter(r => r.enabled).length }} aktiv</span>
+              <span v-for="a in groupActions(it)" :key="a" class="badge small" :class="actionClass(a)" style="margin-left:6px">{{ ACTION[a] || a }}</span>
+              <span v-for="t in [...new Set(it.rules.map(r => r.type))]" :key="t" class="tag" style="margin-left:4px">{{ t }}</span></td>
+          </tr>
+          <template v-else>
+          <template v-for="r in [it.r]" :key="r.pos">
+          <tr class="click" :class="{ off: !r.enabled, member: it.inGroup }" @click="toggle(r.pos)">
             <td class="muted">{{ r.pos }}</td>
             <td><span class="dot" :class="r.enabled ? 'ok' : ''"></span> <strong>{{ r.name }}</strong>
-              <span class="tag">{{ r.type }}</span><span v-if="r.group" class="tag muted-tag">{{ r.group }}</span>
+              <span class="tag">{{ r.type }}</span>
               <div v-if="r.description" class="muted small">{{ r.description }}</div></td>
             <template v-if="r.type === 'WAF'">
               <td class="small"><span class="tag">WAN</span> <span class="muted">{{ net(r.hosted_address) }}</span></td>
@@ -125,6 +161,8 @@ const date = s => s ? new Date(s).toLocaleDateString('de-DE') : '–'
               <dt>IP-Version</dt><dd>{{ r.ip_family }}</dd>
             </dl>
           </td></tr>
+          </template>
+          </template>
         </template>
         <tr v-if="!shown.length"><td colspan="7" class="empty">{{ rules.length ? 'Keine Regel passt zum Filter' : 'Keine Regeldaten – API-Zugang nötig' }}</td></tr>
       </table></div>
@@ -177,6 +215,8 @@ const date = s => s ? new Date(s).toLocaleDateString('de-DE') : '–'
 .rules tr.off { opacity: .5; }
 .rules tr.detail td { background: var(--bg); border-top: 0; }
 .muted-tag { opacity: .7; }
+.rules tr.group-row td { background: var(--bg3); font-size: 13px; }
+.rules tr.member > td:first-child { border-left: 3px solid var(--accent); }
 .facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 16px; margin: 4px 0; font-size: 13px; }
 .facts dt { color: var(--muted); }
 .facts dd { margin: 0; overflow-wrap: anywhere; }
