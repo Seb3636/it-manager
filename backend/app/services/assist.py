@@ -75,7 +75,8 @@ $ErrorActionPreference = 'Stop'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 $existing = Find-Uvnc
 $have = $null; if ($existing) {{ $have = (Get-Item (Join-Path $existing 'winvnc.exe')).VersionInfo.ProductVersion }}
-if ($have -and ($have -replace ',', '.' -replace ' ', '') -like '{VERSION.rsplit('.', 1)[0]}*') {{
+$hasDe = $existing -and (Test-Path (Join-Path $existing 'languages\winvnclang_de.dll'))
+if ($have -and $hasDe -and ($have -replace ',', '.' -replace ' ', '') -like '{VERSION.rsplit('.', 1)[0]}*') {{
   Write-Output "UltraVNC $have ist bereits installiert – nur Konfiguration wird neu geschrieben"
 }} else {{
 if ([Environment]::Is64BitOperatingSystem) {{ $url = '{x64_url}'; $sha = '{x64_sha}' }} else {{ $url = '{x86_url}'; $sha = '{x86_sha}' }}
@@ -86,8 +87,8 @@ Write-Output "Lade $url"
 Invoke-WebRequest -Uri $url -OutFile $setup -UseBasicParsing -TimeoutSec 300
 $hash = (Get-FileHash $setup -Algorithm SHA256).Hash
 if ($hash -ne $sha) {{ Remove-Item $setup -Force; throw "Prüfsumme stimmt nicht ($hash) – Installation abgebrochen" }}
-Write-Output "Prüfsumme ok, installiere UltraVNC {VERSION} (nur Server-Komponente)"
-$p = Start-Process $setup -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-', '/COMPONENTS="UltraVNC_Server"', '/TASKS="installservice"' -Wait -PassThru
+Write-Output "Prüfsumme ok, installiere UltraVNC {VERSION} (Server + Sprachdateien)"
+$p = Start-Process $setup -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-', '/COMPONENTS="UltraVNC_Server,UltraVNC_Viewer"', '/TASKS="installservice"' -Wait -PassThru
 Remove-Item $setup -Force -ErrorAction SilentlyContinue
 if ($p.ExitCode -ne 0) {{ throw "Installer beendet mit Code $($p.ExitCode)" }}
 }} # end of download/install
@@ -103,6 +104,7 @@ NewMSLogon=0
 DebugMode=0
 path=$dir
 kickrdp=0
+Language=de
 service_commandline=
 DisableTrayIcon=0
 rdpmode=0
@@ -159,9 +161,37 @@ Get-NetFirewallApplicationFilter -ErrorAction SilentlyContinue | Where-Object {{
   Get-NetFirewallRule -ErrorAction SilentlyContinue | Where-Object {{ $_.Direction -eq 'Inbound' }} | Disable-NetFirewallRule -ErrorAction SilentlyContinue
 $problem = Test-UvncConfig
 if ($problem) {{ throw "Konfiguration nicht wirksam ($problem) – Abbruch" }}
+if (-not (Test-Path (Join-Path $dir 'languages\winvnclang_de.dll'))) {{ Write-Output 'Hinweis: deutsche Sprachdatei fehlt – Dialog erscheint auf Englisch' }}
 # the service only runs during a support session
 Set-Service {SERVICE} -StartupType Manual
 Write-Output "UltraVNC eingerichtet ($cfg) – nur lokal erreichbar, Bestätigung bei jeder Verbindung, geprüft"
+"""
+
+
+LOGO_TMP = r"C:\ProgramData\ITManager\assist_logo.png"
+
+
+def logo_script() -> str:
+    """Convert the transferred brand logo into mylogo.bmp shown in the accept dialog (64x64, dialog background)."""
+    return _FIND_DIR + rf"""
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Drawing
+$dir = Find-Uvnc
+if (-not $dir) {{ throw 'UltraVNC nicht gefunden' }}
+$src = [System.Drawing.Image]::FromFile('{LOGO_TMP}')
+$size = 64
+$bmp = New-Object System.Drawing.Bitmap($size, $size, [System.Drawing.Imaging.PixelFormat]::Format24bppRgb)
+$g = [System.Drawing.Graphics]::FromImage($bmp)
+$g.Clear([System.Drawing.SystemColors]::Control)
+$g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+$scale = [Math]::Min($size / $src.Width, $size / $src.Height)
+$w = [int]($src.Width * $scale); $h = [int]($src.Height * $scale)
+$g.DrawImage($src, [int](($size - $w) / 2), [int](($size - $h) / 2), $w, $h)
+$g.Dispose(); $src.Dispose()
+$bmp.Save((Join-Path $dir 'mylogo.bmp'), [System.Drawing.Imaging.ImageFormat]::Bmp)
+$bmp.Dispose()
+Remove-Item '{LOGO_TMP}' -Force -ErrorAction SilentlyContinue
+Write-Output 'Logo für den Bestätigungsdialog gesetzt'
 """
 
 

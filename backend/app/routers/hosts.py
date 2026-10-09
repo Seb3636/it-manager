@@ -1,5 +1,6 @@
 import asyncio
 import json
+import logging
 import re
 import shlex
 from datetime import datetime, timedelta, timezone
@@ -18,6 +19,7 @@ from ..services import monitor
 from ..services.runner import busy_hosts, execute
 from ..sshutil import SSHError, connect, generate_keypair, run
 
+log = logging.getLogger("itm.hosts")
 router = APIRouter(prefix="/api", tags=["hosts"])
 NAME_RE = re.compile(r"^[A-Za-z0-9_.@:$-]+$")
 
@@ -912,7 +914,8 @@ async def assist_install(hid: int, db: Session = Depends(get_db), user=Depends(r
     h = _assist_host(db, hid)
     pw = assist.new_password()
     name = branding().get("name") or "Der IT-Support"
-    msg = f"{name} möchte sich mit Ihrem Bildschirm verbinden, um Ihnen zu helfen. Zulassen?"
+    # the German dialog adds „Wollen Sie die Verbindung zulassen?“ itself; the text field holds ~4 short lines
+    msg = f"{name} möchte Ihren Bildschirm sehen und steuern, um Ihnen zu helfen."
     audit(user, "assist_install", h.name, f"UltraVNC {assist.VERSION}")
     r = await windows.run_ps(h, assist.install_script(pw, msg), timeout=900)
     out = (str(r.stdout or "") + "\n" + str(r.stderr or "")).strip()
@@ -925,12 +928,29 @@ async def assist_install(hid: int, db: Session = Depends(get_db), user=Depends(r
         info = {}
     if not info.get("installed"):
         raise HTTPException(400, f"UltraVNC nach der Installation nicht gefunden: {out[-300:]}")
+    await _assist_logo(h)
     _assist_store(hid, {"installed": True, "version": info.get("version"), "dir": info.get("dir"), "config": info.get("config"),
                         "config_problem": info.get("config_problem"), "service": info.get("service"),
                         "installed_at": datetime.now(timezone.utc).isoformat()}, password=pw)
     if info.get("config_problem"):
         raise HTTPException(400, f"Installiert, aber Konfiguration unsicher: {info['config_problem']}")
     return {"ok": True, "message": out.splitlines()[-1] if out else "installiert"}
+
+
+async def _assist_logo(h: Host):
+    """Brand logo in the accept dialog (optional – a failure only means the default UltraVNC logo stays)."""
+    from ..routers.branding import BRANDING_DIR, branding
+    from ..services import agentlink, assist, windows
+    name = next((branding()["files"].get(k) for k in ("logo", "logo_dark") if branding()["files"].get(k)
+                 and branding()["files"][k].rsplit(".", 1)[-1].lower() in ("png", "jpg", "gif", "bmp")), None)
+    if not name:
+        return
+    try:
+        conn = agentlink.get_connection(h)
+        await conn.write_file(assist.LOGO_TMP, (BRANDING_DIR / name).read_bytes())
+        await windows.run_ps(h, assist.logo_script(), timeout=60)
+    except Exception as e:  # noqa: BLE001
+        log.info("Assistenz-Logo für %s: %s", h.name, e)
 
 
 @router.post("/hosts/{hid}/assist/uninstall")
