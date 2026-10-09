@@ -164,6 +164,8 @@ export const SECTIONS = [
       ['Tastatur', 'Server-Layout einstellbar (Standard de-de-qwertz), Strg+Alt+Entf-Button'],
       ['Zwischenablage', 'Text in beide Richtungen (UTF-8)'],
       ['Windows', '„RDP auf dem Host aktivieren“: fDenyTSConnections=0, NLA an, Firewall-Regeln RemoteDesktop-UserMode-In-TCP/UDP (nicht bei Home-Editionen)'],
+      ['Assistenz (Windows, wie TeamViewer)', 'UltraVNC 1.8.3.0 im Bildschirm des angemeldeten Benutzers: Installation per Knopfdruck (Download uvnc.eu, SHA-256 aus dem winget-Manifest geprüft, nur Server-Komponente), LoopbackOnly – nur über den Agent-Tunnel erreichbar, Dienst läuft nur während einer Sitzung'],
+      ['Bestätigung', 'QuerySetting=4 (jede Verbindung wird abgefragt), QueryTimeout=30 s, QueryAccept=0 (ohne Antwort abgelehnt), QueryIfNoLogon=1 (ohne angemeldeten Benutzer keine stille Annahme); Dateiübertragung, Bildschirm-Abdunkeln und Tray-Einstellungen gesperrt, Tray-Symbol sichtbar; zufälliges Passwort (setpasswd.exe), im IT-Manager verschlüsselt'],
     ],
     possible: [
       ['Dateiübertragung', 'Guacamole RDP-Laufwerk / SFTP', 'Dateien per Drag & Drop'],

@@ -631,6 +631,7 @@ def _desktop_view(h: Host) -> dict:
     from ..services import desktop
     cfg = desktop.config(h)
     return {**cfg, "has_password": bool(decrypt_json(h.desktop_secrets).get("password")),
+            "assist": (h.desktop or {}).get("assist"), "assist_possible": (h.platform or "") == "windows" and (h.transport or "ssh") == "agent",
             "effective_target": desktop.target(h, cfg), "via_agent": (h.transport or "ssh") == "agent",
             "layouts": desktop.LAYOUTS, "securities": desktop.SECURITY}
 
@@ -651,13 +652,17 @@ def set_desktop(hid: int, data: DesktopIn, db: Session = Depends(get_db), user=D
         raise HTTPException(400, "Ungültige Sicherheits- oder Tastatureinstellung")
     if data.port is not None and not 1 <= data.port <= 65535:
         raise HTTPException(400, "Ungültiger Port")
+    from ..crypto import decrypt_json
     h.desktop = {"enabled": data.enabled, "protocol": data.protocol, "port": data.port, "target": (data.target or "").strip() or None,
                  "username": data.username.strip(), "domain": data.domain.strip(), "security": data.security,
-                 "ignore_cert": data.ignore_cert, "layout": data.layout, "color_depth": data.color_depth}
+                 "ignore_cert": data.ignore_cert, "layout": data.layout, "color_depth": data.color_depth,
+                 "assist": (h.desktop or {}).get("assist")}
+    sec = decrypt_json(h.desktop_secrets)  # keeps the assist password when the RDP password changes
     if not data.save_password:
-        h.desktop_secrets = None
+        sec.pop("password", None)
     elif data.password:
-        h.desktop_secrets = encrypt_json({"password": data.password})
+        sec["password"] = data.password
+    h.desktop_secrets = encrypt_json(sec) if sec else None
     db.commit()
     audit(user, "desktop_settings", h.name, f"{data.protocol} {'aktiv' if data.enabled else 'aus'}")
     return _desktop_view(h)
@@ -709,6 +714,7 @@ class DesktopSessionIn(BaseModel):
     username: str | None = None
     password: str | None = None
     domain: str | None = None
+    mode: str = "remote"  # remote (RDP/VNC settings) | assist (UltraVNC in the user's session, user confirms)
 
 
 @router.post("/hosts/{hid}/desktop/session")
@@ -717,6 +723,14 @@ def desktop_session(hid: int, data: DesktopSessionIn, db: Session = Depends(get_
     from ..services import desktop
     h = _host(db, hid)
     cfg = desktop.config(h)
+    if data.mode == "assist":
+        from ..crypto import decrypt_json
+        if not ((h.desktop or {}).get("assist") or {}).get("installed"):
+            raise HTTPException(400, "Assistenz ist auf diesem Host nicht installiert")
+        pw = decrypt_json(h.desktop_secrets).get("assist_password")
+        if not pw:
+            raise HTTPException(400, "Assistenz-Passwort fehlt – bitte Assistenz neu installieren")
+        return {"token": desktop.issue_token(user.id, hid, {"assist": True, "password": pw, "username": "", "domain": ""})}
     if not cfg.get("enabled"):
         raise HTTPException(400, "Fernsteuerung ist für diesen Host nicht eingerichtet")
     creds = desktop.session_creds(h, cfg, data.model_dump())
@@ -738,6 +752,16 @@ async def desktop_ws(ws: WebSocket, hid: int):
         return
     await ws.accept(subprotocol="guacamole" if "guacamole" in ws.headers.get("sec-websocket-protocol", "") else None)
     cfg = desktop.config(h)
+    assist_mode = bool(creds.get("assist"))
+    if assist_mode:  # UltraVNC in the user's session, reachable on localhost through the agent only
+        from ..services import assist, windows
+        cfg = {**cfg, "protocol": "vnc", "port": assist.PORT, "target": "127.0.0.1", "color_depth": 24}
+        try:
+            await windows.run_ps(h, assist.START, timeout=60)
+        except Exception as e:  # noqa: BLE001
+            await ws.send_text(desktop.encode("", desktop.new_uuid()) + desktop.encode("error", f"UltraVNC-Dienst startet nicht: {e}", "519"))
+            await ws.close()
+            return
 
     def num(k, d, lo, hi):
         try:
@@ -757,7 +781,8 @@ async def desktop_ws(ws: WebSocket, hid: int):
         if relay:
             relay.close()
         return
-    audit(user, "desktop_opened", h.name, f"{cfg['protocol'].upper()} {desktop.target(h, cfg)}:{cfg['port']}")
+    audit(user, "assist_requested" if assist_mode else "desktop_opened", h.name,
+          "Assistenz (UltraVNC, Bestätigung durch Benutzer)" if assist_mode else f"{cfg['protocol'].upper()} {desktop.target(h, cfg)}:{cfg['port']}")
     await ws.send_text(desktop.encode("", desktop.new_uuid()) + "".join(pending))
 
     async def from_guacd():
@@ -794,7 +819,10 @@ async def desktop_ws(ws: WebSocket, hid: int):
         except Exception:  # noqa: BLE001
             pass
         mins = (datetime.now(timezone.utc) - started).total_seconds() / 60
-        audit(user, "desktop_closed", h.name, f"{mins:.0f} min")
+        audit(user, "assist_closed" if assist_mode else "desktop_closed", h.name, f"{mins:.0f} min")
+        if assist_mode:  # UltraVNC only runs during a session
+            from ..services import assist, windows
+            asyncio.create_task(windows.run_ps(h, assist.STOP, timeout=60))
 
 
 # ------------------------------------------------------------------ Hyper-V (Windows hosts with the role installed)
@@ -845,3 +873,82 @@ async def hyperv_action(hid: int, data: HyperVActionIn, db: Session = Depends(ge
         await hyperv.collect(h)
     asyncio.create_task(later())
     return {"ok": True, "message": msg}
+
+
+# ------------------------------------------------------------------ assisted support (UltraVNC, the user confirms)
+def _assist_host(db, hid) -> Host:
+    h = _host(db, hid)
+    if (h.platform or "") != "windows":
+        raise HTTPException(400, "Assistenz gibt es nur für Windows-Hosts")
+    if (h.transport or "ssh") != "agent":
+        raise HTTPException(400, "Assistenz braucht den Agent-Kanal (UltraVNC lauscht nur lokal)")
+    if h.monitor_only or h.approved is False:
+        raise HTTPException(400, "Host nimmt keine Befehle an (Nur-Monitoring oder nicht freigegeben)")
+    db.expunge(h)
+    return h
+
+
+def _assist_store(hid: int, info: dict | None, password: str | None = None, drop_password: bool = False):
+    from ..crypto import decrypt_json, encrypt_json
+    with session() as db:
+        h = db.get(Host, hid)
+        h.desktop = {**(h.desktop or {}), "assist": info}
+        sec = decrypt_json(h.desktop_secrets)
+        if password:
+            sec["assist_password"] = password
+        if drop_password:
+            sec.pop("assist_password", None)
+        h.desktop_secrets = encrypt_json(sec) if sec else None
+        db.commit()
+
+
+@router.post("/hosts/{hid}/assist/install")
+async def assist_install(hid: int, db: Session = Depends(get_db), user=Depends(require("admin"))):
+    from ..routers.branding import branding
+    from ..services import assist, windows
+    h = _assist_host(db, hid)
+    pw = assist.new_password()
+    name = branding().get("name") or "Der IT-Support"
+    msg = f"{name} möchte sich mit Ihrem Bildschirm verbinden, um Ihnen zu helfen. Zulassen?"
+    audit(user, "assist_install", h.name, f"UltraVNC {assist.VERSION}")
+    r = await windows.run_ps(h, assist.install_script(pw, msg), timeout=900)
+    out = (str(r.stdout or "") + "\n" + str(r.stderr or "")).strip()
+    if r.exit_status != 0:
+        raise HTTPException(400, f"Installation fehlgeschlagen: {out[-500:]}")
+    st = await windows.run_ps(h, assist.status_script(), timeout=60)
+    try:
+        info = json.loads(str(st.stdout).strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        info = {}
+    if not info.get("installed"):
+        raise HTTPException(400, f"UltraVNC nach der Installation nicht gefunden: {out[-300:]}")
+    _assist_store(hid, {"installed": True, "version": info.get("version"), "dir": info.get("dir"),
+                        "installed_at": datetime.now(timezone.utc).isoformat()}, password=pw)
+    return {"ok": True, "message": out.splitlines()[-1] if out else "installiert"}
+
+
+@router.post("/hosts/{hid}/assist/uninstall")
+async def assist_uninstall(hid: int, db: Session = Depends(get_db), user=Depends(require("admin"))):
+    from ..services import assist, windows
+    h = _assist_host(db, hid)
+    audit(user, "assist_uninstall", h.name)
+    r = await windows.run_ps(h, assist.uninstall_script(), timeout=300)
+    if r.exit_status != 0:
+        raise HTTPException(400, f"Entfernen fehlgeschlagen: {str(r.stderr or r.stdout)[-400:]}")
+    _assist_store(hid, None, drop_password=True)
+    return {"ok": True, "message": str(r.stdout or "").strip().splitlines()[-1] if r.stdout else "entfernt"}
+
+
+@router.post("/hosts/{hid}/assist/status")
+async def assist_status(hid: int, db: Session = Depends(get_db), _=Depends(require("admin"))):
+    from ..services import assist, windows
+    h = _assist_host(db, hid)
+    r = await windows.run_ps(h, assist.status_script(), timeout=60)
+    try:
+        info = json.loads(str(r.stdout).strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        raise HTTPException(400, f"Status nicht lesbar: {str(r.stderr or r.stdout)[-300:]}")
+    cur = (h.desktop or {}).get("assist") or {}
+    _assist_store(hid, {**cur, "installed": bool(info.get("installed")), "version": info.get("version"), "dir": info.get("dir"),
+                        "service": info.get("service")} if info.get("installed") else None)
+    return info

@@ -14,6 +14,8 @@ const error = ref('')
 const askCreds = ref(false)
 const creds = ref({ username: props.cfg?.username || '', password: '', domain: props.cfg?.domain || '' })
 const scaleFit = ref(true)
+const mode = ref('remote') // remote (RDP/VNC settings) | assist (UltraVNC, the user confirms)
+const awaiting = ref(false) // assist: waiting for the user's consent
 const clip = ref({ open: false, remote: '', local: '' })
 let client = null
 let keyboard = null
@@ -22,7 +24,12 @@ let resizeTimer = null
 
 const STATES = { 0: 'idle', 1: 'connecting', 2: 'connecting', 3: 'connected', 4: 'idle', 5: 'idle' }
 
+function startAssist() {
+  mode.value = 'assist'
+  connect({ mode: 'assist' })
+}
 function start() {
+  mode.value = 'remote'
   if (!props.cfg?.has_password || props.cfg?.protocol === 'rdp' && !props.cfg?.username) { askCreds.value = true; return }
   connect({})
 }
@@ -31,6 +38,7 @@ async function connect(given) {
   askCreds.value = false
   error.value = ''
   state.value = 'connecting'
+  awaiting.value = mode.value === 'assist'
   let token
   try {
     token = (await post(`/hosts/${props.host.id}/desktop/session`, given)).token
@@ -45,7 +53,11 @@ async function connect(given) {
   el.appendChild(display.getElement())
 
   client.onstatechange = s => { state.value = STATES[s] || state.value; if (s === 3) { fit(); el.focus() } }
-  client.onerror = st => { error.value = st.message || 'Verbindung fehlgeschlagen'; state.value = 'error' }
+  client.onerror = st => {
+    error.value = awaiting.value ? 'Der Benutzer hat nicht zugestimmt oder nicht rechtzeitig reagiert (oder UltraVNC ist nicht erreichbar).'
+      : st.message || 'Verbindung fehlgeschlagen'
+    state.value = 'error'; awaiting.value = false
+  }
   tunnel.onerror = st => { if (!error.value) error.value = st.message || 'Verbindung unterbrochen'; state.value = 'error' }
   client.onclipboard = (stream, mimetype) => {
     if (!/^text\//.test(mimetype)) return
@@ -54,7 +66,7 @@ async function connect(given) {
     reader.ontext = t => { data += t }
     reader.onend = () => { clip.value.remote = data }
   }
-  display.onresize = () => fit()
+  display.onresize = () => { awaiting.value = false; fit() }
 
   const mouse = new Guacamole.Mouse(display.getElement())
   mouse.onEach(['mousedown', 'mouseup', 'mousemove'], e => client.sendMouseState(e.state, true))
@@ -117,8 +129,9 @@ onBeforeUnmount(disconnect)
 <template>
   <div class="row mb" style="flex-wrap:wrap">
     <template v-if="state === 'idle' || state === 'error'">
-      <button class="primary" @click="start">▶ Verbinden ({{ cfg.protocol.toUpperCase() }})</button>
-      <span class="muted small">{{ cfg.via_agent ? 'über den Agent-Kanal' : 'direkt' }} → {{ cfg.effective_target }}:{{ cfg.port }}</span>
+      <button v-if="cfg.assist?.installed" class="primary" title="Bildschirm des angemeldeten Benutzers – er muss am PC zustimmen" @click="startAssist">🤝 Assistenz starten</button>
+      <button v-if="cfg.enabled" :class="cfg.assist?.installed ? '' : 'primary'" @click="start">▶ Fernsteuerung ({{ cfg.protocol.toUpperCase() }})</button>
+      <span v-if="cfg.enabled" class="muted small">{{ cfg.via_agent ? 'über den Agent-Kanal' : 'direkt' }} → {{ cfg.effective_target }}:{{ cfg.port }}</span>
     </template>
     <template v-else>
       <span class="badge" :class="state === 'connected' ? 'ok' : 'warn'">{{ state === 'connected' ? 'verbunden' : 'verbinde …' }}</span>
@@ -145,9 +158,13 @@ onBeforeUnmount(disconnect)
     </form>
   </div>
 
+  <div v-if="awaiting" class="card mb" style="border-color:var(--info)">
+    <span class="spin"></span> <strong>Warte auf Bestätigung …</strong> Auf dem PC von {{ host.name }} erscheint jetzt ein Dialog. Der Benutzer muss
+    innerhalb von 30 Sekunden „Zulassen“ klicken – sonst wird die Verbindung abgelehnt.
+  </div>
   <div v-if="error" class="card mb" style="border-color: color-mix(in srgb, var(--crit) 50%, transparent)">
     <strong>Verbindung fehlgeschlagen:</strong> {{ error }}
-    <p class="hint">Prüfen: Fernzugriff auf dem Host aktiv ({{ cfg.protocol === 'rdp' ? 'RDP' : 'VNC-Server' }}), Port {{ cfg.port }}, Zugangsdaten,
+    <p v-if="mode === 'remote'" class="hint">Prüfen: Fernzugriff auf dem Host aktiv ({{ cfg.protocol === 'rdp' ? 'RDP' : 'VNC-Server' }}), Port {{ cfg.port }}, Zugangsdaten,
       „Verbindung prüfen“ in den Einstellungen.</p>
   </div>
 

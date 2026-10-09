@@ -32,6 +32,20 @@ async function test() {
   busy.value = 'test'
   try { toast((await post(`/hosts/${props.host.id}/desktop/test`)).message, 'success') } finally { busy.value = '' }
 }
+const assistPossible = computed(() => cfg.value?.assist_possible)
+async function assistAction(action) {
+  const q = { install: `UltraVNC auf ${props.host.name} installieren?\n\nDownload vom Hersteller (uvnc.eu), Prüfsumme wird kontrolliert. UltraVNC lauscht nur lokal, `
+      + 'läuft nur während einer Sitzung, und der Benutzer muss jede Verbindung am PC bestätigen.',
+    uninstall: `UltraVNC von ${props.host.name} entfernen?` }[action]
+  if (q && !confirm(q)) return
+  busy.value = `assist-${action}`
+  try {
+    const r = await post(`/hosts/${props.host.id}/assist/${action}`)
+    toast(r.message || (r.installed ? `UltraVNC ${r.version} installiert, Dienst: ${r.service}` : 'nicht installiert'), 'success')
+    await load(); emit('saved')
+  } finally { busy.value = '' }
+}
+
 async function enableRdp() {
   if (!confirm(`RDP auf ${props.host.name} aktivieren (Remotedesktop an, NLA an, Firewall-Regel „Remotedesktop“ frei)?`)) return
   busy.value = 'rdp'
@@ -76,6 +90,26 @@ async function enableRdp() {
         <button v-if="isWin" type="button" :disabled="busy === 'rdp'" @click="enableRdp">RDP auf dem Host aktivieren</button>
       </div>
     </form>
+    <div v-if="isWin && cfg" class="mt" style="border-top:1px solid var(--border);padding-top:12px">
+      <h3 style="margin:0 0 6px">Assistenz – gemeinsam mit dem Benutzer (wie TeamViewer)</h3>
+      <p class="muted small">Zeigt den Bildschirm des angemeldeten Benutzers. Bei jeder Verbindung erscheint auf seinem PC ein Dialog „Zulassen / Ablehnen“
+        (30 s, ohne Antwort abgelehnt). Technik: UltraVNC, nur lokal erreichbar über den Agent-Kanal, läuft nur während einer Sitzung.</p>
+      <p v-if="!assistPossible" class="hint">Nur bei Windows-Hosts mit Agent-Kanal möglich.</p>
+      <template v-else>
+        <div class="row small mb">
+          <span v-if="cfg.assist?.installed" class="badge ok">installiert · UltraVNC {{ cfg.assist.version || '' }}</span>
+          <span v-else class="badge">nicht installiert</span>
+          <span v-if="cfg.assist?.service" class="muted">Dienst: {{ cfg.assist.service }}</span>
+        </div>
+        <div class="row">
+          <button v-if="!cfg.assist?.installed" class="primary" :disabled="!!busy" @click="assistAction('install')">
+            <span v-if="busy === 'assist-install'" class="spin"></span>Assistenz installieren</button>
+          <button v-if="cfg.assist?.installed" :disabled="!!busy" @click="assistAction('status')"><span v-if="busy === 'assist-status'" class="spin"></span>Status prüfen</button>
+          <button v-if="cfg.assist?.installed" class="danger" :disabled="!!busy" @click="assistAction('uninstall')">
+            <span v-if="busy === 'assist-uninstall'" class="spin"></span>Entfernen</button>
+        </div>
+      </template>
+    </div>
     <details v-if="!isWin" class="small mt">
       <summary>Linux: Fernzugriff einrichten</summary>
       <ul>

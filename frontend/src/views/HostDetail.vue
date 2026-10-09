@@ -36,8 +36,8 @@ async function load() {
 }
 // remote desktop (admins only): settings loaded when enabled
 const desk = ref(null)
-async function loadDesk() { desk.value = can('admin') && host.value?.desktop?.enabled ? await get(`/hosts/${props.id}/desktop`) : null }
-watch(() => host.value?.desktop?.enabled, loadDesk)
+async function loadDesk() { desk.value = can('admin') && (host.value?.desktop?.enabled || host.value?.desktop?.assist) ? await get(`/hosts/${props.id}/desktop`) : null }
+watch(() => `${host.value?.desktop?.enabled}|${host.value?.desktop?.assist}`, loadDesk)
 async function deskSaved() { await load(); await loadDesk() }
 async function loadMetrics() { metrics.value = await get(`/hosts/${props.id}/metrics?hours=${hours.value}`) }
 onMounted(async () => {
@@ -271,7 +271,7 @@ const tabs = computed(() => [
   ...(hasDocker.value ? [['docker', `Docker (${containers.value.length})`]] : []),
   ...(can('operator') ? [['services', 'Dienste'], ['logs', isWin.value ? 'Ereignisanzeige' : 'Logs'], ['updates', 'Updates'],
     ['exec', isWin.value ? 'PowerShell' : 'Befehl'], ['terminal', 'Terminal']] : []),
-  ...(desk.value?.enabled ? [['desktop', 'Bildschirm']] : []),
+  ...(desk.value?.enabled || desk.value?.assist?.installed ? [['desktop', 'Bildschirm']] : []),
   ...(can('admin') ? [['settings', 'Einstellungen']] : []),
 ])
 </script>
