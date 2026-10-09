@@ -58,6 +58,7 @@ function setTab(t) { tab.value = t; router.replace({ query: { tab: t } }) }
 function open(r) {
   edit.value = r ? JSON.parse(JSON.stringify(r)) : { name: '', recipients: [], kinds: [], host_ids: [], tags: [], cert_ids: [],
     device_ids: [], channel_ids: [], min_severity: 'warning', send_resolved: true, repeat_hours: 0, enabled: true }
+  if (!edit.value.schedule) edit.value.schedule = { enabled: false, start: '07:00', end: '22:00', bypass_critical: false, digest: true }
   recipientsText.value = edit.value.recipients.join('\n')
 }
 const allKinds = computed(() => !edit.value?.kinds.length)
@@ -90,6 +91,11 @@ async function remove(r) {
 async function toggle(r) {
   await put(`/mail/routes/${r.id}`, { ...r, enabled: !r.enabled })
   routes.value = await get('/mail/routes')
+}
+async function sendDigest(r) {
+  busy.value = `d${r.id}`
+  try { await post(`/mail/routes/${r.id}/digest`); toast('Zusammenfassung gesendet (falls etwas offen ist oder behoben wurde)', 'success') }
+  finally { busy.value = ''; logRows.value = await get('/mail/log') }
 }
 async function testRoute(r) {
   busy.value = `t${r.id}`
@@ -158,9 +164,13 @@ function preset(p) {
           <td class="small">
             <span v-if="r.send_resolved" class="tag">+ Behoben</span>
             <span v-if="r.repeat_hours" class="tag">Erinnerung alle {{ r.repeat_hours }} h</span>
+            <span v-if="r.schedule?.enabled" class="tag" :title="r.schedule.bypass_critical ? 'Kritische Meldungen kommen trotzdem sofort' : ''">🕖 {{ r.schedule.start }}–{{ r.schedule.end }}{{ r.schedule.bypass_critical ? ' (Kritisch immer)' : '' }}</span>
+            <span v-if="r.schedule?.enabled && r.schedule.digest" class="tag">+ Zusammenfassung {{ r.schedule.start }}</span>
           </td>
           <td class="right nowrap" v-if="can('admin')">
             <button class="sm" :disabled="busy === `t${r.id}`" @click="testRoute(r)"><span v-if="busy === `t${r.id}`" class="spin"></span>Test</button>
+            <button v-if="r.schedule?.enabled && r.schedule.digest" class="sm" :disabled="busy === `d${r.id}`" title="Zusammenfassung jetzt senden"
+              @click="sendDigest(r)"><span v-if="busy === `d${r.id}`" class="spin"></span>Zusammenfassung</button>
             <button class="sm" @click="toggle(r)">{{ r.enabled ? 'Aus' : 'An' }}</button>
             <button class="sm" @click="open(r)">Bearbeiten</button>
             <button class="sm danger" @click="remove(r)">✕</button>
@@ -215,7 +225,7 @@ function preset(p) {
         <td class="small nowrap">{{ dt(l.ts) }}</td><td class="small">{{ l.route }}</td>
         <td class="small"><span class="badge small">{{ { email: 'E-Mail', ntfy: 'ntfy', gotify: 'Gotify', telegram: 'Telegram', webhook: 'Webhook' }[l.channel] || l.channel }}</span>
           <span class="mono">{{ l.recipients }}</span></td><td class="small">{{ l.subject }}</td>
-        <td><span class="badge" :class="l.status === 'sent' ? 'ok' : 'crit'" :title="l.error">{{ l.status === 'sent' ? 'gesendet' : 'Fehler' }}</span>
+        <td><span class="badge" :class="l.status === 'sent' ? 'ok' : l.status === 'held' ? '' : 'crit'" :title="l.error">{{ l.status === 'sent' ? 'gesendet' : l.status === 'held' ? 'zurückgehalten' : 'Fehler' }}</span>
           <div v-if="l.error" class="small" style="color:var(--crit);max-width:360px">{{ l.error }}</div></td>
       </tr>
       <tr v-if="!logRows.length"><td colspan="5" class="empty">Noch nichts versendet</td></tr>
@@ -265,6 +275,21 @@ function preset(p) {
         <label class="field"><span>Erinnerung, solange offen (Stunden, 0 = aus)</span><input v-model.number="edit.repeat_hours" type="number" min="0" max="168" />
           <span class="hint">Stoppt, sobald der Alarm bestätigt oder behoben ist.</span></label>
       </div>
+      <fieldset class="block">
+        <legend>Zeitfenster <span class="muted small">– optional</span></legend>
+        <label class="check"><input v-model="edit.schedule.enabled" type="checkbox" /> Nur in einem Zeitfenster benachrichtigen</label>
+        <template v-if="edit.schedule.enabled">
+          <div class="form two mt">
+            <label class="field"><span>von</span><input v-model="edit.schedule.start" type="time" /></label>
+            <label class="field"><span>bis</span><input v-model="edit.schedule.end" type="time" /></label>
+          </div>
+          <label class="check"><input v-model="edit.schedule.bypass_critical" type="checkbox" /> Kritische Meldungen trotzdem sofort senden</label>
+          <label class="check"><input v-model="edit.schedule.digest" type="checkbox" /> Um {{ edit.schedule.start }} Zusammenfassung per E-Mail: alles noch Offene,
+            über Nacht Behobenes als kleine Notiz am Ende</label>
+          <p class="hint">Außerhalb des Fensters wird nichts zugestellt (auch keine Erinnerungen und „Behoben“-Meldungen) – die Alarme selbst
+            laufen im IT-Manager normal weiter. Ohne E-Mail-Empfänger geht die Zusammenfassung an die Kanäle der Regel.</p>
+        </template>
+      </fieldset>
       <label class="check"><input v-model="edit.send_resolved" type="checkbox" /> Auch „Behoben“-Mail senden</label>
       <label class="check"><input v-model="edit.enabled" type="checkbox" /> aktiv</label>
     </form>

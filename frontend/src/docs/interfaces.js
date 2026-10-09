@@ -541,6 +541,10 @@ export const SECTIONS = [
   {
     id: 'channels', group: 'Ausgehend', title: 'Benachrichtigungskanäle',
     summary: 'Welche Ereignisse an welchen Kanal gehen, regelt die Konfiguration unter Benachrichtigungen. Alle Kanäle sind kostenfreie bzw. selbst hostbare Dienste.',
+    facts: [
+      ['Zeitfenster (optional, je Regel)', 'z.B. 07:00–22:00: außerhalb wird nichts zugestellt (auch keine Erinnerungen/Entwarnungen), im Versandprotokoll als „zurückgehalten“; optional kritische Meldungen trotzdem sofort'],
+      ['Zusammenfassung', 'zu Beginn des Fensters eine E-Mail mit allen noch offenen Meldungen (neue aus der Ruhezeit markiert), in der Ruhezeit Behobenes als kleine Notiz am Ende; ohne E-Mail-Empfänger an die Kanäle der Regel; nichts offen und nichts behoben → keine Mail'],
+    ],
     tables: [{ title: 'Kanäle', cols: ['Kanal', 'Gruppe', 'Protokoll'], rows: [
       ['E-Mail', 'Allgemein', 'SMTP (STARTTLS/SSL) aus den Mail-Einstellungen, HTML mit Logo'],
       ['ntfy', 'Push', 'HTTPS POST an Topic, optional Token'],

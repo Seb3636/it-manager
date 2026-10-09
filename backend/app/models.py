@@ -268,6 +268,8 @@ class MailRoute(Base):
     send_resolved: Mapped[bool] = mapped_column(Boolean, default=True)
     repeat_hours: Mapped[int] = mapped_column(Integer, default=0)
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    # optional delivery window: {"enabled", "start": "07:00", "end": "22:00", "bypass_critical", "digest", "last_digest"}
+    schedule: Mapped[dict | None] = mapped_column(JSON)
 
 
 class NotifyState(Base):

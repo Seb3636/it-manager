@@ -66,6 +66,14 @@ async def test_smtp(data: TestIn, user=Depends(require("admin"))):
 
 
 # ------------------------------------------------------------------ routes
+class ScheduleIn(BaseModel):
+    enabled: bool = False
+    start: str = "07:00"
+    end: str = "22:00"
+    bypass_critical: bool = False
+    digest: bool = True
+
+
 class RouteIn(BaseModel):
     name: str
     recipients: list[str] = []
@@ -79,12 +87,15 @@ class RouteIn(BaseModel):
     send_resolved: bool = True
     repeat_hours: int = 0
     enabled: bool = True
+    schedule: ScheduleIn | None = None
 
 
 def route_dict(r: MailRoute) -> dict:
     d = {k: getattr(r, k) for k in ("id", "name", "recipients", "kinds", "host_ids", "tags", "cert_ids",
                                     "device_ids", "channel_ids", "min_severity", "send_resolved", "repeat_hours", "enabled")}
     d["device_ids"], d["channel_ids"] = d["device_ids"] or [], d["channel_ids"] or []
+    d["schedule"] = {k: v for k, v in (r.schedule or {}).items() if k != "last_digest"} or None
+    d["last_digest"] = (r.schedule or {}).get("last_digest")
     return d
 
 
@@ -98,6 +109,20 @@ def _validate(data: RouteIn):
     if data.min_severity not in ("info", "warning", "critical"):
         raise HTTPException(400, "Ungültige Schwere")
     data.repeat_hours = max(0, min(data.repeat_hours, 168))
+    if data.schedule:
+        import re as _re
+        for t in (data.schedule.start, data.schedule.end):
+            if not _re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", t or ""):
+                raise HTTPException(400, f"Uhrzeit „{t}“ bitte als HH:MM angeben")
+        if data.schedule.enabled and data.schedule.start == data.schedule.end:
+            raise HTTPException(400, "Beginn und Ende des Zeitfensters dürfen nicht gleich sein")
+
+
+def _apply_route(r: MailRoute, data: RouteIn):
+    for k, v in data.model_dump(exclude={"schedule"}).items():
+        setattr(r, k, v)
+    keep = {"last_digest": (r.schedule or {}).get("last_digest")} if (r.schedule or {}).get("last_digest") else {}
+    r.schedule = {**data.schedule.model_dump(), **keep} if data.schedule else None
 
 
 @router.get("/routes")
@@ -108,7 +133,8 @@ def list_routes(db: Session = Depends(get_db), _=Depends(current_user)):
 @router.post("/routes")
 def create_route(data: RouteIn, db: Session = Depends(get_db), user=Depends(require("admin"))):
     _validate(data)
-    r = MailRoute(**data.model_dump())
+    r = MailRoute()
+    _apply_route(r, data)
     db.add(r)
     db.commit()
     audit(user, "mail_route_created", r.name, ", ".join(r.recipients))
@@ -121,11 +147,22 @@ def update_route(rid: int, data: RouteIn, db: Session = Depends(get_db), user=De
     r = db.get(MailRoute, rid)
     if not r:
         raise HTTPException(404)
-    for k, v in data.model_dump().items():
-        setattr(r, k, v)
+    _apply_route(r, data)
     db.commit()
     audit(user, "mail_route_updated", r.name)
     return route_dict(r)
+
+
+@router.post("/routes/{rid}/digest")
+async def send_digest_now(rid: int, db: Session = Depends(get_db), user=Depends(require("admin"))):
+    """Send the summary of this rule right now (to check how it looks)."""
+    from ..services.mail import send_digests
+    r = db.get(MailRoute, rid)
+    if not r or not (r.schedule or {}).get("enabled"):
+        raise HTTPException(400, "Für diese Regel ist kein Zeitfenster eingerichtet")
+    audit(user, "mail_digest_test", r.name)
+    await send_digests(force_route=rid)
+    return {"ok": True}
 
 
 @router.delete("/routes/{rid}")

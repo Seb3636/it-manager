@@ -49,6 +49,7 @@ def start():
     scheduler.add_job(network.prune_metrics, "cron", hour=4, minute=20, id="netdev-prune")
     from .services import mail
     scheduler.add_job(mail.send_reminders, "interval", minutes=10, id="mail-reminders")
+    scheduler.add_job(mail.send_digests, "interval", minutes=1, id="mail-digests", max_instances=1, coalesce=True)
     scheduler.add_job(mail.prune_log, "cron", hour=4, minute=30, id="mail-log-prune")
     from .services.runner import online_sweep
     scheduler.add_job(online_sweep, "interval", seconds=20, id="online-jobs")
