@@ -757,9 +757,12 @@ async def desktop_ws(ws: WebSocket, hid: int):
         from ..services import assist, windows
         cfg = {**cfg, "protocol": "vnc", "port": assist.PORT, "target": "127.0.0.1", "color_depth": 24}
         try:
-            await windows.run_ps(h, assist.START, timeout=60)
+            r = await windows.run_ps(h, assist.START, timeout=60)
+            if r.exit_status != 0:  # fail closed: unsafe configuration or service not startable -> no session
+                raise RuntimeError((str(r.stderr or "") or str(r.stdout or "")).strip()[-300:] or f"Exit {r.exit_status}")
         except Exception as e:  # noqa: BLE001
-            await ws.send_text(desktop.encode("", desktop.new_uuid()) + desktop.encode("error", f"UltraVNC-Dienst startet nicht: {e}", "519"))
+            audit(user, "assist_blocked", h.name, str(e)[:300])
+            await ws.send_text(desktop.encode("", desktop.new_uuid()) + desktop.encode("error", f"Assistenz nicht gestartet: {e}", "519"))
             await ws.close()
             return
 
@@ -922,8 +925,11 @@ async def assist_install(hid: int, db: Session = Depends(get_db), user=Depends(r
         info = {}
     if not info.get("installed"):
         raise HTTPException(400, f"UltraVNC nach der Installation nicht gefunden: {out[-300:]}")
-    _assist_store(hid, {"installed": True, "version": info.get("version"), "dir": info.get("dir"),
+    _assist_store(hid, {"installed": True, "version": info.get("version"), "dir": info.get("dir"), "config": info.get("config"),
+                        "config_problem": info.get("config_problem"), "service": info.get("service"),
                         "installed_at": datetime.now(timezone.utc).isoformat()}, password=pw)
+    if info.get("config_problem"):
+        raise HTTPException(400, f"Installiert, aber Konfiguration unsicher: {info['config_problem']}")
     return {"ok": True, "message": out.splitlines()[-1] if out else "installiert"}
 
 
@@ -950,5 +956,6 @@ async def assist_status(hid: int, db: Session = Depends(get_db), _=Depends(requi
         raise HTTPException(400, f"Status nicht lesbar: {str(r.stderr or r.stdout)[-300:]}")
     cur = (h.desktop or {}).get("assist") or {}
     _assist_store(hid, {**cur, "installed": bool(info.get("installed")), "version": info.get("version"), "dir": info.get("dir"),
-                        "service": info.get("service")} if info.get("installed") else None)
+                        "service": info.get("service"), "config": info.get("config"), "config_problem": info.get("config_problem")}
+                  if info.get("installed") else None)
     return info

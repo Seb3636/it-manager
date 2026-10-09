@@ -165,6 +165,8 @@ export const SECTIONS = [
       ['Zwischenablage', 'Text in beide Richtungen (UTF-8)'],
       ['Windows', '„RDP auf dem Host aktivieren“: fDenyTSConnections=0, NLA an, Firewall-Regeln RemoteDesktop-UserMode-In-TCP/UDP (nicht bei Home-Editionen)'],
       ['Assistenz (Windows, wie TeamViewer)', 'UltraVNC 1.8.3.0 im Bildschirm des angemeldeten Benutzers: Installation per Knopfdruck (Download uvnc.eu, SHA-256 aus dem winget-Manifest geprüft, nur Server-Komponente), LoopbackOnly – nur über den Agent-Tunnel erreichbar, Dienst läuft nur während einer Sitzung'],
+      ['Konfiguration', 'UltraVNC 1.8 liest im Dienstmodus nur %ProgramData%\\UltraVNC\\ultravnc.ini – dort schreibt das Cockpit die Einstellungen (Ordner nur für Admins/SYSTEM beschreibbar); eingehende Firewall-Regeln für winvnc werden deaktiviert'],
+      ['Sicherheitsprüfung', 'vor jeder Sitzung prüft der PC LoopbackOnly=1, QuerySetting=4, QueryAccept=0, QueryIfNoLogon=1, AuthRequired=1, AllowProperties=0, FileTransferEnabled=0 und das Passwort – sonst startet keine Sitzung (Audit assist_blocked)'],
       ['Bestätigung', 'QuerySetting=4 (jede Verbindung wird abgefragt), QueryTimeout=30 s, QueryAccept=0 (ohne Antwort abgelehnt), QueryIfNoLogon=1 (ohne angemeldeten Benutzer keine stille Annahme); Dateiübertragung, Bildschirm-Abdunkeln und Tray-Einstellungen gesperrt, Tray-Symbol sichtbar; zufälliges Passwort (setpasswd.exe), im IT-Manager verschlüsselt'],
     ],
     possible: [

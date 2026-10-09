@@ -34,14 +34,15 @@ async function test() {
 }
 const assistPossible = computed(() => cfg.value?.assist_possible)
 async function assistAction(action) {
-  const q = { install: `UltraVNC auf ${props.host.name} installieren?\n\nDownload vom Hersteller (uvnc.eu), Prüfsumme wird kontrolliert. UltraVNC lauscht nur lokal, `
+  const q = { install: cfg.value?.assist?.installed ? `Assistenz auf ${props.host.name} neu einrichten? (Konfiguration und Passwort werden neu geschrieben)` : `UltraVNC auf ${props.host.name} installieren?\n\nDownload vom Hersteller (uvnc.eu), Prüfsumme wird kontrolliert. UltraVNC lauscht nur lokal, `
       + 'läuft nur während einer Sitzung, und der Benutzer muss jede Verbindung am PC bestätigen.',
     uninstall: `UltraVNC von ${props.host.name} entfernen?` }[action]
   if (q && !confirm(q)) return
   busy.value = `assist-${action}`
   try {
     const r = await post(`/hosts/${props.host.id}/assist/${action}`)
-    toast(r.message || (r.installed ? `UltraVNC ${r.version} installiert, Dienst: ${r.service}` : 'nicht installiert'), 'success')
+    toast(r.message || (r.installed ? `UltraVNC ${r.version}, Dienst: ${r.service}, Konfiguration: ${r.config_problem || 'sicher'}` : 'nicht installiert'),
+      r.config_problem ? 'error' : 'success')
     await load(); emit('saved')
   } finally { busy.value = '' }
 }
@@ -97,7 +98,9 @@ async function enableRdp() {
       <p v-if="!assistPossible" class="hint">Nur bei Windows-Hosts mit Agent-Kanal möglich.</p>
       <template v-else>
         <div class="row small mb">
-          <span v-if="cfg.assist?.installed" class="badge ok">installiert · UltraVNC {{ cfg.assist.version || '' }}</span>
+          <span v-if="cfg.assist?.installed" class="badge" :class="cfg.assist.config_problem ? 'crit' : 'ok'">installiert · UltraVNC {{ cfg.assist.version || '' }}</span>
+          <span v-if="cfg.assist?.installed && cfg.assist.config_problem" class="badge crit" :title="cfg.assist.config">Konfiguration {{ cfg.assist.config_problem }}</span>
+          <span v-else-if="cfg.assist?.installed && cfg.assist.config" class="badge ok" :title="cfg.assist.config">Bestätigung + nur lokal: geprüft</span>
           <span v-else class="badge">nicht installiert</span>
           <span v-if="cfg.assist?.service" class="muted">Dienst: {{ cfg.assist.service }}</span>
         </div>
@@ -105,6 +108,8 @@ async function enableRdp() {
           <button v-if="!cfg.assist?.installed" class="primary" :disabled="!!busy" @click="assistAction('install')">
             <span v-if="busy === 'assist-install'" class="spin"></span>Assistenz installieren</button>
           <button v-if="cfg.assist?.installed" :disabled="!!busy" @click="assistAction('status')"><span v-if="busy === 'assist-status'" class="spin"></span>Status prüfen</button>
+          <button v-if="cfg.assist?.installed" :disabled="!!busy" title="Konfiguration und Passwort neu schreiben (ohne erneuten Download)" @click="assistAction('install')">
+            <span v-if="busy === 'assist-install'" class="spin"></span>Neu einrichten</button>
           <button v-if="cfg.assist?.installed" class="danger" :disabled="!!busy" @click="assistAction('uninstall')">
             <span v-if="busy === 'assist-uninstall'" class="spin"></span>Entfernen</button>
         </div>

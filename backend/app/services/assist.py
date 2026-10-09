@@ -1,9 +1,12 @@
-"""Assisted remote support for Windows (TeamViewer-like): UltraVNC in the logged-on user's session, every connection
+r"""Assisted remote support for Windows (TeamViewer-like): UltraVNC in the logged-on user's session, every connection
 must be accepted by the user in a dialog on their screen.
 
 UltraVNC listens on localhost only (LoopbackOnly) and is reached exclusively through the agent tunnel; its service runs
 only while a support session is active. Installer: official download (uvnc.eu) pinned by the SHA-256 from the reviewed
 winget manifest uvncbvba.UltraVNC 1.8.3.0.
+
+Config location: since 1.8 the service reads ONLY %ProgramData%\UltraVNC\ultravnc.ini (winvnc.cpp extractConfig);
+an ini in the install folder is merely migrated once if none exists there. setpasswd.exe also writes there.
 
 Consent logic (UltraVNC source, vncclient.cpp FilterClients_Ask_Permission / vncserver.cpp VerifyHost):
 QuerySetting=4 with empty AuthHosts -> every connection is queried; QueryAccept=0 -> refuse on timeout;
@@ -45,14 +48,36 @@ def _ps_str(s: str) -> str:
     return "'" + s.replace("'", "''") + "'"
 
 
+# settings that make the session safe – checked before every session (fail closed)
+REQUIRED = {"LoopbackOnly": "1", "QuerySetting": "4", "QueryAccept": "0", "QueryIfNoLogon": "1", "AuthRequired": "1",
+            "AllowProperties": "0", "FileTransferEnabled": "0"}
+_INI_PATH = r"$cfgDir = Join-Path $env:ProgramData 'UltraVNC'; $cfg = Join-Path $cfgDir 'ultravnc.ini'"
+_CHECK_LINES = "".join("  if ($txt -notmatch '(?m)^%s=%s\\s*$') { $bad += '%s=%s' }\n" % (k, v, k, v) for k, v in REQUIRED.items())
+_CHECK = _INI_PATH + "\n" + r"""
+function Test-UvncConfig {
+  if (-not (Test-Path $cfg)) { return "Konfiguration $cfg fehlt" }
+  $txt = Get-Content $cfg -Raw
+  $bad = @()
+""" + _CHECK_LINES + r"""  if ($txt -notmatch '(?m)^passwd=[0-9A-Fa-f]{16}') { $bad += 'Passwort' }
+  if ($bad.Count) { return "unsicher: " + ($bad -join ', ') }
+  return $null
+}
+"""
+
+
 def install_script(password: str, message: str) -> str:
     x64_url, x64_sha = DOWNLOADS["x64"]
     x86_url, x86_sha = DOWNLOADS["x86"]
     # the accept dialog text lives in the ini (ANSI); keep it on one line
-    msg = message.replace("\r", " ").replace("\n", " ").replace("$", "").replace("`", "").replace('"@', "")[:200]
+    msg = message.replace("\r", " ").replace("\n", " ").replace("$", "").replace("`", "").replace('"@', "").replace("„", "").replace("“", "").replace("”", "")[:200]
     return _FIND_DIR + rf"""
 $ErrorActionPreference = 'Stop'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+$existing = Find-Uvnc
+$have = $null; if ($existing) {{ $have = (Get-Item (Join-Path $existing 'winvnc.exe')).VersionInfo.ProductVersion }}
+if ($have -and ($have -replace ',', '.' -replace ' ', '') -like '{VERSION.rsplit('.', 1)[0]}*') {{
+  Write-Output "UltraVNC $have ist bereits installiert – nur Konfiguration wird neu geschrieben"
+}} else {{
 if ([Environment]::Is64BitOperatingSystem) {{ $url = '{x64_url}'; $sha = '{x64_sha}' }} else {{ $url = '{x86_url}'; $sha = '{x86_sha}' }}
 $work = Join-Path $env:ProgramData 'ITManager'
 New-Item -ItemType Directory -Force $work | Out-Null
@@ -65,9 +90,11 @@ Write-Output "Prüfsumme ok, installiere UltraVNC {VERSION} (nur Server-Komponen
 $p = Start-Process $setup -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-', '/COMPONENTS="UltraVNC_Server"', '/TASKS="installservice"' -Wait -PassThru
 Remove-Item $setup -Force -ErrorAction SilentlyContinue
 if ($p.ExitCode -ne 0) {{ throw "Installer beendet mit Code $($p.ExitCode)" }}
+}} # end of download/install
 $dir = Find-Uvnc
 if (-not $dir) {{ throw 'winvnc.exe nach der Installation nicht gefunden' }}
 Stop-Service {SERVICE} -ErrorAction SilentlyContinue
+Start-Sleep -Seconds 1
 $ini = @"
 [admin]
 UseRegistry=0
@@ -112,11 +139,29 @@ accept_reject_mesg={msg}
 passwd=
 passwd2=
 "@
-Set-Content -Path (Join-Path $dir 'ultravnc.ini') -Value $ini -Encoding Default
+{_CHECK}
+# UltraVNC 1.8 service reads only %ProgramData%\UltraVNC\ultravnc.ini – write the full config there first,
+# then let setpasswd.exe add the encrypted passwords to that same file (it keeps all other keys)
+New-Item -ItemType Directory -Force $cfgDir | Out-Null
+Set-Content -Path $cfg -Value $ini -Encoding Default
+Set-Content -Path (Join-Path $dir 'ultravnc.ini') -Value $ini -Encoding Default  # keep the install folder copy consistent
 & (Join-Path $dir 'setpasswd.exe') {_ps_str(password)} {_ps_str(new_password())} | Out-Null
+# ProgramData config readable for users, writable only for admins/SYSTEM (users must not weaken the consent settings)
+$acl = New-Object System.Security.AccessControl.DirectorySecurity
+$acl.SetAccessRuleProtection($true, $false)
+foreach ($r in @(@('*S-1-5-18', 'FullControl'), @('*S-1-5-32-544', 'FullControl'), @('*S-1-5-32-545', 'ReadAndExecute'))) {{
+  $sid = New-Object System.Security.Principal.SecurityIdentifier($r[0].TrimStart('*'))
+  $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($sid, $r[1], 'ContainerInherit,ObjectInherit', 'None', 'Allow')))
+}}
+Set-Acl -Path $cfgDir -AclObject $acl
+# inbound firewall rules created for winvnc are not needed (localhost only) – disable them
+Get-NetFirewallApplicationFilter -ErrorAction SilentlyContinue | Where-Object {{ $_.Program -like '*winvnc*' }} |
+  Get-NetFirewallRule -ErrorAction SilentlyContinue | Where-Object {{ $_.Direction -eq 'Inbound' }} | Disable-NetFirewallRule -ErrorAction SilentlyContinue
+$problem = Test-UvncConfig
+if ($problem) {{ throw "Konfiguration nicht wirksam ($problem) – Abbruch" }}
 # the service only runs during a support session
 Set-Service {SERVICE} -StartupType Manual
-Write-Output "UltraVNC {VERSION} installiert in $dir – nur lokal erreichbar, Bestätigung bei jeder Verbindung"
+Write-Output "UltraVNC eingerichtet ($cfg) – nur lokal erreichbar, Bestätigung bei jeder Verbindung, geprüft"
 """
 
 
@@ -134,16 +179,19 @@ Write-Output "UltraVNC entfernt (Code $($p.ExitCode))"
 
 
 def status_script() -> str:
-    return _FIND_DIR + rf"""
+    return _FIND_DIR + _CHECK + rf"""
 $d = Find-Uvnc
 $s = Get-Service {SERVICE} -ErrorAction SilentlyContinue
 $v = $null; if ($d) {{ $v = (Get-Item (Join-Path $d 'winvnc.exe')).VersionInfo.ProductVersion }}
-@{{ installed = [bool]$d; dir = $d; version = $v; service = $(if ($s) {{ "$($s.Status)" }} else {{ $null }}) }} | ConvertTo-Json -Compress
+$problem = $null; if ($d) {{ $problem = Test-UvncConfig }}
+@{{ installed = [bool]$d; dir = $d; version = $v; service = $(if ($s) {{ "$($s.Status)" }} else {{ $null }}); config = $cfg; config_problem = $problem }} | ConvertTo-Json -Compress
 """
 
 
-START = rf"""
+START = _CHECK + rf"""
 $ErrorActionPreference = 'Stop'
+$problem = Test-UvncConfig
+if ($problem) {{ Stop-Service {SERVICE} -ErrorAction SilentlyContinue; throw "Assistenz gesperrt – Konfiguration $problem. Bitte in den Host-Einstellungen neu einrichten." }}
 Start-Service {SERVICE}
 $t = 0
 while ($t -lt 20) {{

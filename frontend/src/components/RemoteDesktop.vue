@@ -54,7 +54,8 @@ async function connect(given) {
 
   client.onstatechange = s => { state.value = STATES[s] || state.value; if (s === 3) { fit(); el.focus() } }
   client.onerror = st => {
-    error.value = awaiting.value ? 'Der Benutzer hat nicht zugestimmt oder nicht rechtzeitig reagiert (oder UltraVNC ist nicht erreichbar).'
+    const blocked = /Assistenz nicht gestartet/.test(st.message || '')  // safety check on the PC failed – show the real reason
+    error.value = awaiting.value && !blocked ? 'Der Benutzer hat nicht zugestimmt oder nicht rechtzeitig reagiert (oder UltraVNC ist nicht erreichbar).'
       : st.message || 'Verbindung fehlgeschlagen'
     state.value = 'error'; awaiting.value = false
   }
