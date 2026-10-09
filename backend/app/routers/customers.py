@@ -5,12 +5,12 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..db import get_db
-from ..models import AlertEvent, Certificate, Customer, EnrollToken, Host, NetworkDevice, User
+from ..models import AlertEvent, Certificate, Customer, Document, EnrollToken, Host, NetworkDevice, User
 from ..security import audit, current_user, require
 from ..services import tenancy
 
 router = APIRouter(prefix="/api/customers", tags=["customers"])
-MODELS = {"hosts": Host, "devices": NetworkDevice, "certs": Certificate, "tokens": EnrollToken}
+MODELS = {"hosts": Host, "devices": NetworkDevice, "certs": Certificate, "tokens": EnrollToken, "docs": Document}
 
 
 class CustomerIn(BaseModel):
@@ -32,6 +32,9 @@ def list_customers(db: Session = Depends(get_db), user=Depends(current_user)):
     hosts = db.scalars(select(Host)).all()
     devs = db.scalars(select(NetworkDevice)).all()
     certs = db.scalars(select(Certificate)).all()
+    docs: dict[int | None, int] = {}
+    for cid in db.scalars(select(Document.customer_id)):
+        docs[cid] = docs.get(cid, 0) + 1
     alerts: dict[int | None, int] = {}
     for e in db.scalars(select(AlertEvent).where(AlertEvent.resolved.is_(None))):
         cid = tenancy.of_key(e.key)
@@ -45,7 +48,7 @@ def list_customers(db: Session = Depends(get_db), user=Depends(current_user)):
         out.append(customer_dict(c, {
             "hosts": len(hs), "hosts_offline": sum(1 for h in hs if h.status == "offline"),
             "devices": len(ds), "devices_offline": sum(1 for d in ds if d.status == "offline" and not d.paused),
-            "certs": sum(1 for x in certs if x.customer_id == c.id), "alerts": alerts.get(c.id, 0)}))
+            "certs": sum(1 for x in certs if x.customer_id == c.id), "docs": docs.get(c.id, 0), "alerts": alerts.get(c.id, 0)}))
     if allow is None:
         unassigned = {"hosts": sum(1 for h in hosts if not h.customer_id),
                       "devices": sum(1 for d in devs if not d.customer_id and not d.host_id),

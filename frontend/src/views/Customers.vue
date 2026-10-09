@@ -31,7 +31,7 @@ async function save() {
   await Promise.all([load(), loadCustomers()])
 }
 function askRemove(c) {
-  const n = c.counts.hosts + c.counts.devices + c.counts.certs
+  const n = c.counts.hosts + c.counts.devices + c.counts.certs + (c.counts.docs || 0)
   remove.value = { c, n, move_to: n ? customers.value.find(x => x.id !== c.id)?.id : null }
 }
 async function doRemove() {
@@ -98,6 +98,7 @@ async function doAssign() {
         <div><div class="value">{{ c.counts.devices }}</div><div class="label">Netzwerkgeräte</div>
           <div v-if="c.counts.devices_offline" class="small" style="color:var(--crit)">{{ c.counts.devices_offline }} offline</div></div>
         <div><div class="value">{{ c.counts.certs }}</div><div class="label">Zertifikate</div></div>
+        <div><div class="value">{{ c.counts.docs || 0 }}</div><div class="label">Dokumente</div></div>
       </div>
       <p v-if="c.notes" class="muted small mt" style="white-space:pre-line">{{ c.notes }}</p>
       <div v-if="can('admin')" class="row mt" @click.stop>
@@ -133,7 +134,7 @@ async function doAssign() {
   <Modal v-if="remove" :title="`Kunde „${remove.c.name}“ löschen`" @close="remove = null">
     <p v-if="!remove.n">Dem Kunden ist nichts zugeordnet.</p>
     <template v-else>
-      <p>Dem Kunden sind noch {{ remove.n }} Objekte zugeordnet (Hosts, Geräte, Zertifikate, Registrierungs-Token). Sie werden verschoben zu:</p>
+      <p>Dem Kunden sind noch {{ remove.n }} Objekte zugeordnet (Hosts, Geräte, Zertifikate, Dokumente, Registrierungs-Token). Sie werden verschoben zu:</p>
       <select v-model="remove.move_to"><option v-for="c in customers.filter(x => x.id !== remove.c.id)" :key="c.id" :value="c.id">{{ c.name }}</option></select>
     </template>
     <p class="hint">Benutzer, die nur diesen Kunden sehen durften, verlieren den Zugriff darauf (sie sehen danach den Ziel-Kunden bzw. nichts).</p>
@@ -164,7 +165,7 @@ async function doAssign() {
 
 <style scoped>
 .cust.active { box-shadow: 0 0 0 2px var(--accent); }
-.nums { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.nums { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
 .nums .value { font-size: 22px; font-weight: 600; }
 .nums .label { color: var(--muted); font-size: 12px; }
 .swatch { width: 28px; height: 28px; padding: 0; border-radius: 50%; border: 2px solid var(--border); }

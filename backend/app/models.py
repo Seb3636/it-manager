@@ -556,3 +556,32 @@ class UserReport(Base):
     done_at: Mapped[datetime | None] = mapped_column(TS())
     done_by: Mapped[str | None] = mapped_column(String(64))
     note: Mapped[str | None] = mapped_column(Text)
+
+
+class Document(Base):
+    """Note/document of a customer (plain text or Markdown), grouped in folders."""
+    __tablename__ = "documents"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    customer_id: Mapped[int | None] = mapped_column(Integer, index=True)
+    title: Mapped[str] = mapped_column(String(200))
+    folder: Mapped[str | None] = mapped_column(String(200))
+    format: Mapped[str] = mapped_column(String(16), default="markdown")  # markdown | text
+    content: Mapped[str] = mapped_column(Text, default="")
+    pinned: Mapped[bool] = mapped_column(Boolean, default=False)
+    version: Mapped[int] = mapped_column(Integer, default=1)  # optimistic locking: an edit based on an older version is refused
+    created: Mapped[datetime] = mapped_column(TS(), default=utcnow)
+    created_by: Mapped[str | None] = mapped_column(String(64))
+    updated: Mapped[datetime] = mapped_column(TS(), default=utcnow)
+    updated_by: Mapped[str | None] = mapped_column(String(64))
+
+
+class DocumentVersion(Base):
+    """Previous state of a document (kept for the last versions)."""
+    __tablename__ = "document_versions"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    document_id: Mapped[int] = mapped_column(ForeignKey("documents.id", ondelete="CASCADE"), index=True)
+    version: Mapped[int] = mapped_column(Integer)
+    title: Mapped[str] = mapped_column(String(200))
+    content: Mapped[str] = mapped_column(Text, default="")
+    saved: Mapped[datetime] = mapped_column(TS(), default=utcnow)
+    saved_by: Mapped[str | None] = mapped_column(String(64))
