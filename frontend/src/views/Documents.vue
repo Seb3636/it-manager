@@ -268,7 +268,7 @@ function onTab(e) {
       <div v-else class="card empty">
         Links ein Dokument wählen{{ can('operator') ? ' oder mit „+ Dokument“ ein neues anlegen' : '' }}.
         <p class="small">Dokumente gehören zum oben gewählten Kunden – z.B. Netzwerkpläne, Zugangswege, Ansprechpartner, Anleitungen.
-          Gespeichert wird im Klartext in der Datenbank des IT-Managers; Passwörter besser im Passwortmanager ablegen.</p>
+          Gespeichert wird im Klartext in der Datenbank des IT-Managers; Passwörter sind besser im Passwortmanager abgelegt.</p>
       </div>
     </section>
   </div>
