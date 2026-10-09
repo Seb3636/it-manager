@@ -654,9 +654,9 @@ def _breaker(d: NetworkDevice, now: datetime, ok: bool, fail_diag: dict | None, 
     """Stop SNMP for a device that went completely silent right after answering – it may have crashed under the
     queries (seen with D-Link smart switches). Returns the reason when the stop is triggered.
     Not counted: probe/agent unavailable, several devices of the same site down at once, full systems (NO_BREAKER)."""
-    if (d.method or "snmp") != "snmp" or d.snmp_blocked or d.integration in NO_BREAKER:
+    if (d.method or "snmp") != "snmp" or d.snmp_blocked:
         return None
-    if not ok and (d.probe_host_id and not agentlink.is_connected(d.probe_host_id)
+    if not ok and (d.integration in NO_BREAKER or d.probe_host_id and not agentlink.is_connected(d.probe_host_id)
                    or error and re.search(r"Sonde|Agent", error)
                    or db is not None and _site_outage(d, now, db)):
         return None
