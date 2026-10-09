@@ -1017,9 +1017,23 @@ class HelpSettingsIn(BaseModel):
 
 
 @router.put("/help-settings")
-def put_help_settings(data: HelpSettingsIn, user=Depends(require("admin"))):
+async def put_help_settings(data: HelpSettingsIn, user=Depends(require("admin"))):
     from ..security import set_setting
+    from ..db import SessionLocal
+    from ..services import agentlink
+    from .branding import branding
     name = re.sub(r'[\\/:*?"<>|]', "", data.name).strip()[:40] or "Hilfe"
     set_setting("help_shortcut", {"enabled": data.enabled, "name": name})
     audit(user, "help_settings", name, "an" if data.enabled else "aus")
-    return {"enabled": data.enabled, "name": name}
+    # push to connected Windows agents right away (otherwise only on their next reconnect)
+    with SessionLocal() as db:
+        win = {h.id for h in db.query(Host).filter(Host.platform == "windows")}
+    sent = 0
+    for hid, link in list(agentlink.links.items()):
+        if hid in win and not link.closed:
+            try:
+                await link.send(t="help_config", enabled=data.enabled, name=name, company=branding().get("name") or "IT-Support")
+                sent += 1
+            except Exception:  # agent gets it on reconnect
+                pass
+    return {"enabled": data.enabled, "name": name, "pushed": sent}
