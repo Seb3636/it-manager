@@ -1,6 +1,7 @@
 """Polling of network devices: SNMP (switches, routers, …) or plain ICMP ping (printers, cameras, …)."""
 import asyncio
 import logging
+import re
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import delete, select
@@ -10,7 +11,7 @@ from ..crypto import decrypt_json
 from ..db import session
 from ..models import NetMetric, NetworkDevice, SnmpCredential
 from ..ws import hub
-from . import catalog, fritzbox, ping, probe, proxmox, snmp, sophos, sophos_updates, unifi, ups
+from . import agentlink, catalog, fritzbox, ping, probe, proxmox, snmp, sophos, sophos_updates, unifi, ups
 
 log = logging.getLogger("itm.network")
 _polling: set[int] = set()
@@ -592,7 +593,7 @@ async def poll(device_id: int):
             d.last_poll = now
             if not snap and fail_diag:  # keep the last good data, but show why this poll failed
                 d.snapshot = {**(d.snapshot or {}), "snmp_diag": fail_diag}
-            stopped = _breaker(d, now, bool(snap and ("ports" in snap or "ups" in snap)), fail_diag)
+            stopped = _breaker(d, now, bool(snap and ("ports" in snap or "ups" in snap)), fail_diag, error, db)
             if stopped:
                 d.snmp_blocked = stopped
                 log.warning("%s: SNMP-Notbremse – %s", d.name, stopped)
@@ -629,12 +630,35 @@ def _interval(d: NetworkDevice) -> int:
 
 SILENT_LIMIT = 2  # consecutive polls without any SNMP answer after recent success -> emergency stop
 RECENT = timedelta(minutes=30)
+# full systems with their own OS (firewall, controller, hypervisor, router) reboot for updates but do not crash from
+# SNMP reads – the breaker is meant for fragile embedded switches
+NO_BREAKER = {"sophos", "unifi", "proxmox", "fritzbox"}
 
 
-def _breaker(d: NetworkDevice, now: datetime, ok: bool, fail_diag: dict | None) -> str | None:
+def _site_outage(d: NetworkDevice, now: datetime, db) -> bool:
+    """Other devices behind the same probe (or polled directly) failed at the same time → network/site problem."""
+    since = now - timedelta(minutes=3)
+    q = select(NetworkDevice).where(NetworkDevice.id != d.id, NetworkDevice.paused.isnot(True),
+                                    NetworkDevice.probe_host_id == d.probe_host_id if d.probe_host_id
+                                    else NetworkDevice.probe_host_id.is_(None))
+    down = 0
+    for o in db.scalars(q):
+        lp = o.last_poll.replace(tzinfo=timezone.utc) if o.last_poll and o.last_poll.tzinfo is None else o.last_poll
+        if lp and lp >= since and o.status == "offline":
+            down += 1
+    return down >= 2
+
+
+def _breaker(d: NetworkDevice, now: datetime, ok: bool, fail_diag: dict | None, error: str | None = None,
+             db=None) -> str | None:
     """Stop SNMP for a device that went completely silent right after answering – it may have crashed under the
-    queries (seen with D-Link smart switches). Returns the reason when the stop is triggered."""
-    if (d.method or "snmp") != "snmp" or d.snmp_blocked:
+    queries (seen with D-Link smart switches). Returns the reason when the stop is triggered.
+    Not counted: probe/agent unavailable, several devices of the same site down at once, full systems (NO_BREAKER)."""
+    if (d.method or "snmp") != "snmp" or d.snmp_blocked or d.integration in NO_BREAKER:
+        return None
+    if not ok and (d.probe_host_id and not agentlink.is_connected(d.probe_host_id)
+                   or error and re.search(r"Sonde|Agent", error)
+                   or db is not None and _site_outage(d, now, db)):
         return None
     snap = dict(d.snapshot or {})
     if ok:

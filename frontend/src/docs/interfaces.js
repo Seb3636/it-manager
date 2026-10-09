@@ -222,7 +222,7 @@ export const SECTIONS = [
       ['Timeout / Retries', '3 s / 1'],
       ['Abfrageprofile', 'schnell: 8 parallel, 30 Werte/Paket, Timeout 3 s · schonend: 2 parallel, 10 Werte/Paket, Timeout 6 s, 2 Wiederholungen · minimal: 1 Anfrage zur Zeit, 0,25 s Pause, höchstens alle 5 min (über Sonde jeweils +2 s Timeout)'],
       ['Hersteller', 'am Gerät wählbar oder automatisch über die sysObjectID; beim ersten Kontakt wird zuerst nur die sysObjectID gelesen und das passende Profil gewählt (D-Link: minimal)'],
-      ['SNMP-Notbremse', 'antwortete ein Gerät in den letzten 30 min per SNMP und ist dann 2 Abfragen lang komplett stumm, wird SNMP gestoppt (nur noch Ping, letzte Daten bleiben sichtbar) – Freigabe durch Admin, danach Profil minimal; Audit-Eintrag'],
+      ['SNMP-Notbremse', 'antwortete ein Gerät in den letzten 30 min per SNMP und ist dann 2 Abfragen lang komplett stumm, wird SNMP gestoppt (nur noch Ping, letzte Daten bleiben sichtbar) – Freigabe durch Admin, danach Profil minimal; Audit-Eintrag. Nicht ausgelöst bei getrennter Sonde/Agent, wenn gleichzeitig mehrere Geräte derselben Sonde ausfallen (Standort-Störung) und bei Geräten mit eigener API-Integration (Sophos, UniFi, Proxmox, FRITZ!Box)'],
       ['Pause', 'Gerät wird gar nicht mehr angesprochen (Wartung, Probleme)'],
       ['Automatik', 'Profil nach Hersteller (sysObjectID); scheitert „schnell“ oder bleiben die Interface-Tabellen unvollständig, wechselt die Abfrage auf „schonend“ und merkt sich das. Fest einstellbar am Gerät.'],
       ['Spaltenweise', 'nur benötigte Spalten werden gelesen (ifTable 13 von 22, ifXTable 5 von 19, LLDP-Nachbarn 5 Spalten)'],
