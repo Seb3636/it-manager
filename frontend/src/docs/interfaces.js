@@ -45,6 +45,7 @@ export const SECTIONS = [
       ['Linux-Agent', 'Python 3 (nur Standardbibliothek), läuft als root'],
       ['Windows-Agent', 'PowerShell 5.1 + eingebettetes C# (ClientWebSocket), läuft als SYSTEM'],
       ['Takt', 'Server sendet beim Verbinden welcome{interval: 10}'],
+      ['Hilfe-Verknüpfung (Windows, optional)', 'Desktop-Verknüpfung für alle Benutzer → Formular (Name, Rückruf, wer betroffen, Kurzbeschreibung, Details, Wichtigkeit); Ablage in C:\\ProgramData\\ITManager\\help\\outbox (Benutzer dürfen nur dort schreiben), der Agent (SYSTEM) schickt sie über den Kanal; Benutzerkonto = Dateibesitzer; max. 10 Meldungen/Stunde und Gerät; Alarm „Problem vom Benutzer gemeldet“ (sehr wichtig = kritisch, wichtig = Warnung, nicht wichtig = Info) bis „Erledigt“'],
     ],
     tables: [
       {
@@ -59,6 +60,9 @@ export const SECTIONS = [
           ['tcp_open / tcp_data / tcp_close', 'beide', 'TCP-Tunnel für Sonden (HTTP-APIs, TR-064)'],
           ['udp → res', 'Server → Agent', 'UDP-Anfrage/Antworten (SNMP über Sonde)'],
           ['ping → res', 'Server → Agent', 'ICMP-Ping vom Host aus'],
+          ['help_config', 'Server → Agent (Windows)', 'Hilfe-Verknüpfung an/aus, Name, Firmenname'],
+          ['help → help_ack', 'Agent → Server', 'vom Benutzer gemeldetes Problem; Antwort mit Meldungsnummer'],
+          ['keepalive', 'Server → Agent', 'alle 30 s; Agents erkennen damit tote Verbindungen'],
         ],
       },
       {

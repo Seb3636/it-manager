@@ -979,3 +979,47 @@ async def assist_status(hid: int, db: Session = Depends(get_db), _=Depends(requi
                         "service": info.get("service"), "config": info.get("config"), "config_problem": info.get("config_problem")}
                   if info.get("installed") else None)
     return info
+
+
+# ------------------------------------------------------------------ user problem reports ("Hilfe" shortcut)
+@router.get("/hosts/{hid}/reports")
+def host_reports(hid: int, db: Session = Depends(get_db), _=Depends(current_user)):
+    from ..models import UserReport
+    from ..services import helpdesk
+    rows = db.scalars(select(UserReport).where(UserReport.host_id == hid).order_by(UserReport.id.desc()).limit(200)).all()
+    return [helpdesk.as_dict(r) for r in rows]
+
+
+class ReportDoneIn(BaseModel):
+    note: str | None = None
+
+
+@router.post("/reports/{rid}/done")
+async def report_done(rid: int, data: ReportDoneIn, user=Depends(require("operator"))):
+    from ..services import helpdesk
+    try:
+        r = await helpdesk.resolve(rid, user.username, data.note)
+    except LookupError:
+        raise HTTPException(404, "Meldung nicht gefunden")
+    audit(user, "user_report_done", f"#{rid}", data.note)
+    return helpdesk.as_dict(r)
+
+
+@router.get("/help-settings")
+def get_help_settings(_=Depends(require("admin"))):
+    from ..services import helpdesk
+    return helpdesk.config()
+
+
+class HelpSettingsIn(BaseModel):
+    enabled: bool = True
+    name: str = "Hilfe"
+
+
+@router.put("/help-settings")
+def put_help_settings(data: HelpSettingsIn, user=Depends(require("admin"))):
+    from ..security import set_setting
+    name = re.sub(r'[\\/:*?"<>|]', "", data.name).strip()[:40] or "Hilfe"
+    set_setting("help_shortcut", {"enabled": data.enabled, "name": name})
+    audit(user, "help_settings", name, "an" if data.enabled else "aus")
+    return {"enabled": data.enabled, "name": name}

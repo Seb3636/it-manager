@@ -45,6 +45,51 @@ async def report(request: Request):
     return {"ok": True, "interval": monitor.AGENT_INTERVAL, "agent_version": agent_version()}
 
 
+def _agent_host(request: Request) -> Host:
+    auth = request.headers.get("authorization", "")
+    th = monitor.token_hash(auth[7:]) if auth.startswith("Bearer ") else None
+    with session() as db:
+        host = db.scalar(select(Host).where(Host.agent_token_hash == th)) if th else None
+        if host:
+            db.expunge(host)
+    if not host:
+        raise HTTPException(401, "Unbekannter Agent")
+    return host
+
+
+@router.get("/help-config")
+def help_config(request: Request):
+    """Whether the agent should place the "Hilfe" shortcut, and how it is called."""
+    from ..routers.branding import branding
+    from ..services import helpdesk
+    _agent_host(request)
+    return {**helpdesk.config(), "company": branding().get("name") or "IT-Support"}
+
+
+class HelpIn(BaseModel):
+    user: str | None = None
+    name: str | None = None
+    contact: str | None = None
+    scope: str = "user"
+    short: str
+    details: str | None = None
+    priority: str = "normal"
+
+
+@router.post("/help")
+async def help_report(data: HelpIn, request: Request):
+    """Problem report from the user (via the agent's outbox – the user never sees the agent token)."""
+    from ..services import helpdesk
+    host = _agent_host(request)
+    if not data.short.strip():
+        raise HTTPException(400, "Kurzbeschreibung fehlt")
+    try:
+        r = await helpdesk.create(host.id, data.model_dump())
+    except ValueError as e:
+        raise HTTPException(429, str(e)) from e
+    return {"ok": True, "ticket": r.id}
+
+
 @router.get("/script", response_class=PlainTextResponse)
 def script(platform: str = "linux"):
     if platform == "windows":
@@ -93,6 +138,11 @@ async def channel(ws: WebSocket):
         else:
             latest = agent_version()
         await link.send(t="welcome", interval=monitor.AGENT_INTERVAL, agent_version=latest)
+        if hello.get("platform") == "windows":
+            from ..routers.branding import branding
+            from ..services import helpdesk
+            hc = helpdesk.config()
+            await link.send(t="help_config", enabled=hc["enabled"], name=hc["name"], company=branding().get("name") or "IT-Support")
 
         async def keepalive():  # lets agents detect dead connections (Windows' ClientWebSocket hides protocol pings)
             while not link.closed:
@@ -106,6 +156,14 @@ async def channel(ws: WebSocket):
             m = json.loads(await ws.receive_text())
             if m.get("t") == "report":
                 await monitor.ingest(hid, m.get("data") or {}, "agent")
+            elif m.get("t") == "help":  # problem report from the "Hilfe" shortcut, forwarded by the agent
+                from ..services import helpdesk
+                ref = str(m.get("ref") or "")[:64]
+                try:
+                    r = await helpdesk.create(hid, m.get("data") if isinstance(m.get("data"), dict) else {})
+                    await link.send(t="help_ack", ref=ref, ok=True, ticket=r.id)
+                except Exception as e:  # noqa: BLE001
+                    await link.send(t="help_ack", ref=ref, ok=False, error=str(e)[:200])
             else:
                 link.dispatch(m)
     except (WebSocketDisconnect, asyncio.TimeoutError, RuntimeError, json.JSONDecodeError):

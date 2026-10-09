@@ -45,6 +45,7 @@ NEW_RULES = [("Netzwerkgerät nicht erreichbar", "switch_offline", 0), ("Überwa
              ("USV im Batteriebetrieb", "ups_power", 0), ("USV-Batterie niedrig / Austausch / Selbsttest", "ups_battery", 0),
              ("USV-Last > 80 %", "ups_load", 80), ("USV-Restlaufzeit < 10 min", "ups_runtime", 10),
              ("Hyper-V-Replikation gestört", "hv_replication", 0), ("Hyper-V-Prüfpunkt älter als 7 Tage", "hv_checkpoint", 7),
+             ("Problem vom Benutzer gemeldet", "user_report", 0),
              ("Proxmox-Node offline / Quorum verloren", "px_node", 0), ("Überwachte VM/Container gestoppt", "px_guest", 0),
              ("Proxmox-Storage > 90 %", "px_storage", 90), ("Proxmox-Backup fehlgeschlagen", "px_backup", 0),
              ("Proxmox-Festplatte meldet Fehler", "px_disk", 0), ("Proxmox-Updates verfügbar", "px_updates", 1),

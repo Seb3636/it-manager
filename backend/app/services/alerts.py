@@ -30,6 +30,7 @@ LABELS = {
     "ui_device": "UniFi-Gerät offline", "ui_firmware": "UniFi-Firmware-Update verfügbar",
     "fb_wan": "FRITZ!Box: Internet getrennt", "fb_update": "FRITZ!OS-Update verfügbar",
     "hv_replication": "Hyper-V-Replikation gestört", "hv_checkpoint": "Hyper-V-Prüfpunkt zu alt",
+    "user_report": "Problem vom Benutzer gemeldet",
     "ups_power": "USV im Batteriebetrieb", "ups_battery": "USV-Batterie: niedrig, Fehler oder Austausch nötig",
     "ups_load": "USV-Last hoch", "ups_runtime": "USV-Restlaufzeit niedrig",
     "backup_failed": "Backup fehlgeschlagen",

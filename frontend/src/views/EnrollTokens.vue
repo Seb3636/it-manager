@@ -1,18 +1,21 @@
 <script setup>
 import { onMounted, ref } from 'vue'
-import { del, get, post } from '../api'
+import { del, get, post, put } from '../api'
 import Modal from '../components/Modal.vue'
 import TagInput from '../components/TagInput.vue'
 import { toast } from '../store'
 import { dt } from '../utils'
 
 const tokens = ref([])
+const help = ref(null)
+async function loadHelp() { help.value = await get('/help-settings').catch(() => null) }
+async function saveHelp() { help.value = await put('/help-settings', help.value); toast('Gespeichert – die Windows-Agents übernehmen das beim nächsten Verbinden bzw. innerhalb einer Stunde', 'success') }
 const edit = ref(null)
 const created = ref(null) // token + commands, shown exactly once
 const DURATIONS = [[1, '1 Stunde'], [8, '8 Stunden'], [24, '24 Stunden'], [72, '3 Tage'], [168, '7 Tage'], [720, '30 Tage']]
 
 async function load() { tokens.value = await get('/enroll-tokens') }
-onMounted(load)
+onMounted(() => { load(); loadHelp() })
 
 function open() {
   edit.value = { name: '', valid_hours: 24, max_uses: 1, tags: [], monitor_only: false, require_approval: false, custom: false }
@@ -63,6 +66,18 @@ const stateClass = s => ({ aktiv: 'ok', aufgebraucht: '', abgelaufen: '', widerr
     </tr>
     <tr v-if="!tokens.length"><td colspan="7" class="empty">Noch keine Registrierungs-Tokens</td></tr>
   </table></div>
+
+  <div v-if="help" class="card mt">
+    <h2>Hilfe-Verknüpfung auf Windows-PCs</h2>
+    <p class="muted small">Der Agent legt auf dem Desktop aller Benutzer eine Verknüpfung an. Darüber melden Benutzer ein Problem (wer betroffen ist,
+      Kurzbeschreibung, Details, Wichtigkeit) – im Cockpit entsteht eine Meldung am Gerät mit Alarm und Benachrichtigung. Die Meldung läuft über den
+      Agent-Kanal; Benutzer erhalten keinen Zugriff auf den Agent-Schlüssel.</p>
+    <form class="form" @submit.prevent="saveHelp">
+      <label class="check"><input v-model="help.enabled" type="checkbox" /> Verknüpfung anlegen</label>
+      <label class="field" style="max-width:320px"><span>Name der Verknüpfung</span><input v-model="help.name" maxlength="40" /></label>
+      <div><button class="primary" type="submit">Speichern</button></div>
+    </form>
+  </div>
 
   <Modal v-if="edit" title="Neues Registrierungs-Token" @close="edit = null">
     <form class="form" @submit.prevent="save">

@@ -9,7 +9,7 @@
 param([switch]$Once, [string]$Config, [switch]$ScanUpdates, [switch]$InstallUpdates, [switch]$SecurityOnly,
       [string]$Enroll, [string]$Token, [switch]$Insecure)
 
-$VERSION = "1.2.1"
+$VERSION = "1.3.0"
 $ErrorActionPreference = "SilentlyContinue"
 $ProgressPreference = "SilentlyContinue"
 try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}
@@ -189,6 +189,9 @@ public static class ItmChannel {
     static string url, token, version; static bool verifyTls, allow;
     public static string Pin; public static volatile bool Connected; public static volatile string Latest;
     public static volatile int Interval = 10;
+    public static volatile string HelpConfig;  // last help_config message (flat JSON)
+    static readonly Dictionary<string, string> helpAcks = new Dictionary<string, string>();
+    public static string TakeHelpAck(string r) { lock (helpAcks) { string v; if (helpAcks.TryGetValue(r, out v)) { helpAcks.Remove(r); return v; } return null; } }
     static ClientWebSocket ws; static readonly object sendLock = new object();
     static readonly Dictionary<string, Proc> procs = new Dictionary<string, Proc>();
     static bool IsWin { get { return Path.DirectorySeparatorChar == '\\'; } }
@@ -253,6 +256,8 @@ public static class ItmChannel {
     static void Handle(string text) {
         var m = Json.Parse(text); string t = m.Get("t"), id = m.Get("id");
         if (t == "welcome") { int i; if (int.TryParse(m.Get("interval"), out i)) Interval = i; Latest = m.Get("agent_version"); return; }
+        if (t == "help_config") { HelpConfig = text; return; }
+        if (t == "help_ack") { lock (helpAcks) helpAcks[m.Get("ref") ?? ""] = m.Get("ok") == "true" ? "ok:" + m.Get("ticket") : "err:" + (m.Get("error") ?? ""); return; }
         if ((t == "spawn" || t == "write") && !allow) {
             Send(t == "spawn" ? "{\"t\":\"exit\",\"id\":" + id + ",\"code\":126}"
                               : "{\"t\":\"res\",\"id\":" + id + ",\"ok\":false,\"error\":\"Befehle sind auf diesem Host deaktiviert\"}");
@@ -486,6 +491,147 @@ function Save-Config($cfgPath, $cfg) {
   icacls $cfgPath /inheritance:r /grant:r '*S-1-5-18:F' '*S-1-5-32-544:F' | Out-Null
 }
 
+
+# ------------------------------------------------------------------ "Hilfe" shortcut: users report problems
+# The form runs as the user and only drops a file into help\outbox; the agent (SYSTEM) forwards it over its channel,
+# so users never get access to the agent token. The reporting account is taken from the file owner (set by Windows).
+$HelpDir = Join-Path $Base 'help'
+$HelpOut = Join-Path $HelpDir 'outbox'
+$script:HelpState = ''
+$script:HelpSynced = [datetime]::MinValue
+
+$HelpUi = @'
+Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+[System.Windows.Forms.Application]::EnableVisualStyles()
+$dir = Split-Path -Parent $MyInvocation.MyCommand.Path
+$out = Join-Path $dir 'outbox'
+$cfg = New-Object PSObject -Property @{ company = 'IT-Support' }
+try { $cfg = Get-Content (Join-Path $dir 'help.json') -Raw -Encoding UTF8 | ConvertFrom-Json } catch { }
+$fullName = $env:USERNAME
+try { $fn = ([adsi]"WinNT://$env:USERDOMAIN/$env:USERNAME,user").FullName; if ($fn) { $fullName = [string]$fn } } catch { }
+
+$f = New-Object Windows.Forms.Form
+$f.Text = "$($cfg.company) - Problem melden"
+$f.Font = New-Object Drawing.Font('Segoe UI', 10)
+$f.ClientSize = New-Object Drawing.Size(520, 600)
+$f.StartPosition = 'CenterScreen'; $f.FormBorderStyle = 'FixedDialog'; $f.MaximizeBox = $false; $f.MinimizeBox = $false; $f.TopMost = $true
+$y = 14
+function Add-Label($text, $bold) {
+  $l = New-Object Windows.Forms.Label; $l.Text = $text; $l.Location = New-Object Drawing.Point(16, $script:y); $l.AutoSize = $true
+  if ($bold) { $l.Font = New-Object Drawing.Font('Segoe UI', 10, [Drawing.FontStyle]::Bold) }
+  $f.Controls.Add($l); $script:y += 24
+}
+function Add-Box($text, $height) {
+  $b = New-Object Windows.Forms.TextBox; $b.Location = New-Object Drawing.Point(16, $script:y); $b.Width = 488; $b.Text = $text
+  if ($height) { $b.Multiline = $true; $b.Height = $height; $b.ScrollBars = 'Vertical' }
+  $f.Controls.Add($b); $script:y += $b.Height + 12; return $b
+}
+function Add-Choice($options, $default) {
+  $p = New-Object Windows.Forms.FlowLayoutPanel; $p.Location = New-Object Drawing.Point(12, $script:y); $p.Size = New-Object Drawing.Size(496, 30)
+  $radios = @{}
+  foreach ($o in $options) { $r = New-Object Windows.Forms.RadioButton; $r.Text = $o[1]; $r.AutoSize = $true; $r.Tag = $o[0]; $r.Checked = ($o[0] -eq $default); $p.Controls.Add($r); $radios[$o[0]] = $r }
+  $f.Controls.Add($p); $script:y += 38; return $radios
+}
+$intro = New-Object Windows.Forms.Label
+$intro.Text = "Beschreiben Sie Ihr Problem - die Meldung geht direkt an $($cfg.company)."
+$intro.Location = New-Object Drawing.Point(16, $y); $intro.Size = New-Object Drawing.Size(488, 40); $f.Controls.Add($intro); $y += 46
+Add-Label 'Ihr Name' $true; $name = Add-Box $fullName 0
+Add-Label 'Rückruf unter (Telefon oder E-Mail, optional)' $true; $contact = Add-Box '' 0
+Add-Label 'Wer hat das Problem?' $true
+$scope = Add-Choice @(@('user', 'Nur ich'), @('department', 'Meine Abteilung'), @('company', 'Das ganze Unternehmen')) 'user'
+Add-Label 'Kurzbeschreibung' $true; $short = Add-Box '' 0; $short.MaxLength = 150
+Add-Label 'Details' $true; $details = Add-Box '' 110; $details.MaxLength = 6000
+Add-Label 'Wichtigkeit' $true
+$prio = Add-Choice @(@('high', 'Sehr wichtig'), @('normal', 'Wichtig'), @('low', 'Nicht wichtig')) 'normal'
+$status = New-Object Windows.Forms.Label; $status.Location = New-Object Drawing.Point(16, ($y + 8)); $status.Size = New-Object Drawing.Size(300, 40); $f.Controls.Add($status)
+$send = New-Object Windows.Forms.Button; $send.Text = 'Senden'; $send.Location = New-Object Drawing.Point(318, ($y + 6)); $send.Size = New-Object Drawing.Size(90, 32)
+$cancel = New-Object Windows.Forms.Button; $cancel.Text = 'Abbrechen'; $cancel.Location = New-Object Drawing.Point(414, ($y + 6)); $cancel.Size = New-Object Drawing.Size(90, 32)
+$cancel.Add_Click({ $f.Close() }); $f.AcceptButton = $send; $f.CancelButton = $cancel
+$f.Controls.Add($send); $f.Controls.Add($cancel)
+function Get-Choice($radios) { foreach ($k in $radios.Keys) { if ($radios[$k].Checked) { return $k } }; return $null }
+$send.Add_Click({
+  if (-not $short.Text.Trim()) { [Windows.Forms.MessageBox]::Show('Bitte geben Sie eine Kurzbeschreibung ein.', 'Problem melden') | Out-Null; $short.Focus(); return }
+  $id = [guid]::NewGuid().ToString()
+  $data = @{ name = $name.Text.Trim(); contact = $contact.Text.Trim(); scope = (Get-Choice $scope); short = $short.Text.Trim();
+             details = $details.Text.Trim(); priority = (Get-Choice $prio); computer = $env:COMPUTERNAME } | ConvertTo-Json -Compress
+  try {
+    [IO.File]::WriteAllText((Join-Path $out "$id.tmp"), $data, (New-Object Text.UTF8Encoding $false))
+    Rename-Item (Join-Path $out "$id.tmp") "$id.json"
+  } catch { [Windows.Forms.MessageBox]::Show("Die Meldung konnte nicht gespeichert werden: $_", 'Problem melden', 'OK', 'Error') | Out-Null; return }
+  $send.Enabled = $false; $cancel.Enabled = $false; $status.Text = 'Wird gesendet ...'; $f.Refresh()
+  for ($i = 0; $i -lt 60; $i++) {
+    Start-Sleep -Milliseconds 500; [Windows.Forms.Application]::DoEvents()
+    $ok = Join-Path $out "$id.ok"; $err = Join-Path $out "$id.err"
+    if (Test-Path $ok) { $t = (Get-Content $ok -Raw).Trim(); [Windows.Forms.MessageBox]::Show("Vielen Dank! Ihre Meldung ist eingegangen (Nr. $t).", 'Problem melden', 'OK', 'Information') | Out-Null; $f.Close(); return }
+    if (Test-Path $err) { $t = (Get-Content $err -Raw -Encoding UTF8).Trim(); [Windows.Forms.MessageBox]::Show("Die Meldung wurde abgelehnt: $t", 'Problem melden', 'OK', 'Warning') | Out-Null; $f.Close(); return }
+  }
+  [Windows.Forms.MessageBox]::Show('Ihre Meldung wurde gespeichert und wird gesendet, sobald eine Verbindung besteht.', 'Problem melden', 'OK', 'Information') | Out-Null
+  $f.Close()
+})
+[void]$f.ShowDialog()
+'@
+
+function Update-Help {
+  # configuration from the server (help_config over the channel); refresh files/shortcut on change or hourly
+  $raw = [ItmChannel]::HelpConfig
+  if (-not $raw) { return }
+  $hc = $raw | ConvertFrom-Json
+  $state = "$($hc.enabled)|$($hc.name)|$($hc.company)|$VERSION"
+  if ($state -eq $script:HelpState -and ((Get-Date) - $script:HelpSynced).TotalMinutes -lt 60) { return }
+  $script:HelpState = $state; $script:HelpSynced = Get-Date
+  $desk = [Environment]::GetFolderPath('CommonDesktopDirectory')
+  $vbs = Join-Path $HelpDir 'Hilfe.vbs'
+  $shell = New-Object -ComObject WScript.Shell
+  $wanted = Join-Path $desk ("{0}.lnk" -f $hc.name)
+  foreach ($l in @(Get-ChildItem $desk -Filter '*.lnk' -ErrorAction SilentlyContinue)) {
+    try { $sc = $shell.CreateShortcut($l.FullName); if ($sc.Arguments -like '*ITManager\help\Hilfe.vbs*' -and ($l.FullName -ne $wanted -or -not $hc.enabled)) { Remove-Item $l.FullName -Force } } catch { }
+  }
+  if (-not $hc.enabled) { return }
+  New-Item -ItemType Directory -Force $HelpOut | Out-Null
+  # help: users read/execute; outbox: users may create files (and read the answers)
+  icacls $HelpDir /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-32-545:(OI)(CI)RX' | Out-Null
+  icacls $HelpOut /grant '*S-1-5-32-545:(OI)(CI)M' | Out-Null
+  $utf8 = New-Object Text.UTF8Encoding $true
+  [IO.File]::WriteAllText((Join-Path $HelpDir 'Hilfe.ps1'), $HelpUi, $utf8)
+  [IO.File]::WriteAllText((Join-Path $HelpDir 'help.json'), (@{ company = $hc.company; name = $hc.name } | ConvertTo-Json -Compress), $utf8)
+  $ps = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+  [IO.File]::WriteAllText($vbs, ('CreateObject("WScript.Shell").Run """{0}"" -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File ""{1}""", 0, False' -f $ps, (Join-Path $HelpDir 'Hilfe.ps1')), (New-Object Text.ASCIIEncoding))
+  $sc = $shell.CreateShortcut($wanted)
+  $sc.TargetPath = Join-Path $env:SystemRoot 'System32\wscript.exe'
+  $sc.Arguments = '"' + $vbs + '"'
+  $sc.IconLocation = (Join-Path $env:SystemRoot 'System32\shell32.dll') + ',23'
+  $sc.Description = "Problem an $($hc.company) melden"
+  $sc.Save()
+}
+
+function Send-HelpReports {
+  if (-not (Test-Path $HelpOut)) { return }
+  foreach ($f in @(Get-ChildItem $HelpOut -Filter '*.json' -ErrorAction SilentlyContinue | Select-Object -First 5)) {
+    $id = $f.BaseName
+    if ($id -notmatch '^[0-9a-fA-F-]{36}$') { Remove-Item $f.FullName -Force -ErrorAction SilentlyContinue; continue }
+    $sent = Join-Path $HelpOut "$id.sent"
+    $ack = [ItmChannel]::TakeHelpAck($id)
+    if ($ack) {
+      $utf8 = New-Object Text.UTF8Encoding $false
+      if ($ack.StartsWith('ok:')) { [IO.File]::WriteAllText((Join-Path $HelpOut "$id.ok"), $ack.Substring(3), $utf8) }
+      else { [IO.File]::WriteAllText((Join-Path $HelpOut "$id.err"), $ack.Substring(4), $utf8) }
+      Remove-Item $f.FullName, $sent -Force -ErrorAction SilentlyContinue
+      continue
+    }
+    if ((Test-Path $sent) -and ((Get-Date) - (Get-Item $sent).LastWriteTime).TotalSeconds -lt 60) { continue }
+    if ($f.Length -gt 65536) { [IO.File]::WriteAllText((Join-Path $HelpOut "$id.err"), 'Meldung zu groß'); Remove-Item $f.FullName -Force; continue }
+    try {
+      $data = Get-Content $f.FullName -Raw -Encoding UTF8 | ConvertFrom-Json
+      $owner = $null; try { $owner = (Get-Acl $f.FullName).Owner } catch { }
+      if ($owner) { $data | Add-Member -Force -NotePropertyName user -NotePropertyValue $owner }
+      [ItmChannel]::Send((@{ t = 'help'; ref = $id; data = $data } | ConvertTo-Json -Depth 4 -Compress))
+      Set-Content $sent (Get-Date -Format o)
+    } catch { }
+  }
+  Get-ChildItem $HelpOut -Include '*.ok', '*.err', '*.sent' -Recurse -ErrorAction SilentlyContinue |
+    Where-Object { $_.LastWriteTime -lt (Get-Date).AddDays(-1) } | Remove-Item -Force -ErrorAction SilentlyContinue
+}
+
 function Invoke-Loop($cfgPath) {
   $cfg = Get-Content $cfgPath -Raw | ConvertFrom-Json
   [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
@@ -527,6 +673,7 @@ function Invoke-Loop($cfgPath) {
         }
       }
     } catch { }
+    if ($channel -and [ItmChannel]::Connected) { try { Update-Help; Send-HelpReports } catch { } }
     $sleep = $interval - ((Get-Date) - $start).TotalSeconds
     if ($sleep -gt 0) { Start-Sleep -Milliseconds ([int]($sleep * 1000)) }
   }

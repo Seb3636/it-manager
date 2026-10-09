@@ -16,6 +16,7 @@ import UnifiView from '../components/UnifiView.vue'
 import DeviceForm from '../components/DeviceForm.vue'
 import RemoteDesktop from '../components/RemoteDesktop.vue'
 import HyperVView from '../components/HyperVView.vue'
+import UserReports from '../components/UserReports.vue'
 import DesktopSettings from '../components/DesktopSettings.vue'
 import { can, showRun, store, toast } from '../store'
 import { ago, bytes, duration, fmtValue, rate } from '../utils'
@@ -301,6 +302,7 @@ const tabs = computed(() => [
 
     <!-- OVERVIEW -->
     <template v-if="tab === 'overview'">
+      <UserReports :host-id="host.id" />
       <div class="grid g4 mb">
         <div class="card stat"><div class="label">CPU ({{ snap.cpu_count }} Kerne)</div><div class="value">{{ snap.cpu ?? '–' }}%</div>
           <div class="sub">Load {{ snap.load?.join(' / ') }}</div></div>

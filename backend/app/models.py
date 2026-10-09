@@ -518,3 +518,23 @@ class EnrollToken(Base):
     created_by: Mapped[str | None] = mapped_column(String(64))
     created: Mapped[datetime] = mapped_column(TS(), default=utcnow)
     last_used: Mapped[datetime | None] = mapped_column(TS())
+
+
+class UserReport(Base):
+    """Problem reported by a user through the "Hilfe" shortcut on a host (raises an alert event until marked done)."""
+    __tablename__ = "user_reports"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    host_id: Mapped[int] = mapped_column(ForeignKey("hosts.id", ondelete="CASCADE"), index=True)
+    event_id: Mapped[int | None] = mapped_column(Integer)
+    created: Mapped[datetime] = mapped_column(TS(), default=utcnow)
+    reporter: Mapped[str | None] = mapped_column(String(128))  # Windows/Linux account
+    reporter_name: Mapped[str | None] = mapped_column(String(128))  # display name / entered name
+    contact: Mapped[str | None] = mapped_column(String(128))
+    scope: Mapped[str] = mapped_column(String(16), default="user")  # user | department | company
+    short: Mapped[str] = mapped_column(String(160))
+    details: Mapped[str | None] = mapped_column(Text)
+    priority: Mapped[str] = mapped_column(String(16), default="normal")  # high | normal | low
+    status: Mapped[str] = mapped_column(String(16), default="open")  # open | done
+    done_at: Mapped[datetime | None] = mapped_column(TS())
+    done_by: Mapped[str | None] = mapped_column(String(64))
+    note: Mapped[str | None] = mapped_column(Text)
