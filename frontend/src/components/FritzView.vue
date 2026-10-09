@@ -4,7 +4,7 @@ import Tag from './Tag.vue'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { get, post } from '../api'
 import { can, on, toast } from '../store'
-import { ago, bytes, duration, ms, rate } from '../utils'
+import { ago, byIp, bytes, duration, ms, rate } from '../utils'
 import MetricChart from './MetricChart.vue'
 import AddPingDevice from './AddPingDevice.vue'
 
@@ -58,7 +58,7 @@ const mbit = b => b ? (b >= 1e9 ? `${(b / 1e9).toFixed(1).replace('.', ',')} Gbi
 
 const hosts = computed(() => (api.value.hosts || [])
   .filter(h => !onlyActive.value || h.active)
-  .filter(h => !hostFilter.value || `${h.name} ${h.ip} ${h.mac}`.toLowerCase().includes(hostFilter.value.toLowerCase())))
+  .filter(h => !hostFilter.value || `${h.name} ${h.ip} ${h.mac}`.toLowerCase().includes(hostFilter.value.toLowerCase())).sort(byIp('ip')))
 const activeHosts = computed(() => (api.value.hosts || []).filter(h => h.active))
 const byIface = computed(() => {
   const c = { LAN: 0, WLAN: 0, other: 0 }

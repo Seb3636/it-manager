@@ -1,5 +1,6 @@
 <script setup>
 // Customers: status per customer (click = select it in the header), create/edit/delete, assign objects
+import { byIp } from '../utils'
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { del, get, post, put } from '../api'
@@ -57,6 +58,7 @@ const assignRows = computed(() => {
   if (!a) return []
   const f = a.filter.toLowerCase()
   return a.items.filter(i => (!a.onlyOther || i.customer_id !== a.c.id) && (!f || `${i.name} ${i.address} ${i.type}`.toLowerCase().includes(f)))
+    .sort(byIp())
 })
 const custName = id => customers.value.find(c => c.id === id)?.name || '–'
 function toggle(key) { const s = assign.value.sel; s.has(key) ? s.delete(key) : s.add(key) }

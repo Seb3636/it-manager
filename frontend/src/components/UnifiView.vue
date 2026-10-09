@@ -4,7 +4,7 @@ import RefreshButton from './RefreshButton.vue'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { get, post } from '../api'
 import { can, on, toast } from '../store'
-import { ago, duration, ms } from '../utils'
+import { ago, byIp, duration, ms } from '../utils'
 import Bar from './Bar.vue'
 import AddPingDevice from './AddPingDevice.vue'
 
@@ -46,9 +46,9 @@ async function refresh() {
 
 const devById = computed(() => Object.fromEntries((api.value.devices || []).map(d => [d.id, d])))
 const devices = computed(() => (api.value.devices || []).filter(d => !filter.value ||
-  `${d.name} ${d.model} ${d.ip} ${d.mac}`.toLowerCase().includes(filter.value.toLowerCase())))
+  `${d.name} ${d.model} ${d.ip} ${d.mac}`.toLowerCase().includes(filter.value.toLowerCase())).sort(byIp('ip')))
 const clients = computed(() => (api.value.clients || []).filter(c => !clientFilter.value ||
-  `${c.name} ${c.ip} ${c.mac} ${devById.value[c.uplink]?.name || ''}`.toLowerCase().includes(clientFilter.value.toLowerCase())))
+  `${c.name} ${c.ip} ${c.mac} ${devById.value[c.uplink]?.name || ''}`.toLowerCase().includes(clientFilter.value.toLowerCase())).sort(byIp('ip')))
 const sel = computed(() => devById.value[selected.value])
 function role(d) {
   const f = d.features || []

@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 
 from ..crypto import decrypt_json, encrypt_json
 from ..db import get_db, session
+from ..iputil import by_ip
 from ..models import DeployTarget, Host, NetMetric, NetworkDevice, SnmpCredential
 from ..security import audit, current_user, require
 from ..services import catalog, network, ping, proxmox, snmp, sophos, tenancy, unifi
@@ -255,7 +256,7 @@ def meta(_=Depends(current_user)):
 @router.get("/devices")
 def list_devices(request: Request, db: Session = Depends(get_db), user=Depends(current_user)):
     q = tenancy.where(select(NetworkDevice).order_by(NetworkDevice.name), NetworkDevice, tenancy.selection(request, user))
-    return [network.device_summary(d) for d in db.scalars(q)]
+    return [network.device_summary(d) for d in by_ip(db.scalars(q))]
 
 
 @router.post("/devices")
@@ -539,7 +540,8 @@ def unifi_device_list(request: Request, db: Session = Depends(get_db), user=Depe
             continue
         devs = [{"mac": (x.get("mac") or "").lower(), "name": x.get("name"), "model": x.get("model"), "ip": x.get("ip"),
                  "online": x.get("online"), "kind": network.unifi_kind(x.get("features")),
-                 "linked": linked.get((c.id, (x.get("mac") or "").lower()))} for x in network.unifi_devices(c)]
+                 "linked": linked.get((c.id, (x.get("mac") or "").lower()))}
+                for x in by_ip(network.unifi_devices(c), addr=lambda x: x.get("ip"), name=lambda x: x.get("name"))]
         out.append({"id": c.id, "name": c.name, "host_id": c.host_id, "devices": devs})
     return out
 

@@ -3,7 +3,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { get, post } from '../api'
 import { can, toast } from '../store'
-import { ago, bytes, duration } from '../utils'
+import { ago, bytes, compareIp, duration } from '../utils'
 import Bar from './Bar.vue'
 import RefreshButton from './RefreshButton.vue'
 
@@ -18,7 +18,7 @@ async function refresh() { hv.value = await post(`/hosts/${props.host.id}/hyperv
 
 const data = computed(() => hv.value?.data || null)
 const vms = computed(() => (data.value?.vms || []).filter(v => !filter.value || `${v.name} ${(v.ips || []).join(' ')} ${v.notes || ''}`
-  .toLowerCase().includes(filter.value.toLowerCase())).sort((a, b) => (a.state !== 'Running') - (b.state !== 'Running') || a.name.localeCompare(b.name)))
+  .toLowerCase().includes(filter.value.toLowerCase())).sort((a, b) => compareIp(a.ips?.[0], b.ips?.[0]) || a.name.localeCompare(b.name)))
 const running = computed(() => (data.value?.vms || []).filter(v => v.state === 'Running'))
 const assigned = computed(() => running.value.reduce((n, v) => n + (v.mem_assigned || 0), 0))
 const vcpus = computed(() => running.value.reduce((n, v) => n + (v.cpus || 0), 0))

@@ -9,7 +9,7 @@ import CustomerBadge from '../components/CustomerBadge.vue'
 import CustomerSelect from '../components/CustomerSelect.vue'
 import Modal from '../components/Modal.vue'
 import { can, store, toast } from '../store'
-import { ago, dt } from '../utils'
+import { ago, byIp, dt } from '../utils'
 
 const props = defineProps({ id: String })
 const router = useRouter()
@@ -18,7 +18,7 @@ const targets = ref(null) // hosts/devices for "Verknüpft mit" (all customers, 
 async function loadTargets() {
   if (targets.value) return
   const [hosts, devices] = await Promise.all([get('/hosts', { allCustomers: true }), get('/network/devices', { allCustomers: true })])
-  targets.value = { hosts: hosts.sort((a, b) => a.name.localeCompare(b.name)), devices: devices.sort((a, b) => a.name.localeCompare(b.name)) }
+  targets.value = { hosts: hosts.sort(byIp()), devices: devices.sort(byIp()) }
 }
 const docs = ref([])
 const q = ref('')

@@ -4,7 +4,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { get, post } from '../api'
 import TagInput from '../components/TagInput.vue'
 import { toast } from '../store'
-import { DEVICE_ICONS } from '../utils'
+import { byIp, DEVICE_ICONS } from '../utils'
 
 const targets = ref('')
 const snmpCreds = ref([])
@@ -59,7 +59,7 @@ async function start() {
 }
 async function cancel() { await post(`/discovery/scan/${scan.value.id}/cancel`) }
 
-const visible = computed(() => rows.value.filter(r => showExisting.value || !r.existing))
+const visible = computed(() => rows.value.filter(r => showExisting.value || !r.existing).sort(byIp('ip')))
 const selected = computed(() => visible.value.filter(r => r.sel && r.as !== 'skip'))
 const allSel = computed({ get: () => visible.value.length && visible.value.every(r => r.sel), set: v => visible.value.forEach(r => (r.sel = v)) })
 const pct = computed(() => scan.value ? Math.round(scan.value.done / scan.value.total * 100) : 0)

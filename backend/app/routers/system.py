@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 from ..config import DATA_DIR, LEGO_DIR
 from ..crypto import decrypt_json, encrypt_json
 from ..db import get_db
+from ..iputil import by_ip
 from ..models import AlertEvent, AuditLog, Certificate, Host, Job, JobRun
 from ..security import audit, current_user, get_setting, require, set_setting, ws_user
 from ..services.lego import DEFAULT_RESOLVERS, cert_dict
@@ -71,7 +72,7 @@ def put_settings(data: SettingsIn, user=Depends(require("admin"))):
 def dashboard(request: Request, db: Session = Depends(get_db), user=Depends(current_user)):
     from ..services import tenancy
     scope = tenancy.selection(request, user)
-    hosts = [host_summary(h) for h in db.scalars(tenancy.where(select(Host).order_by(Host.name), Host, scope))]
+    hosts = [host_summary(h) for h in by_ip(db.scalars(tenancy.where(select(Host), Host, scope)))]
     certs = [cert_dict(c) for c in db.scalars(tenancy.where(select(Certificate).order_by(Certificate.not_after), Certificate, scope))]
     events = [e for e in db.scalars(select(AlertEvent).where(AlertEvent.resolved.is_(None)).order_by(AlertEvent.id.desc()))
               if scope is None or tenancy.visible(tenancy.of_key(e.key), scope)]
@@ -82,8 +83,7 @@ def dashboard(request: Request, db: Session = Depends(get_db), user=Depends(curr
                                                                            JobRun.status.in_(["failed", "partial"])))
     from ..models import NetworkDevice
     from ..services.network import device_summary
-    devices = [device_summary(d) for d in db.scalars(tenancy.where(select(NetworkDevice).order_by(NetworkDevice.name),
-                                                                  NetworkDevice, scope))]
+    devices = [device_summary(d) for d in by_ip(db.scalars(tenancy.where(select(NetworkDevice), NetworkDevice, scope)))]
     return {
         "hosts": hosts,
         "devices": devices,

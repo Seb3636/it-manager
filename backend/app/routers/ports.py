@@ -5,6 +5,7 @@ from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import Session
 
 from ..db import get_db
+from ..iputil import by_ip
 from ..models import Host, NetworkDevice, PortLink
 from ..security import audit, current_user, require
 from ..services import tenancy
@@ -141,7 +142,7 @@ def candidates(request: Request, customer: int | None = None, db: Session = Depe
     allow = tenancy.allowed(user)
     scope = ({customer} if allow is None else {customer} & allow) if customer else tenancy.selection(request, user)
     devs = []
-    all_devs = db.scalars(select(NetworkDevice).order_by(NetworkDevice.name)).all()
+    all_devs = by_ip(db.scalars(select(NetworkDevice)).all())
     names_by_id = {d.id: d.name for d in all_devs}
     hosts_by_id = {h.id: h.name for h in db.scalars(select(Host)).all()}
     taken: dict[tuple[int, str], str] = {}  # (device, port) -> what is connected there
@@ -168,6 +169,6 @@ def candidates(request: Request, customer: int | None = None, db: Session = Depe
             st["taken"] = taken.get((d.id, name))
         devs.append({"id": d.id, "name": d.name, "kind": d.kind, "address": d.address,
                      "sys_name": (snap.get("system") or {}).get("name"), "ports": [n for n in state if n], "port_state": state})
-    hosts = [{"id": h.id, "name": h.name, "address": h.address} for h in db.scalars(select(Host).order_by(Host.name)).all()
+    hosts = [{"id": h.id, "name": h.name, "address": h.address} for h in by_ip(db.scalars(select(Host)).all())
              if tenancy.visible(h.customer_id, scope)]
     return {"hosts": hosts, "devices": devs}

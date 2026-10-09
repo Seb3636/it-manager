@@ -10,7 +10,7 @@ import TagInput from '../components/TagInput.vue'
 import CustomerBadge from '../components/CustomerBadge.vue'
 import CustomerSelect from '../components/CustomerSelect.vue'
 import { can, showRun, store, toast } from '../store'
-import { ago } from '../utils'
+import { ago, byIp } from '../utils'
 
 const router = useRouter()
 const credentials = ref([])
@@ -40,7 +40,7 @@ const allTags = computed(() => [...new Set(Object.values(store.hosts).flatMap(h 
 const hosts = computed(() => Object.values(store.hosts)
   .filter(h => !tagFilter.value || h.tags.includes(tagFilter.value))
   .filter(h => !filter.value || `${h.name} ${h.address} ${h.os}`.toLowerCase().includes(filter.value.toLowerCase()))
-  .sort((a, b) => a.name.localeCompare(b.name)))
+  .sort(byIp()))
 
 function openAdd() {
   form.value = { name: '', address: '', port: 22, credential_id: credentials.value[0]?.id ?? null, tags: [], description: '',

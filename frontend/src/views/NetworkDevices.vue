@@ -6,7 +6,7 @@ import { useRouter } from 'vue-router'
 import { get } from '../api'
 import DeviceForm from '../components/DeviceForm.vue'
 import { can, store } from '../store'
-import { ago, DEVICE_ICONS, duration, ms, rate } from '../utils'
+import { ago, byIp, DEVICE_ICONS, duration, ms, rate } from '../utils'
 
 const router = useRouter()
 const adding = ref(false)
@@ -31,7 +31,7 @@ const devices = computed(() => all.value
   .filter(d => !kindFilter.value || d.kind === kindFilter.value)
   .filter(d => !tagFilter.value || d.tags.includes(tagFilter.value))
   .filter(d => !search.value || `${d.name} ${d.address} ${d.sys_name} ${d.model}`.toLowerCase().includes(search.value.toLowerCase()))
-  .sort((a, b) => a.name.localeCompare(b.name)))
+  .sort(byIp()))
 const stats = computed(() => ({ total: all.value.length, online: all.value.filter(d => d.status === 'online').length }))
 
 function created(d) { adding.value = false; router.push(`/network/${d.id}`) }

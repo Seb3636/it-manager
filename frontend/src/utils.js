@@ -71,3 +71,24 @@ export function fmtValue(v, unit) {
   if (unit === 'min' && v >= 120) return v >= 2880 ? `${num(v / 1440)} Tage` : `${num(v / 60)} h`
   return `${num(v)}${unit ? ' ' + unit : ''}`
 }
+
+// Sort by IP address per octet (10.0.0.9 before 10.0.0.10), then IPv6, then DNS names, then entries without address
+function ipKey(addr) {
+  const s = String(addr || '').trim()
+  const m = s.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})/)
+  if (m) return [0, +m[1], +m[2], +m[3], +m[4]]
+  if (s.includes(':')) return [1, s.toLowerCase()]
+  return s ? [2, s.toLowerCase()] : [3]
+}
+export function compareIp(a, b) {
+  const x = ipKey(a), y = ipKey(b)
+  for (let i = 0; i < Math.max(x.length, y.length); i++) {
+    if (x[i] === y[i]) continue
+    if (x[i] === undefined) return -1
+    if (y[i] === undefined) return 1
+    return typeof x[i] === 'number' && typeof y[i] === 'number' ? x[i] - y[i] : String(x[i]).localeCompare(String(y[i]), undefined, { numeric: true })
+  }
+  return 0
+}
+/** Comparator for objects with an address field (default "address"), name as tie-breaker. */
+export const byIp = (field = 'address') => (a, b) => compareIp(a?.[field], b?.[field]) || String(a?.name || '').localeCompare(String(b?.name || ''))

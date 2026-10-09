@@ -7,7 +7,7 @@ import Activity from '../components/Activity.vue'
 import Bar from '../components/Bar.vue'
 import Status from '../components/Status.vue'
 import { can, showRun, store } from '../store'
-import { ago, DEVICE_ICONS, dt, duration, ms, rate } from '../utils'
+import { ago, byIp, DEVICE_ICONS, dt, duration, ms, rate } from '../utils'
 
 const data = ref(null)
 const hidden = m => (branding.hidden_modules || []).includes(m)
@@ -24,10 +24,10 @@ const net = computed(() => ({ total: netdevs.value.length, online: netdevs.value
   up: netdevs.value.reduce((s, d) => s + d.ports_up, 0), ports: netdevs.value.reduce((s, d) => s + d.ports_total, 0),
   watchedDown: netdevs.value.reduce((s, d) => s + d.watched_down, 0),
   snmp: netdevs.value.filter(d => d.method === 'snmp').length, ping: netdevs.value.filter(d => d.method === 'ping').length }))
-// problems first, then by name
+// problems first, then by IP
 const deviceRows = computed(() => [...netdevs.value].sort((a, b) =>
-  (a.status === 'offline' ? 0 : a.watched_down ? 1 : 2) - (b.status === 'offline' ? 0 : b.watched_down ? 1 : 2) || a.name.localeCompare(b.name)))
-const hosts = computed(() => Object.values(store.hosts).sort((a, b) => a.name.localeCompare(b.name)))
+  (a.status === 'offline' ? 0 : a.watched_down ? 1 : 2) - (b.status === 'offline' ? 0 : b.watched_down ? 1 : 2) || byIp()(a, b)))
+const hosts = computed(() => Object.values(store.hosts).sort(byIp()))
 const certs = computed(() => Object.values(store.certs).sort((a, b) => (a.days_left ?? 9999) - (b.days_left ?? 9999)))
 const stats = computed(() => {
   const h = hosts.value

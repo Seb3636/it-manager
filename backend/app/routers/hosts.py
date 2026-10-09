@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 
 from ..crypto import encrypt
 from ..db import get_db, session
+from ..iputil import by_ip
 from ..models import Credential, Host, Metric, NetworkDevice
 from ..security import ROLES, audit, current_user, get_setting, require, ws_user
 from ..services import monitor, tenancy
@@ -120,7 +121,7 @@ def list_hosts(request: Request, db: Session = Depends(get_db), user=Depends(cur
     from ..services.checks import summary_by_host
     sums = summary_by_host()
     q = tenancy.where(select(Host).order_by(Host.name), Host, tenancy.selection(request, user))
-    return [{**monitor.host_summary(h), "checks": sums.get(h.id)} for h in db.scalars(q)]
+    return [{**monitor.host_summary(h), "checks": sums.get(h.id)} for h in by_ip(db.scalars(q))]
 
 
 @router.post("/hosts")

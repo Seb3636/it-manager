@@ -12,6 +12,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from ..db import get_db, session
+from ..iputil import by_ip
 from ..models import AlertEvent, ApiToken, Certificate, Host, JobRun
 from ..security import audit, require
 from ..services.lego import cert_dict
@@ -208,7 +209,7 @@ def widget_devices(kind: str | None = None, method: str | None = None, tag: str 
                    db: Session = Depends(get_db), _=Depends(api_key)):
     from ..models import NetworkDevice
     q = select(NetworkDevice).order_by(NetworkDevice.name)
-    items = [_device_widget(d) for d in db.scalars(q)
+    items = [_device_widget(d) for d in by_ip(db.scalars(q))
              if (not kind or d.kind == kind) and (not method or d.method == method) and (not tag or tag in (d.tags or []))]
     return {"count": len(items), "online": sum(1 for i in items if i["online"]), "items": items}
 
@@ -226,7 +227,7 @@ def widget_device(ident: str, db: Session = Depends(get_db), _=Depends(api_key))
 @router.get("/api/widget/hosts")
 def widget_hosts(db: Session = Depends(get_db), _=Depends(api_key)):
     items = []
-    for h in db.scalars(select(Host).order_by(Host.name)):
+    for h in by_ip(db.scalars(select(Host))):
         w = _host_widget(h)
         w["summary"] = ("offline" if not w["online"] else
                         f'CPU {round(w["cpu"] or 0)}% · RAM {round(w["mem"] or 0)}%' + (f' · {w["updates"]} Upd.' if w["updates"] else ""))
