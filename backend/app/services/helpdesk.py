@@ -21,6 +21,38 @@ def config() -> dict:
     return {"enabled": cfg.get("enabled", False), "name": cfg.get("name") or "Hilfe"}  # off until switched on (servers!)
 
 
+RASTER = {"png", "jpg", "gif", "ico", "bmp"}  # what System.Drawing on the PC can read (no SVG/WebP)
+IMAGES = {"icon": ("favicon", "logo", "logo_dark"), "logo": ("logo", "logo_dark")}  # form background is light → normal logo first
+
+
+def image(which: str) -> str | None:
+    """Branding file used for the shortcut/window icon or the form header (name includes a version → change detection)."""
+    from ..routers.branding import branding
+    files = branding()["files"]
+    return next((files[k] for k in IMAGES[which] if files.get(k) and files[k].rsplit(".", 1)[-1].lower() in RASTER), None)
+
+
+def agent_config() -> dict:
+    from ..routers.branding import branding
+    return {**config(), "company": branding().get("name") or "IT-Support", "icon": image("icon") or "", "logo": image("logo") or ""}
+
+
+async def push_config() -> int:
+    """Send the current help_config to all connected Windows agents (otherwise they only get it on reconnect)."""
+    from . import agentlink
+    with session() as db:
+        win = set(db.scalars(select(Host.id).where(Host.platform == "windows")))
+    msg, sent = agent_config(), 0
+    for hid, link in list(agentlink.links.items()):
+        if hid in win and not link.closed:
+            try:
+                await link.send(t="help_config", **msg)
+                sent += 1
+            except Exception:  # noqa: BLE001 – the agent gets it on reconnect
+                pass
+    return sent
+
+
 def _rule(db) -> AlertRule:
     rule = db.scalar(select(AlertRule).where(AlertRule.kind == KIND))
     if not rule:

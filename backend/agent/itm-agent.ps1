@@ -9,7 +9,7 @@
 param([switch]$Once, [string]$Config, [switch]$ScanUpdates, [switch]$InstallUpdates, [switch]$SecurityOnly,
       [string]$Enroll, [string]$Token, [switch]$Insecure)
 
-$VERSION = "1.3.1"
+$VERSION = "1.3.2"
 $ErrorActionPreference = "SilentlyContinue"
 $ProgressPreference = "SilentlyContinue"
 try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}
@@ -515,7 +515,17 @@ $f.Text = "$($cfg.company) - Problem melden"
 $f.Font = New-Object Drawing.Font('Segoe UI', 10)
 $f.ClientSize = New-Object Drawing.Size(520, 600)
 $f.StartPosition = 'CenterScreen'; $f.FormBorderStyle = 'FixedDialog'; $f.MaximizeBox = $false; $f.MinimizeBox = $false; $f.TopMost = $true
+$appIcon = $null
+function Read-Image($p) { New-Object Drawing.Bitmap (New-Object IO.MemoryStream (, [IO.File]::ReadAllBytes($p))) }  # no file lock (the agent replaces them)
+try { $appIcon = [Drawing.Icon]::FromHandle((Read-Image (Join-Path $dir 'icon.png')).GetHicon()); $f.Icon = $appIcon } catch { }
 $y = 14
+$logoFile = Join-Path $dir 'logo.png'
+if (Test-Path $logoFile) {
+  try {
+    $pic = New-Object Windows.Forms.PictureBox; $pic.Image = Read-Image $logoFile; $pic.SizeMode = 'Zoom'
+    $pic.Location = New-Object Drawing.Point(16, $y); $pic.Size = New-Object Drawing.Size(488, 64); $f.Controls.Add($pic); $y += 76
+  } catch { }
+}
 function Add-Label($text, $bold) {
   $l = New-Object Windows.Forms.Label; $l.Text = $text; $l.Location = New-Object Drawing.Point(16, $script:y); $l.AutoSize = $true
   if ($bold) { $l.Font = New-Object Drawing.Font('Segoe UI', 10, [Drawing.FontStyle]::Bold) }
@@ -547,6 +557,7 @@ $send = New-Object Windows.Forms.Button; $send.Text = 'Senden'; $send.Location =
 $cancel = New-Object Windows.Forms.Button; $cancel.Text = 'Abbrechen'; $cancel.Location = New-Object Drawing.Point(414, ($y + 6)); $cancel.Size = New-Object Drawing.Size(90, 32)
 $cancel.Add_Click({ $f.Close() }); $f.AcceptButton = $send; $f.CancelButton = $cancel
 $f.Controls.Add($send); $f.Controls.Add($cancel)
+$f.ClientSize = New-Object Drawing.Size(520, ($y + 52))
 function Get-Choice($radios) { foreach ($k in $radios.Keys) { if ($radios[$k].Checked) { return $k } }; return $null }
 $send.Add_Click({
   if (-not $short.Text.Trim()) { [Windows.Forms.MessageBox]::Show('Bitte geben Sie eine Kurzbeschreibung ein.', 'Problem melden') | Out-Null; $short.Focus(); return }
@@ -566,7 +577,7 @@ if (-not $script:sentId) { return }
 # small confirmation; the ticket number (or a rejection) is filled in as soon as the agent has delivered the report
 $c = New-Object Windows.Forms.Form
 $c.Text = "$($cfg.company) - Problem melden"; $c.StartPosition = 'CenterScreen'; $c.FormBorderStyle = 'FixedDialog'; $c.MaximizeBox = $false; $c.MinimizeBox = $false
-$c.TopMost = $true; $c.ShowInTaskbar = $true; $c.ClientSize = New-Object Drawing.Size(380, 130); $c.Font = $f.Font
+$c.TopMost = $true; $c.ShowInTaskbar = $true; if ($appIcon) { $c.Icon = $appIcon }; $c.ClientSize = New-Object Drawing.Size(380, 130); $c.Font = $f.Font
 $ico = New-Object Windows.Forms.PictureBox; $ico.Image = [Drawing.SystemIcons]::Information.ToBitmap(); $ico.Location = New-Object Drawing.Point(18, 20); $ico.Size = New-Object Drawing.Size(32, 32)
 $msg = New-Object Windows.Forms.Label; $msg.Location = New-Object Drawing.Point(64, 18); $msg.Size = New-Object Drawing.Size(300, 64)
 $msg.Text = "Vielen Dank! Ihre Meldung wird gesendet ..."
@@ -587,12 +598,73 @@ $c.Add_FormClosed({ $timer.Stop() })
 [void]$c.ShowDialog()
 '@
 
+function Get-HelpImage($which) {
+  # brand image from the server (agent token) → System.Drawing image, or $null
+  $tmp = Join-Path $HelpDir "$which.download"
+  try {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+    if ($cfg.verify_tls -eq $false) { [Net.ServicePointManager]::ServerCertificateValidationCallback = { $true } }
+    Invoke-WebRequest -Uri ($cfg.url.TrimEnd("/") + "/api/agent/help-image/$which") -Headers @{ Authorization = "Bearer $($cfg.token)" } `
+      -OutFile $tmp -UseBasicParsing -TimeoutSec 30
+    $bytes = [IO.File]::ReadAllBytes($tmp)
+    return [Drawing.Image]::FromStream((New-Object IO.MemoryStream (, $bytes)))
+  } catch { return $null } finally { Remove-Item $tmp -Force -ErrorAction SilentlyContinue }
+}
+
+function Get-ScaledPng($img, [int]$w, [int]$h) {
+  # draw $img centered into a transparent w×h canvas (aspect ratio kept) and return PNG bytes
+  $bmp = New-Object Drawing.Bitmap $w, $h
+  $g = [Drawing.Graphics]::FromImage($bmp)
+  $g.InterpolationMode = 'HighQualityBicubic'; $g.SmoothingMode = 'HighQuality'; $g.PixelOffsetMode = 'HighQuality'
+  $g.Clear([Drawing.Color]::Transparent)
+  $r = [Math]::Min($w / $img.Width, $h / $img.Height)
+  $dw = [int][Math]::Max(1, [Math]::Round($img.Width * $r)); $dh = [int][Math]::Max(1, [Math]::Round($img.Height * $r))
+  $g.DrawImage($img, [int](($w - $dw) / 2), [int](($h - $dh) / 2), $dw, $dh); $g.Dispose()
+  $ms = New-Object IO.MemoryStream; $bmp.Save($ms, [Drawing.Imaging.ImageFormat]::Png); $bmp.Dispose()
+  return , $ms.ToArray()
+}
+
+function Update-HelpImages($hc) {
+  # icon (shortcut + windows) and header logo of the help form from the branding; returns the .ico path or $null
+  Add-Type -AssemblyName System.Drawing
+  foreach ($old in @(Get-ChildItem (Join-Path $HelpDir '*') -Include 'icon-*.ico', 'icon.png', 'logo.png' -File -ErrorAction SilentlyContinue)) {
+    Remove-Item $old.FullName -Force -ErrorAction SilentlyContinue
+  }
+  if ($hc.logo) {
+    $img = Get-HelpImage 'logo'
+    if ($img) { try { [IO.File]::WriteAllBytes((Join-Path $HelpDir 'logo.png'), (Get-ScaledPng $img ([Math]::Min(976, $img.Width)) ([Math]::Min(976, $img.Width) * $img.Height / $img.Width))) } finally { $img.Dispose() } }
+  }
+  if (-not $hc.icon) { return $null }
+  $img = Get-HelpImage 'icon'
+  if (-not $img) { return $null }
+  try {
+    $sizes = @(16, 24, 32, 48, 64, 256)
+    $pngs = @(foreach ($sz in $sizes) { , (Get-ScaledPng $img $sz $sz) })
+    [IO.File]::WriteAllBytes((Join-Path $HelpDir 'icon.png'), (Get-ScaledPng $img 64 64))
+  } finally { $img.Dispose() }
+  # .ico with PNG frames (Windows Vista+); a new file name per version so Explorer's icon cache shows the new one
+  $ms = New-Object IO.MemoryStream; $bw = New-Object IO.BinaryWriter $ms
+  $bw.Write([uint16]0); $bw.Write([uint16]1); $bw.Write([uint16]$sizes.Count)
+  $off = 6 + 16 * $sizes.Count
+  for ($i = 0; $i -lt $sizes.Count; $i++) {
+    $d = if ($sizes[$i] -ge 256) { 0 } else { $sizes[$i] }
+    $bw.Write([byte]$d); $bw.Write([byte]$d); $bw.Write([byte]0); $bw.Write([byte]0)
+    $bw.Write([uint16]1); $bw.Write([uint16]32); $bw.Write([uint32]$pngs[$i].Length); $bw.Write([uint32]$off)
+    $off += $pngs[$i].Length
+  }
+  foreach ($p in $pngs) { $bw.Write($p) }
+  $bw.Flush()
+  $path = Join-Path $HelpDir ("icon-{0}.ico" -f ($hc.icon -replace '[^0-9A-Za-z]', ''))
+  [IO.File]::WriteAllBytes($path, $ms.ToArray())
+  return $path
+}
+
 function Update-Help {
   # configuration from the server (help_config over the channel); refresh files/shortcut on change or hourly
   $raw = [ItmChannel]::HelpConfig
   if (-not $raw) { return }
   $hc = $raw | ConvertFrom-Json
-  $state = "$($hc.enabled)|$($hc.name)|$($hc.company)|$VERSION"
+  $state = "$($hc.enabled)|$($hc.name)|$($hc.company)|$($hc.icon)|$($hc.logo)|$VERSION"
   if ($state -eq $script:HelpState -and ((Get-Date) - $script:HelpSynced).TotalMinutes -lt 60) { return }
   $script:HelpState = $state; $script:HelpSynced = Get-Date
   $desk = [Environment]::GetFolderPath('CommonDesktopDirectory')
@@ -610,12 +682,13 @@ function Update-Help {
   $utf8 = New-Object Text.UTF8Encoding $true
   [IO.File]::WriteAllText((Join-Path $HelpDir 'Hilfe.ps1'), $HelpUi, $utf8)
   [IO.File]::WriteAllText((Join-Path $HelpDir 'help.json'), (@{ company = $hc.company; name = $hc.name } | ConvertTo-Json -Compress), $utf8)
+  $ico = Update-HelpImages $hc
   $ps = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
   [IO.File]::WriteAllText($vbs, ('CreateObject("WScript.Shell").Run """{0}"" -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File ""{1}""", 0, False' -f $ps, (Join-Path $HelpDir 'Hilfe.ps1')), (New-Object Text.ASCIIEncoding))
   $sc = $shell.CreateShortcut($wanted)
   $sc.TargetPath = Join-Path $env:SystemRoot 'System32\wscript.exe'
   $sc.Arguments = '"' + $vbs + '"'
-  $sc.IconLocation = (Join-Path $env:SystemRoot 'System32\shell32.dll') + ',23'
+  $sc.IconLocation = if ($ico) { "$ico,0" } else { (Join-Path $env:SystemRoot 'System32\shell32.dll') + ',23' }
   $sc.Description = "Problem an $($hc.company) melden"
   $sc.Save()
 }

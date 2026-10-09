@@ -8,7 +8,7 @@ import time as _time
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import PlainTextResponse
+from fastapi.responses import FileResponse, PlainTextResponse
 from pydantic import BaseModel
 from sqlalchemy import select
 
@@ -60,10 +60,21 @@ def _agent_host(request: Request) -> Host:
 @router.get("/help-config")
 def help_config(request: Request):
     """Whether the agent should place the "Hilfe" shortcut, and how it is called."""
-    from ..routers.branding import branding
     from ..services import helpdesk
     _agent_host(request)
-    return {**helpdesk.config(), "company": branding().get("name") or "IT-Support"}
+    return helpdesk.agent_config()
+
+
+@router.get("/help-image/{which}")
+def help_image(which: str, request: Request):
+    """Brand image for the help shortcut/window (icon) or the form header (logo)."""
+    from ..routers.branding import BRANDING_DIR
+    from ..services import helpdesk
+    _agent_host(request)
+    name = helpdesk.image(which) if which in helpdesk.IMAGES else None
+    if not name or not (BRANDING_DIR / name).is_file():
+        raise HTTPException(404, "Kein Bild hinterlegt")
+    return FileResponse(BRANDING_DIR / name)
 
 
 class HelpIn(BaseModel):
@@ -139,10 +150,8 @@ async def channel(ws: WebSocket):
             latest = agent_version()
         await link.send(t="welcome", interval=monitor.AGENT_INTERVAL, agent_version=latest)
         if hello.get("platform") == "windows":
-            from ..routers.branding import branding
             from ..services import helpdesk
-            hc = helpdesk.config()
-            await link.send(t="help_config", enabled=hc["enabled"], name=hc["name"], company=branding().get("name") or "IT-Support")
+            await link.send(t="help_config", **helpdesk.agent_config())
 
         async def keepalive():  # lets agents detect dead connections (Windows' ClientWebSocket hides protocol pings)
             while not link.closed:

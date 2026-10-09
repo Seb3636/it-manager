@@ -75,13 +75,22 @@ class BrandingIn(BaseModel):
 COLOR_RE = re.compile(r"^(#[0-9a-fA-F]{3,8})?$")
 
 
+async def _push_help():
+    """Company name/logos are shown by the help shortcut on Windows PCs."""
+    from ..services import helpdesk
+    try:
+        await helpdesk.push_config()
+    except Exception:  # noqa: BLE001 – agents pick it up on reconnect
+        pass
+
+
 @router.get("")
 def get_branding():
     return public_branding()
 
 
 @router.put("")
-def put_branding(data: BrandingIn, user=Depends(require("admin"))):
+async def put_branding(data: BrandingIn, user=Depends(require("admin"))):
     for field in ("accent", "sidebar_bg", "sidebar_bg_light", "login_bg_color"):
         if not COLOR_RE.match(getattr(data, field)):
             raise HTTPException(400, f"Ungültige Farbe: {field}")
@@ -96,6 +105,7 @@ def put_branding(data: BrandingIn, user=Depends(require("admin"))):
     b = branding()
     set_setting("branding", {**data.model_dump(), "files": b["files"]})
     audit(user, "branding_updated")
+    await _push_help()
     return public_branding()
 
 
@@ -121,16 +131,18 @@ async def upload(kind: str, file: UploadFile, user=Depends(require("admin"))):
     b["files"] = {**b["files"], kind: name}
     set_setting("branding", b)
     audit(user, "branding_upload", kind)
+    await _push_help()
     return public_branding()
 
 
 @router.delete("/upload/{kind}")
-def remove_upload(kind: str, user=Depends(require("admin"))):
+async def remove_upload(kind: str, user=Depends(require("admin"))):
     b = branding()
     old = b["files"].pop(kind, None)
     if old:
         (BRANDING_DIR / old).unlink(missing_ok=True)
     set_setting("branding", b)
+    await _push_help()
     return public_branding()
 
 
