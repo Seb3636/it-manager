@@ -88,7 +88,7 @@ def device_summary(d: NetworkDevice) -> dict:
     watched = set(d.watched_ports or [])
     pg = s.get("ping") or {}
     summary = {
-        "id": d.id, "name": d.name, "address": d.address, "status": d.status, "tags": d.tags or [],
+        "id": d.id, "name": d.name, "address": d.address, "status": d.status, "tags": d.tags or [], "customer_id": d.customer_id,
         "kind": d.kind or "switch", "kind_label": catalog.kind_label(d.kind or "switch"), "method": d.method or "snmp",
         "paused": bool(d.paused), "snmp_blocked": d.snmp_blocked,
         "offline_delay": d.offline_delay, "offline_delay_effective": offline_delay(d),

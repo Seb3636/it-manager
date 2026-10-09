@@ -4,7 +4,7 @@ import tarfile
 import tempfile
 from datetime import datetime, timedelta, timezone
 
-from fastapi import APIRouter, Depends, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Depends, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import Response
 from pydantic import BaseModel
 from sqlalchemy import func, select
@@ -68,25 +68,30 @@ def put_settings(data: SettingsIn, user=Depends(require("admin"))):
 
 
 @router.get("/dashboard")
-def dashboard(db: Session = Depends(get_db), _=Depends(current_user)):
-    hosts = [host_summary(h) for h in db.scalars(select(Host).order_by(Host.name))]
-    certs = [cert_dict(c) for c in db.scalars(select(Certificate).order_by(Certificate.not_after))]
-    events = db.scalars(select(AlertEvent).where(AlertEvent.resolved.is_(None)).order_by(AlertEvent.id.desc())).all()
+def dashboard(request: Request, db: Session = Depends(get_db), user=Depends(current_user)):
+    from ..services import tenancy
+    scope = tenancy.selection(request, user)
+    hosts = [host_summary(h) for h in db.scalars(tenancy.where(select(Host).order_by(Host.name), Host, scope))]
+    certs = [cert_dict(c) for c in db.scalars(tenancy.where(select(Certificate).order_by(Certificate.not_after), Certificate, scope))]
+    events = [e for e in db.scalars(select(AlertEvent).where(AlertEvent.resolved.is_(None)).order_by(AlertEvent.id.desc()))
+              if scope is None or tenancy.visible(tenancy.of_key(e.key), scope)]
+    restricted = tenancy.allowed(user) is not None  # no global job/backup figures for users limited to customers
     runs = db.scalars(select(JobRun).order_by(JobRun.id.desc()).limit(10)).all()
     since = datetime.now(timezone.utc) - timedelta(hours=24)
     failed_runs = db.scalar(select(func.count()).select_from(JobRun).where(JobRun.started >= since,
                                                                            JobRun.status.in_(["failed", "partial"])))
     from ..models import NetworkDevice
     from ..services.network import device_summary
-    devices = [device_summary(d) for d in db.scalars(select(NetworkDevice).order_by(NetworkDevice.name))]
+    devices = [device_summary(d) for d in db.scalars(tenancy.where(select(NetworkDevice).order_by(NetworkDevice.name),
+                                                                  NetworkDevice, scope))]
     return {
         "hosts": hosts,
         "devices": devices,
         "certs": certs,
         "alerts": [{"id": e.id, "message": e.message, "severity": e.severity, "started": e.started,
                     "acknowledged": e.acknowledged, "target": event_target(e.key)} for e in events],
-        "runs": [{"id": r.id, "title": r.title, "status": r.status, "started": r.started, "triggered_by": r.triggered_by}
-                 for r in runs],
+        "runs": [] if restricted else [{"id": r.id, "title": r.title, "status": r.status, "started": r.started,
+                                        "triggered_by": r.triggered_by} for r in runs],
         "stats": {
             "hosts_total": len(hosts), "hosts_online": sum(1 for h in hosts if h["status"] == "online"),
             "containers": sum(h["containers_total"] for h in hosts),
@@ -97,14 +102,16 @@ def dashboard(db: Session = Depends(get_db), _=Depends(current_user)):
             "jobs": db.scalar(select(func.count()).select_from(Job)),
             "failed_runs_24h": failed_runs,
             "devices_total": len(devices), "devices_online": sum(1 for d in devices if d["status"] == "online"),
-            **_backup_stats(db),
+            **({} if restricted else _backup_stats(db, scope)),
         },
     }
 
 
-def _backup_stats(db) -> dict:
+def _backup_stats(db, scope=None) -> dict:
     from ..models import BackupJob
-    jobs = db.scalars(select(BackupJob).where(BackupJob.enabled)).all()
+    from ..services import tenancy
+    jobs = [j for j in db.scalars(select(BackupJob).where(BackupJob.enabled))
+            if scope is None or j.host_id and tenancy.visible(tenancy.of_host(j.host_id), scope)]
     last_ok = max((j.last_run for j in jobs if j.last_status == "success" and j.last_run), default=None)
     return {"backup_jobs": len(jobs), "backup_ok": sum(1 for j in jobs if j.last_status == "success"),
             "backup_failed": sum(1 for j in jobs if j.last_status == "failed"),
@@ -143,10 +150,12 @@ def backup(user=Depends(require("admin"))):
 
 @router.websocket("/ws")
 async def websocket(ws: WebSocket):
-    if not ws_user(ws):
+    user = ws_user(ws)
+    if not user:
         await ws.close(code=4401)
         return
-    await hub.connect(ws)
+    from ..services import tenancy
+    await hub.connect(ws, user.id, tenancy.allowed(user))
     try:
         while True:
             # browser heartbeat: keeps reverse proxies from closing idle connections, lets both sides detect dead ones

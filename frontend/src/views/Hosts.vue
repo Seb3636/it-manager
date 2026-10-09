@@ -7,6 +7,8 @@ import Activity from '../components/Activity.vue'
 import Bar from '../components/Bar.vue'
 import Modal from '../components/Modal.vue'
 import TagInput from '../components/TagInput.vue'
+import CustomerBadge from '../components/CustomerBadge.vue'
+import CustomerSelect from '../components/CustomerSelect.vue'
 import { can, showRun, store, toast } from '../store'
 import { ago } from '../utils'
 
@@ -42,7 +44,7 @@ const hosts = computed(() => Object.values(store.hosts)
 
 function openAdd() {
   form.value = { name: '', address: '', port: 22, credential_id: credentials.value[0]?.id ?? null, tags: [], description: '',
-    monitor_mode: 'ssh', install_agent: false, platform: 'auto' }
+    monitor_mode: 'ssh', install_agent: false, platform: 'auto', customer_id: null }
   showAdd.value = true
 }
 async function save() {
@@ -101,7 +103,7 @@ async function runCmd() {
         <tr v-for="h in hosts" :key="h.id" class="click" @click="$router.push(`/hosts/${h.id}`)">
           <td v-if="can('operator')" @click.stop><input type="checkbox" :checked="selected.has(h.id)" @change="toggle(h.id)" /></td>
           <td><span class="dot" :class="h.status"></span></td>
-          <td><strong>{{ h.name }}</strong> <Activity :host-id="h.id" /><div class="muted small">{{ h.os }}</div></td>
+          <td><strong>{{ h.name }}</strong> <CustomerBadge :id="h.customer_id" /> <Activity :host-id="h.id" /><div class="muted small">{{ h.os }}</div></td>
           <td class="mono small">{{ h.address }}</td>
           <td><Tag v-for="t in h.tags" :key="t" :name="t" /></td>
           <td class="nowrap"><span v-if="h.transport === 'agent'" class="badge" :class="h.agent_connected ? 'ok' : 'crit'"
@@ -149,6 +151,7 @@ New-NetFirewallRule -Name sshd -DisplayName 'OpenSSH Server' -Protocol TCP -Loca
         <select v-model="form.credential_id"><option :value="null">– keiner –</option>
           <option v-for="c in credentials" :key="c.id" :value="c.id">{{ c.name }} ({{ c.username }})</option></select>
       </label>
+      <CustomerSelect v-model="form.customer_id" is-new />
       <label class="field full"><span>Tags</span><TagInput v-model="form.tags" /></label>
       <label class="field full"><span>Beschreibung</span><input v-model="form.description" /></label>
       <label class="field full"><span>Monitoring</span>

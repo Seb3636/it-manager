@@ -1,4 +1,6 @@
 <script setup>
+import CustomerBadge from '../components/CustomerBadge.vue'
+import CustomerSelect from '../components/CustomerSelect.vue'
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { get, post } from '../api'
@@ -43,7 +45,7 @@ function daysColor(d) { return d == null ? '' : d < 14 ? 'var(--crit)' : d < 30 
     <table>
       <thead><tr><th>Name</th><th>Domains</th><th>Status</th><th>Gültig bis</th><th>Rest</th><th>Verteilung</th><th>Aussteller</th></tr></thead>
       <tr v-for="c in certs" :key="c.id" class="click" @click="$router.push(`/certificates/${c.id}`)">
-        <td><strong>{{ c.name }}</strong></td>
+        <td><strong>{{ c.name }}</strong> <CustomerBadge :id="c.customer_id" /></td>
         <td class="small">{{ c.domains.join(', ') }}</td>
         <td><Status :value="c.status" /></td>
         <td class="small nowrap">{{ dt(c.not_after) }}</td>
@@ -62,6 +64,7 @@ function daysColor(d) { return d == null ? '' : d < 14 ? 'var(--crit)' : d < 30 
       <label class="field full"><span>Domains (eine pro Zeile oder kommagetrennt, Wildcards erlaubt)</span>
         <textarea v-model="edit.domainsText" placeholder="example.com&#10;*.example.com" style="min-height:90px" class="mono"></textarea></label>
       <label class="field"><span>Name (optional)</span><input v-model="edit.name" /></label>
+      <CustomerSelect v-model="edit.customer_id" is-new />
       <label class="field"><span>DNS-Provider</span><select v-model="edit.dns_provider_id"><option v-for="p in dns" :key="p.id" :value="p.id">{{ p.name }} ({{ p.code }})</option></select></label>
       <label class="field"><span>CA</span><select v-model="edit.server"><option v-for="(l, k) in meta.servers" :key="k" :value="k">{{ l }}</option></select></label>
       <label class="field"><span>Schlüsseltyp</span><select v-model="edit.key_type"><option v-for="k in meta.key_types" :key="k">{{ k }}</option></select>

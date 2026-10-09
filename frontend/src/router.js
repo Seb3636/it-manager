@@ -4,6 +4,7 @@ const routes = [
   { path: '/login', component: () => import('./views/Login.vue'), meta: { public: true } },
   { path: '/reset-password', component: () => import('./views/ResetPassword.vue'), meta: { public: true } },
   { path: '/', component: () => import('./views/Dashboard.vue') },
+  { path: '/customers', component: () => import('./views/Customers.vue') },
   { path: '/hosts', component: () => import('./views/Hosts.vue') },
   { path: '/checks', component: () => import('./views/Checks.vue') },
   { path: '/hosts/enroll', component: () => import('./views/EnrollTokens.vue') },

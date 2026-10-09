@@ -6,7 +6,7 @@ import { can } from '../store'
 import { DEVICE_ICONS, speed } from '../utils'
 
 // "Angeschlossen an": the switch/firewall ports a host or device is plugged into (live port state from the switch).
-const props = defineProps({ hostId: Number, deviceId: Number })
+const props = defineProps({ hostId: Number, deviceId: Number, customerId: Number })
 const links = ref([])
 const adding = ref(false)
 
@@ -46,7 +46,7 @@ async function remove(l) {
       </tr>
     </table>
     <p v-else class="muted small" style="margin:0">Nicht zugeordnet. Hier oder in der Portliste des Switches festlegen, an welchem Port das Gerät hängt.</p>
-    <PortLinkEditor v-if="adding" :fixed="hostId ? { type: 'host', id: hostId } : { type: 'device', id: deviceId }"
+    <PortLinkEditor v-if="adding" :customer-id="customerId" :fixed="hostId ? { type: 'host', id: hostId } : { type: 'device', id: deviceId }"
       @close="adding = false" @saved="adding = false; load()" />
   </div>
 </template>

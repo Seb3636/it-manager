@@ -18,6 +18,8 @@ import RemoteDesktop from '../components/RemoteDesktop.vue'
 import HyperVView from '../components/HyperVView.vue'
 import UserReports from '../components/UserReports.vue'
 import DesktopSettings from '../components/DesktopSettings.vue'
+import CustomerBadge from '../components/CustomerBadge.vue'
+import CustomerSelect from '../components/CustomerSelect.vue'
 import { can, showRun, store, toast } from '../store'
 import { ago, bytes, duration, fmtValue, rate } from '../utils'
 
@@ -148,7 +150,7 @@ watch(tab, t => { if (t === 'settings') editForm() })
 function editForm() {
   const h = host.value
   form.value = { name: h.name, address: h.address, port: h.port, credential_id: h.credential_id, tags: [...h.tags],
-    description: h.description, monitor_mode: h.monitor_mode, platform: h.platform || 'linux' }
+    description: h.description, monitor_mode: h.monitor_mode, platform: h.platform || 'linux', customer_id: h.customer_id }
 }
 async function saveHost() { await put(`/hosts/${props.id}`, form.value); toast('Gespeichert', 'success'); load() }
 async function test() {
@@ -281,7 +283,7 @@ const tabs = computed(() => [
   <div v-if="host">
     <div class="page-head">
       <router-link to="/hosts" class="muted">Hosts /</router-link>
-      <h1 class="row"><span class="dot" :class="host.status"></span>{{ host.name }}</h1>
+      <h1 class="row"><span class="dot" :class="host.status"></span>{{ host.name }} <CustomerBadge :id="host.customer_id" always /></h1>
       <span class="muted mono small">{{ host.address }}</span>
       <Tag v-for="t in host.tags" :key="t" :name="t" />
       <Activity :host-id="host.id" />
@@ -341,7 +343,7 @@ const tabs = computed(() => [
           </table>
         </div>
       </div>
-      <ConnectedTo :host-id="host.id" class="mb" />
+      <ConnectedTo :host-id="host.id" :customer-id="host.customer_id" class="mb" />
       <div v-if="pinnedChecks.length" class="card mb">
         <div class="row between mb"><h2 style="margin:0">Checks</h2>
           <a href="#" class="small" @click.prevent="tab = 'checks'">alle anzeigen →</a></div>
@@ -576,6 +578,7 @@ const tabs = computed(() => [
               <option value="linux">Linux</option><option value="windows">Windows</option></select></label>
             <label class="field"><span>SSH-Zugang</span><select v-model="form.credential_id"><option :value="null">–</option>
               <option v-for="c in credentials" :key="c.id" :value="c.id">{{ c.name }} ({{ c.username }})</option></select></label>
+            <CustomerSelect v-model="form.customer_id" />
             <label class="field full"><span>Tags</span><TagInput v-model="form.tags" /></label>
             <label class="field full"><span>Beschreibung</span><input v-model="form.description" /></label>
             <label class="field full"><span>Monitoring</span><select v-model="form.monitor_mode">

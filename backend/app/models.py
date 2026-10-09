@@ -27,6 +27,18 @@ class TS(TypeDecorator):
         return value
 
 
+class Customer(Base):
+    """Customer (tenant): owns hosts, network devices, certificates and enroll tokens; users can be limited to customers."""
+    __tablename__ = "customers"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(128), unique=True)
+    short: Mapped[str | None] = mapped_column(String(16))  # abbreviation shown in lists
+    color: Mapped[str | None] = mapped_column(String(16))
+    notes: Mapped[str | None] = mapped_column(Text)
+    own: Mapped[bool] = mapped_column(Boolean, default=False)  # own company: default for new objects
+    created: Mapped[datetime] = mapped_column(TS(), default=utcnow)
+
+
 class User(Base):
     __tablename__ = "users"
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -41,6 +53,7 @@ class User(Base):
     created: Mapped[datetime] = mapped_column(TS(), default=utcnow)
     last_login: Mapped[datetime | None] = mapped_column(TS())
     pw_changed: Mapped[datetime | None] = mapped_column(TS())  # sessions issued before are invalid
+    customers: Mapped[list] = mapped_column(JSON, default=list)  # customer ids this user may see; empty = all
 
 
 class Credential(Base):
@@ -58,6 +71,7 @@ class Credential(Base):
 class Host(Base):
     __tablename__ = "hosts"
     id: Mapped[int] = mapped_column(primary_key=True)
+    customer_id: Mapped[int | None] = mapped_column(Integer, index=True)
     name: Mapped[str] = mapped_column(String(128))
     address: Mapped[str] = mapped_column(String(255))
     port: Mapped[int] = mapped_column(Integer, default=22)
@@ -111,6 +125,7 @@ class DnsProvider(Base):
 class Certificate(Base):
     __tablename__ = "certificates"
     id: Mapped[int] = mapped_column(primary_key=True)
+    customer_id: Mapped[int | None] = mapped_column(Integer, index=True)
     name: Mapped[str] = mapped_column(String(128))
     domains: Mapped[list] = mapped_column(JSON, default=list)
     dns_provider_id: Mapped[int | None] = mapped_column(ForeignKey("dns_providers.id", ondelete="SET NULL"))
@@ -263,6 +278,7 @@ class MailRoute(Base):
     tags: Mapped[list] = mapped_column(JSON, default=list)
     cert_ids: Mapped[list] = mapped_column(JSON, default=list)
     device_ids: Mapped[list] = mapped_column(JSON, default=list)
+    customer_ids: Mapped[list] = mapped_column(JSON, default=list)  # only events of these customers; empty = all
     channel_ids: Mapped[list] = mapped_column(JSON, default=list)  # push/chat channels in addition to e-mail recipients
     min_severity: Mapped[str] = mapped_column(String(16), default="warning")
     send_resolved: Mapped[bool] = mapped_column(Boolean, default=True)
@@ -321,6 +337,7 @@ class NetworkDevice(Base):
     """SNMP-managed network device (switch, router, firewall, AP)."""
     __tablename__ = "network_devices"
     id: Mapped[int] = mapped_column(primary_key=True)
+    customer_id: Mapped[int | None] = mapped_column(Integer, index=True)
     name: Mapped[str] = mapped_column(String(128))
     kind: Mapped[str] = mapped_column(String(16), default="switch")  # switch|router|firewall|ap|printer|camera|ups|iot|server|other
     method: Mapped[str] = mapped_column(String(8), default="snmp")  # snmp | ping
@@ -505,6 +522,7 @@ class EnrollToken(Base):
     """Token for registering hosts with the agent installer: limited lifetime and number of hosts."""
     __tablename__ = "enroll_tokens"
     id: Mapped[int] = mapped_column(primary_key=True)
+    customer_id: Mapped[int | None] = mapped_column(Integer)  # enrolled hosts belong to this customer
     name: Mapped[str] = mapped_column(String(128))
     token_hash: Mapped[str] = mapped_column(String(128), unique=True)
     prefix: Mapped[str] = mapped_column(String(16))

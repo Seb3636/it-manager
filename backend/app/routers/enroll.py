@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 from ..db import get_db
 from ..models import EnrollToken, Host
 from ..security import audit, require
+from ..services import tenancy
 from .agent import _server_url
 
 router = APIRouter(prefix="/api/enroll-tokens", tags=["enroll"])
@@ -23,6 +24,7 @@ class TokenIn(BaseModel):
     tags: list[str] = []
     monitor_only: bool = False
     require_approval: bool = False
+    customer_id: int | None = None
 
 
 def token_dict(t: EnrollToken, db) -> dict:
@@ -30,7 +32,7 @@ def token_dict(t: EnrollToken, db) -> dict:
     hosts = db.scalars(select(Host).where(Host.enroll_token_id == t.id).order_by(Host.created)).all()
     state = "widerrufen" if t.revoked else "abgelaufen" if t.expires <= now else "aufgebraucht" if t.uses >= t.max_uses else "aktiv"
     return {"id": t.id, "name": t.name, "prefix": t.prefix, "expires": t.expires, "max_uses": t.max_uses, "uses": t.uses,
-            "tags": t.tags or [], "monitor_only": t.monitor_only, "require_approval": t.require_approval,
+            "tags": t.tags or [], "customer_id": t.customer_id, "monitor_only": t.monitor_only, "require_approval": t.require_approval,
             "revoked": t.revoked, "created": t.created, "created_by": t.created_by, "last_used": t.last_used,
             "state": state, "active": state == "aktiv",
             "hosts": [{"id": h.id, "name": h.name, "created": h.created, "approved": h.approved is not False} for h in hosts]}
@@ -49,8 +51,9 @@ def commands(request: Request, token: str) -> dict:
 
 
 @router.get("")
-def list_tokens(db: Session = Depends(get_db), _=Depends(require("admin"))):
-    return [token_dict(t, db) for t in db.scalars(select(EnrollToken).order_by(EnrollToken.id.desc())).all()]
+def list_tokens(request: Request, db: Session = Depends(get_db), user=Depends(require("admin"))):
+    q = tenancy.where(select(EnrollToken).order_by(EnrollToken.id.desc()), EnrollToken, tenancy.selection(request, user))
+    return [token_dict(t, db) for t in db.scalars(q).all()]
 
 
 @router.post("")
@@ -65,7 +68,7 @@ def create_token(data: TokenIn, request: Request, db: Session = Depends(get_db),
     t = EnrollToken(name=data.name.strip(), token_hash=hashlib.sha256(token.encode()).hexdigest(), prefix=token[:10],
                     expires=datetime.now(timezone.utc) + timedelta(hours=data.valid_hours), max_uses=data.max_uses,
                     tags=data.tags, monitor_only=data.monitor_only, require_approval=data.require_approval,
-                    created_by=user.username)
+                    created_by=user.username, customer_id=tenancy.assign(request, user, data.customer_id))
     db.add(t)
     db.commit()
     audit(user, "enroll_token_created", t.name, detail=f"{t.max_uses} Gerät(e), gültig {data.valid_hours:g} h")

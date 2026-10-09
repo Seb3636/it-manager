@@ -7,7 +7,7 @@ import { applyBranding, branding } from './branding'
 import Brand from './components/Brand.vue'
 import Modal from './components/Modal.vue'
 import RunView from './components/RunView.vue'
-import { can, connectWs, disconnectWs, dismiss, store } from './store'
+import { can, connectWs, disconnectWs, dismiss, loadCustomers, restricted, setCustomer, store } from './store'
 
 const router = useRouter()
 const route = useRoute()
@@ -42,7 +42,7 @@ async function checkAuth() {
 onMounted(async () => { await router.isReady(); checkAuth() })
 
 watch(() => store.user, u => {
-  if (u) { connectWs(); loadCatalog() }
+  if (u) { connectWs(); loadCatalog(); loadCustomers() }
   else { disconnectWs(); if (store.authChecked && !route.meta.public) router.push('/login') }
 })
 watch(() => [store.authChecked, route.path], () => {
@@ -62,6 +62,7 @@ const SVG = { bell: 'M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9M13.73 21a2 2 0
 const NAV = [
   { section: 'Übersicht' },
   { to: '/', label: 'Dashboard', ico: '◧' },
+  { to: '/customers', label: 'Kunden', ico: '◫' },
   { section: 'Infrastruktur' },
   { to: '/hosts', label: 'Hosts', ico: '▤', module: 'hosts' },
   { to: '/network', label: 'Netzwerkgeräte', ico: '⇄', module: 'network' },
@@ -84,8 +85,11 @@ const NAV = [
   { to: '/docs', label: 'Dokumentation', ico: '?' },
 ]
 // hidden modules and missing roles remove items; a section without visible items disappears too
+// users limited to customers only get the customer-specific pages
+const SCOPED = ['/', '/customers', '/hosts', '/network', '/certificates', '/alerts', '/docs']
 const nav = computed(() => {
-  const items = NAV.filter(n => n.section || ((!n.module || !(branding.hidden_modules || []).includes(n.module)) && (!n.role || can(n.role))))
+  const items = NAV.filter(n => n.section || ((!n.module || !(branding.hidden_modules || []).includes(n.module)) && (!n.role || can(n.role))
+    && (!restricted() || SCOPED.includes(n.to))))
   return items.filter((n, i) => !n.section || (items[i + 1] && !items[i + 1].section))
 })
 </script>
@@ -96,6 +100,12 @@ const nav = computed(() => {
   <div v-else-if="store.user" class="layout">
     <aside class="sidebar" :class="{ open: menuOpen }">
       <router-link to="/" style="color:inherit;text-decoration:none"><Brand :theme="theme" /></router-link>
+      <div v-if="store.customers.length > 1 || store.customers.length && !restricted()" class="customer-pick">
+        <select :value="store.customer || ''" title="Kunde – alle Listen zeigen nur diesen Kunden" @change="setCustomer(+$event.target.value)">
+          <option v-if="!restricted() || store.customers.length > 1" value="">Alle Kunden</option>
+          <option v-for="c in store.customers" :key="c.id" :value="c.id">{{ c.name }}</option>
+        </select>
+      </div>
       <nav class="nav">
         <template v-for="(n, i) in nav" :key="i">
           <template v-if="!n.role || can(n.role)">
@@ -131,7 +141,7 @@ const nav = computed(() => {
     <main class="main">
       <button class="menu-btn mb" @click="menuOpen = !menuOpen">☰ Menü</button>
       <!-- remount after a server restart so the page reloads its data -->
-      <router-view :key="`${route.fullPath}#${store.reconnectTick}`" />
+      <router-view :key="`${route.fullPath}#${store.reconnectTick}#${store.customer}`" />
     </main>
   </div>
   <Modal v-if="store.runOverlay" :title="`Ausführung #${store.runOverlay}`" size="wide" @close="store.runOverlay = null">
@@ -147,3 +157,8 @@ const nav = computed(() => {
     <div v-for="t in store.toasts" :key="t.id" class="toast" :class="t.type" @click="t.action?.(); dismiss(t.id)">{{ t.message }}</div>
   </div>
 </template>
+
+<style scoped>
+.customer-pick { padding: 0 12px 10px; }
+.customer-pick select { width: 100%; font-weight: 600; }
+</style>

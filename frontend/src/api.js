@@ -2,8 +2,9 @@ import { checkServer, markServerDown, store, toast } from './store'
 
 export class ApiError extends Error {}
 
-export async function api(method, url, body, { silent = false } = {}) {
+export async function api(method, url, body, { silent = false, allCustomers = false } = {}) {
   const opts = { method, credentials: 'same-origin', headers: {} }
+  if (store.customer && !allCustomers) opts.headers['X-Customer'] = String(store.customer) // lists show only the selected customer
   if (body !== undefined) {
     opts.headers['Content-Type'] = 'application/json'
     opts.body = JSON.stringify(body)

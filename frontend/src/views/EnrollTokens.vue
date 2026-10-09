@@ -1,4 +1,6 @@
 <script setup>
+import CustomerBadge from '../components/CustomerBadge.vue'
+import CustomerSelect from '../components/CustomerSelect.vue'
 import { onMounted, ref } from 'vue'
 import { del, get, post, put } from '../api'
 import Modal from '../components/Modal.vue'
@@ -18,7 +20,8 @@ async function load() { tokens.value = await get('/enroll-tokens') }
 onMounted(() => { load(); loadHelp() })
 
 function open() {
-  edit.value = { name: '', valid_hours: 24, max_uses: 1, tags: [], monitor_only: false, require_approval: false, custom: false }
+  edit.value = { name: '', valid_hours: 24, max_uses: 1, tags: [], monitor_only: false, require_approval: false, custom: false,
+    customer_id: null }
 }
 async function save() {
   created.value = await post('/enroll-tokens', edit.value)
@@ -52,7 +55,7 @@ const stateClass = s => ({ aktiv: 'ok', aufgebraucht: '', abgelaufen: '', widerr
   <div class="card table-wrap"><table>
     <thead><tr><th>Name</th><th>Status</th><th>Verwendet</th><th>Gültig bis</th><th>Voreinstellungen</th><th>Registrierte Hosts</th><th></th></tr></thead>
     <tr v-for="t in tokens" :key="t.id" :style="{ opacity: t.active ? 1 : .6 }">
-      <td><strong>{{ t.name }}</strong><div class="muted small mono">{{ t.prefix }}… · von {{ t.created_by }}</div></td>
+      <td><strong>{{ t.name }}</strong> <CustomerBadge :id="t.customer_id" /><div class="muted small mono">{{ t.prefix }}… · von {{ t.created_by }}</div></td>
       <td><span class="badge" :class="stateClass(t.state)">{{ t.state }}</span></td>
       <td class="nowrap">{{ t.uses }} / {{ t.max_uses }}</td>
       <td class="small nowrap">{{ dt(t.expires) }}</td>
@@ -89,6 +92,7 @@ const stateClass = s => ({ aktiv: 'ok', aufgebraucht: '', abgelaufen: '', widerr
           <label class="check small"><input v-model="edit.custom" type="checkbox" /> eigene Dauer (Stunden)</label></label>
         <label class="field"><span>Maximale Anzahl Geräte</span><input v-model.number="edit.max_uses" type="number" min="1" max="1000" /></label>
       </div>
+      <CustomerSelect v-model="edit.customer_id" label="Kunde der registrierten Hosts" is-new />
       <label class="field"><span>Tags für registrierte Hosts</span><TagInput v-model="edit.tags" /></label>
       <label class="check"><input v-model="edit.require_approval" type="checkbox" /> Neue Hosts müssen erst freigegeben werden (bis dahin keine Befehle)</label>
       <label class="check"><input v-model="edit.monitor_only" type="checkbox" /> Nur-Monitoring: der Agent nimmt keine Befehle an (keine Updates, Skripte, Terminal …)</label>

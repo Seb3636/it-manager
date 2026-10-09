@@ -171,7 +171,7 @@ const pingHist = computed(() => history.value.filter(m => m.rtt != null || m.los
             <td class="small nowrap">{{ ifaceLabel(h.iface) }}<span v-if="h.speed" class="muted"> · {{ h.speed }} Mbit/s</span></td>
             <td class="small nowrap"><span v-if="h.guest" class="badge small">Gast</span><span v-if="h.vpn" class="badge small">VPN</span>
               <span v-if="h.disallow || h.wan_access === 'denied'" class="badge warn small" title="Internetzugang gesperrt">gesperrt</span></td>
-            <td><AddPingDevice :name="h.name" :ip="h.ip" :probe-host-id="dev.probe_host_id" :source="`FRITZ!Box ${dev.name}`" /></td>
+            <td><AddPingDevice :name="h.name" :ip="h.ip" :probe-host-id="dev.probe_host_id" :customer-id="dev.customer_id" :source="`FRITZ!Box ${dev.name}`" /></td>
             <td v-if="control" class="right"><button v-if="!h.active && h.mac" class="sm" :disabled="isBusy('wol', h.mac)" title="Wake-on-LAN"
               @click="act('wol', { mac: h.mac })">⏻ Wecken</button></td>
           </tr>

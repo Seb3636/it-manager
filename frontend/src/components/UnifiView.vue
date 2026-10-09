@@ -179,7 +179,7 @@ const typeLabel = { WIRELESS: 'WLAN', WIRED: 'LAN', VPN: 'VPN', TELEPORT: 'Telep
           <td><strong>{{ c.name }}</strong></td><td><span class="badge">{{ typeLabel[c.type] || c.type }}</span></td>
           <td class="mono small">{{ c.ip || '–' }}</td><td class="mono small">{{ c.mac }}</td>
           <td class="small">{{ devById[c.uplink]?.name || '–' }}</td><td class="small muted">{{ c.since ? ago(c.since) : '–' }}</td>
-          <td><AddPingDevice :name="c.name" :ip="c.ip" :probe-host-id="dev.probe_host_id" :source="`UniFi ${dev.name}`" /></td>
+          <td><AddPingDevice :name="c.name" :ip="c.ip" :probe-host-id="dev.probe_host_id" :customer-id="dev.customer_id" :source="`UniFi ${dev.name}`" /></td>
         </tr>
       </table></div>
     </template>

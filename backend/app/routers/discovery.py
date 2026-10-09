@@ -1,6 +1,6 @@
 import asyncio
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 from ..db import get_db
 from ..models import Credential, Host, NetworkDevice
 from ..security import audit, require
-from ..services import discovery, monitor, network
+from ..services import discovery, monitor, network, tenancy
 from .network import DeviceIn, _apply
 
 router = APIRouter(prefix="/api/discovery", tags=["discovery"])
@@ -21,6 +21,7 @@ class ScanIn(BaseModel):
 
 
 class ImportIn(BaseModel):
+    customer_id: int | None = None
     items: list[dict]
     tags: list[str] = []
 
@@ -68,8 +69,11 @@ def cancel_scan(sid: str, _=Depends(require("admin"))):
 
 
 @router.post("/import")
-async def import_items(data: ImportIn, db: Session = Depends(get_db), user=Depends(require("admin"))):
-    existing = {h.address for h in db.scalars(select(Host)).all()} | {d.address for d in db.scalars(select(NetworkDevice)).all()}
+async def import_items(data: ImportIn, request: Request, db: Session = Depends(get_db), user=Depends(require("admin"))):
+    cust = tenancy.assign(request, user, data.customer_id)
+    # the same private address can exist at several customers – only duplicates within this customer are skipped
+    existing = {h.address for h in db.scalars(select(Host).where(Host.customer_id == cust)).all()} | \
+        {d.address for d in db.scalars(select(NetworkDevice).where(NetworkDevice.customer_id == cust)).all()}
     created, skipped, errors = [], [], []
     for raw in data.items:
         it = {**raw}
@@ -86,7 +90,7 @@ async def import_items(data: ImportIn, db: Session = Depends(get_db), user=Depen
                 cred = it.get("credential_id")
                 if cred and not db.get(Credential, cred):
                     raise ValueError("SSH-Zugang nicht gefunden")
-                h = Host(name=name, address=ip, port=22, credential_id=cred, tags=tags,
+                h = Host(name=name, address=ip, port=22, credential_id=cred, tags=tags, customer_id=cust,
                          description=it.get("description"), monitor_mode="ssh" if cred else "none",
                          platform=it.get("platform") if it.get("platform") in ("linux", "windows") else "auto")
                 db.add(h)
@@ -99,6 +103,7 @@ async def import_items(data: ImportIn, db: Session = Depends(get_db), user=Depen
                 _apply(d, DeviceIn(name=name, address=ip, kind=it.get("kind") or "other", method=as_,
                                    credential_id=it.get("credential_id") if as_ == "snmp" else None,
                                    tags=tags, description=it.get("description"), interval=60))
+                d.customer_id = cust
                 db.add(d)
                 db.commit()
                 asyncio.create_task(network.poll(d.id))

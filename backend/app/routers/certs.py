@@ -3,7 +3,7 @@ import io
 import re
 import zipfile
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import Response
 from pydantic import BaseModel
 from sqlalchemy import select
@@ -13,7 +13,7 @@ from ..crypto import decrypt_json, encrypt_json
 from ..db import get_db
 from ..models import CertDeployment, Certificate, DeployTarget, DnsProvider
 from ..security import audit, current_user, require
-from ..services import lego
+from ..services import lego, tenancy
 from ..services.deploy import HANDLERS, deploy_certificate, make_pfx, run_deployment
 
 router = APIRouter(prefix="/api", tags=["certificates"])
@@ -168,6 +168,7 @@ class CertIn(BaseModel):
     auto_renew: bool = True
     auto_deploy: bool = True
     renew_days: int = 30
+    customer_id: int | None = None
 
 
 def _validate_cert(data: CertIn):
@@ -189,8 +190,9 @@ def cert_meta(_=Depends(current_user)):
 
 
 @router.get("/certificates")
-def list_certs(db: Session = Depends(get_db), _=Depends(current_user)):
-    return [lego.cert_dict(c) for c in db.scalars(select(Certificate).order_by(Certificate.name))]
+def list_certs(request: Request, db: Session = Depends(get_db), user=Depends(current_user)):
+    q = tenancy.where(select(Certificate).order_by(Certificate.name), Certificate, tenancy.selection(request, user))
+    return [lego.cert_dict(c) for c in db.scalars(q)]
 
 
 @router.get("/certificates/{cid}")
@@ -207,8 +209,10 @@ def get_cert(cid: int, db: Session = Depends(get_db), _=Depends(current_user)):
 
 
 @router.post("/certificates")
-async def create_cert(data: CertIn, issue: bool = True, db: Session = Depends(get_db), user=Depends(require("operator"))):
+async def create_cert(data: CertIn, request: Request, issue: bool = True, db: Session = Depends(get_db),
+                      user=Depends(require("operator"))):
     _validate_cert(data)
+    data.customer_id = tenancy.assign(request, user, data.customer_id)
     c = Certificate(**data.model_dump())
     db.add(c)
     db.commit()
@@ -219,9 +223,11 @@ async def create_cert(data: CertIn, issue: bool = True, db: Session = Depends(ge
 
 
 @router.put("/certificates/{cid}")
-def update_cert(cid: int, data: CertIn, db: Session = Depends(get_db), user=Depends(require("operator"))):
+def update_cert(cid: int, data: CertIn, request: Request, db: Session = Depends(get_db), user=Depends(require("operator"))):
     _validate_cert(data)
     c = _get(db, Certificate, cid)
+    data.customer_id = tenancy.assign(request, user, data.customer_id) if "customer_id" in data.model_fields_set \
+        and data.customer_id != c.customer_id else c.customer_id
     for k, v in data.model_dump().items():
         setattr(c, k, v)
     db.commit()

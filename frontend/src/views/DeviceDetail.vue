@@ -1,4 +1,5 @@
 <script setup>
+import CustomerBadge from '../components/CustomerBadge.vue'
 import Tag from '../components/Tag.vue'
 import RefreshButton from '../components/RefreshButton.vue'
 import { computed, onMounted, ref, watch } from 'vue'
@@ -173,12 +174,12 @@ const macs = computed(() => (snap.value.macs || []).filter(m => !macFilter.value
       <div class="small muted mb"><router-link to="/network" class="muted">Netzwerkgeräte</router-link> / {{ dev.name }}</div>
       <component :is="{ sophos: SophosView, proxmox: ProxmoxView, unifi: UnifiView, fritzbox: FritzView, ups: UpsView }[dev.integration]"
         :dev="dev" :links="links" @changed="load" @edit="editing = true" @remove="remove" @link="openLink" />
-      <ConnectedTo :device-id="dev.id" class="mt" />
+      <ConnectedTo :device-id="dev.id" :customer-id="dev.customer_id" class="mt" />
     </template>
     <template v-else>
     <div class="page-head">
       <router-link to="/network" class="muted">Netzwerkgeräte /</router-link>
-      <h1 class="row"><span class="dot" :class="dev.status"></span>{{ dev.name }}</h1>
+      <h1 class="row"><span class="dot" :class="dev.status"></span>{{ dev.name }} <CustomerBadge :id="dev.customer_id" always /></h1>
       <span class="badge">{{ DEVICE_ICONS[dev.kind] }} {{ dev.kind_label }}</span>
       <span class="muted mono small">{{ dev.address }}</span>
       <Tag v-for="t in dev.tags" :key="t" :name="t" />
@@ -209,7 +210,7 @@ const macs = computed(() => (snap.value.macs || []).filter(m => !macFilter.value
         <div class="card stat"><div class="label">Zuletzt erreichbar</div><div class="value" style="font-size:18px">{{ ago(dev.last_seen) }}</div>
           <div class="sub">{{ dev.description }}</div></div>
       </div>
-      <ConnectedTo :device-id="dev.id" class="mb" />
+      <ConnectedTo :device-id="dev.id" :customer-id="dev.customer_id" class="mb" />
       <div class="card mb">
         <div class="row between mb"><h2 style="margin:0">Verlauf</h2>
           <select v-model.number="hours" style="width:auto"><option :value="1">1 h</option><option :value="6">6 h</option><option :value="24">24 h</option><option :value="168">7 Tage</option><option :value="336">14 Tage</option></select></div>
@@ -314,7 +315,7 @@ const macs = computed(() => (snap.value.macs || []).filter(m => !macFilter.value
       </div>
     </div>
 
-    <ConnectedTo :device-id="dev.id" class="mb" />
+    <ConnectedTo :device-id="dev.id" :customer-id="dev.customer_id" class="mb" />
     <div class="card mb">
       <div class="row between mb"><h2 style="margin:0">Verlauf{{ sel && portHistory.length ? ` – Port ${sel.name}` : '' }}</h2>
         <div class="row"><span v-if="sel && !watched.has(sel.index)" class="hint">Port-Verlauf wird für überwachte Ports (★) aufgezeichnet.</span>
@@ -464,7 +465,7 @@ const macs = computed(() => (snap.value.macs || []).filter(m => !macFilter.value
 
     </template>
     <DeviceForm v-if="editing" :device="dev" @close="editing = false" @saved="editing = false; load()" />
-    <PortLinkEditor v-if="editLink" :device-id="dev.id" :port="editLink.port" :current="editLink.current" :lldp="editLink.lldp"
+    <PortLinkEditor v-if="editLink" :customer-id="dev.customer_id" :device-id="dev.id" :port="editLink.port" :current="editLink.current" :lldp="editLink.lldp"
       @close="editLink = null" @saved="linkSaved" />
   </div>
   <div v-else class="empty"><span class="spin"></span></div>

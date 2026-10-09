@@ -193,8 +193,10 @@ def _scope(key: str | None, host_ids: list[int] | None, cert_id: int | None):
 
 
 def _matches(route: MailRoute, kind: str, severity: str, hosts: list[Host], cert_id: int | None,
-             device=None) -> bool:
+             device=None, customers: set | None = None) -> bool:
     if not route.enabled or not (route.recipients or route.channel_ids):
+        return False
+    if route.customer_ids and not set(route.customer_ids) & (customers or set()):
         return False
     if route.kinds and kind not in route.kinds:
         return False
@@ -229,14 +231,18 @@ async def route_event(kind: str, severity: str, title: str, message: str, *, key
         hosts = [h for h in (db.get(Host, i) for i in set(hids)) if h]
         cert = db.get(Certificate, cert_id) if cert_id else None
         routes = db.scalars(select(MailRoute)).all()
+        customers = {o.customer_id for o in [*hosts, device, cert] if o is not None and o.customer_id}
+        from ..models import Customer
+        customer_names = ", ".join(sorted(c.name for c in (db.get(Customer, i) for i in customers) if c))
     sev = "resolved" if resolved else severity
-    targets = [r for r in routes if (only_route is None or r.id == only_route) and _matches(r, kind, sev, hosts, cert_id, device)
+    targets = [r for r in routes if (only_route is None or r.id == only_route)
+               and _matches(r, kind, sev, hosts, cert_id, device, customers)
                and (not resolved or r.send_resolved)]
     if not targets:
         return
     path = (f"/hosts/{hosts[0].id}" if len(hosts) == 1 else f"/certificates/{cert.id}" if cert
             else f"/network/{device.id}" if device else "/alerts")
-    facts = [("Typ", LABELS.get(kind, kind)), ("Host", ", ".join(h.name for h in hosts)),
+    facts = [("Kunde", customer_names), ("Typ", LABELS.get(kind, kind)), ("Host", ", ".join(h.name for h in hosts)),
              ("Adresse", ", ".join(h.address for h in hosts)), ("Zertifikat", cert.name if cert else ""),
              ("Gerät", f"{device.name} ({device.address})" if device else ""),
              ("Zeitpunkt", datetime.now().strftime("%d.%m.%Y %H:%M:%S"))]
@@ -365,7 +371,10 @@ async def send_digests(force_route: int | None = None):
                     if not rule:
                         continue
                     hosts, cert_id, device = _event_context(db, ev)
-                    if not _matches(r, rule.kind, ev.severity, hosts, cert_id, device):
+                    customers = {o.customer_id for o in [*hosts, device] if o is not None and o.customer_id}
+                    if cert_id and db.get(Certificate, cert_id):
+                        customers.add(db.get(Certificate, cert_id).customer_id)
+                    if not _matches(r, rule.kind, ev.severity, hosts, cert_id, device, customers):
                         continue
                     started = ev.started if ev.started.tzinfo else ev.started.replace(tzinfo=timezone.utc)
                     row = {"id": ev.id, "sev": ev.severity, "msg": ev.message, "kind": LABELS.get(rule.kind, rule.kind),

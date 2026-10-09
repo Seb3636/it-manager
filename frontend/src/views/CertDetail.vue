@@ -1,4 +1,6 @@
 <script setup>
+import CustomerBadge from '../components/CustomerBadge.vue'
+import CustomerSelect from '../components/CustomerSelect.vue'
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { del, get, post, put } from '../api'
@@ -96,7 +98,7 @@ function dl(fmt) {
   <div v-if="cert">
     <div class="page-head">
       <router-link to="/certificates" class="muted">Zertifikate /</router-link>
-      <h1>{{ cert.name }}</h1><Status :value="cert.status" />
+      <h1>{{ cert.name }} <CustomerBadge :id="cert.customer_id" always /></h1><Status :value="cert.status" />
       <div class="spacer"></div>
       <template v-if="can('operator')">
         <button class="primary" :disabled="cert.status === 'running'" @click="issue(false)">{{ cert.serial ? 'Erneuern falls fällig' : 'Ausstellen' }}</button>
@@ -210,6 +212,7 @@ function dl(fmt) {
       <form class="form two" @submit.prevent="saveEdit">
         <label class="field full"><span>Domains</span><textarea v-model="edit.domainsText" class="mono" style="min-height:90px"></textarea></label>
         <label class="field"><span>Name</span><input v-model="edit.name" /></label>
+        <CustomerSelect v-model="edit.customer_id" />
         <label class="field"><span>DNS-Provider</span><select v-model="edit.dns_provider_id"><option v-for="p in dns" :key="p.id" :value="p.id">{{ p.name }}</option></select></label>
         <label class="field"><span>CA</span><select v-model="edit.server"><option v-for="(l, k) in meta.servers" :key="k" :value="k">{{ l }}</option></select></label>
         <label class="field"><span>Schlüsseltyp</span><select v-model="edit.key_type"><option v-for="k in meta.key_types" :key="k">{{ k }}</option></select></label>

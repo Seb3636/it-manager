@@ -1,5 +1,5 @@
 """Port mapping: which host/device is connected to which switch or firewall port – visible on both sides."""
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import Session
@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 from ..db import get_db
 from ..models import Host, NetworkDevice, PortLink
 from ..security import audit, current_user, require
+from ..services import tenancy
 
 router = APIRouter(prefix="/api", tags=["ports"])
 
@@ -134,8 +135,11 @@ def host_links(hid: int, db: Session = Depends(get_db), _=Depends(current_user))
 
 
 @router.get("/port-links/candidates")
-def candidates(db: Session = Depends(get_db), _=Depends(current_user)):
-    """Everything that can be connected: hosts and devices (with their port names for uplinks)."""
+def candidates(request: Request, customer: int | None = None, db: Session = Depends(get_db), user=Depends(current_user)):
+    """Everything that can be connected: hosts and devices (with their port names for uplinks) – of one customer:
+    the customer of the object being edited, else the one selected in the UI."""
+    allow = tenancy.allowed(user)
+    scope = ({customer} if allow is None else {customer} & allow) if customer else tenancy.selection(request, user)
     devs = []
     all_devs = db.scalars(select(NetworkDevice).order_by(NetworkDevice.name)).all()
     names_by_id = {d.id: d.name for d in all_devs}
@@ -148,6 +152,8 @@ def candidates(db: Session = Depends(get_db), _=Depends(current_user)):
         if l.target_type == "device" and l.target_port:
             taken[(l.target_id, l.target_port)] = names_by_id.get(l.device_id, "belegt")
     for d in all_devs:
+        if not tenancy.visible(d.customer_id, scope):
+            continue
         snap = d.snapshot or {}
         state: dict[str, dict] = {}
         for p in snap.get("ports") or []:
@@ -162,5 +168,6 @@ def candidates(db: Session = Depends(get_db), _=Depends(current_user)):
             st["taken"] = taken.get((d.id, name))
         devs.append({"id": d.id, "name": d.name, "kind": d.kind, "address": d.address,
                      "sys_name": (snap.get("system") or {}).get("name"), "ports": [n for n in state if n], "port_state": state})
-    hosts = [{"id": h.id, "name": h.name, "address": h.address} for h in db.scalars(select(Host).order_by(Host.name)).all()]
+    hosts = [{"id": h.id, "name": h.name, "address": h.address} for h in db.scalars(select(Host).order_by(Host.name)).all()
+             if tenancy.visible(h.customer_id, scope)]
     return {"hosts": hosts, "devices": devs}

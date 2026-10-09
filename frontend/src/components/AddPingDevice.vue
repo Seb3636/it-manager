@@ -1,17 +1,17 @@
 <script setup>
 // Client list helper: link to the existing entry for this IP, or add the client as ping device (prefilled form)
 import { computed, onMounted, ref } from 'vue'
-import { known, loadKnown } from '../known'
+import { known, knownKey, loadKnown } from '../known'
 import { can } from '../store'
 import DeviceForm from './DeviceForm.vue'
 
-const props = defineProps({ name: String, ip: String, probeHostId: Number, source: String })
+const props = defineProps({ name: String, ip: String, probeHostId: Number, source: String, customerId: Number })
 const open = ref(false)
-const existing = computed(() => props.ip ? known.byIp[props.ip] : null)
+const existing = computed(() => props.ip ? known.byIp[knownKey(props.customerId, props.ip)] : null)
 onMounted(() => loadKnown())
 const prefill = computed(() => ({
   name: props.name || props.ip, address: props.ip, kind: 'other', method: 'ping', interval: 60,
-  probe_host_id: props.probeHostId || null, description: props.source ? `aus ${props.source}` : '',
+  probe_host_id: props.probeHostId || null, customer_id: props.customerId || null, description: props.source ? `aus ${props.source}` : '',
 }))
 function saved() { open.value = false; loadKnown(true) }
 </script>

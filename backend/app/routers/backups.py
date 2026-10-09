@@ -2,7 +2,7 @@ import os
 import tempfile
 
 from apscheduler.triggers.cron import CronTrigger
-from fastapi import APIRouter, Depends, Form, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 from sqlalchemy import select
@@ -14,7 +14,7 @@ from ..crypto import decrypt_json, encrypt_json
 from ..db import get_db
 from ..models import BackupJob, BackupRun, BackupTarget, Host
 from ..security import audit, current_user, require
-from ..services import backup
+from ..services import backup, tenancy
 from ..services.backup_targets import TYPES, TargetError, backend, describe
 
 router = APIRouter(prefix="/api/backup", tags=["backup"])
@@ -176,9 +176,15 @@ def _apply_job(j: BackupJob, data: JobIn):
     j.secrets = encrypt_json(sec)
 
 
+def _job_visible(j: BackupJob, scope) -> bool:
+    """IT-Manager backups belong to no customer (shown under "Alle Kunden"); host backups to the host's customer."""
+    return scope is None or bool(j.host_id) and tenancy.visible(tenancy.of_host(j.host_id), scope)
+
+
 @router.get("/jobs")
-def list_jobs(db: Session = Depends(get_db), _=Depends(current_user)):
-    return [job_dict(j, db) for j in db.scalars(select(BackupJob).order_by(BackupJob.name))]
+def list_jobs(request: Request, db: Session = Depends(get_db), user=Depends(current_user)):
+    scope = tenancy.selection(request, user)
+    return [job_dict(j, db) for j in db.scalars(select(BackupJob).order_by(BackupJob.name)) if _job_visible(j, scope)]
 
 
 @router.post("/jobs")
@@ -226,10 +232,15 @@ async def run_now(jid: int, user=Depends(require("operator"))):
 
 # ------------------------------------------------------------------ runs, download, restore
 @router.get("/runs")
-def list_runs(limit: int = 200, job_id: int | None = None, db: Session = Depends(get_db), _=Depends(current_user)):
+def list_runs(request: Request, limit: int = 200, job_id: int | None = None, db: Session = Depends(get_db),
+              user=Depends(current_user)):
     q = select(BackupRun).order_by(BackupRun.id.desc()).limit(min(limit, 1000))
     if job_id:
         q = q.where(BackupRun.job_id == job_id)
+    scope = tenancy.selection(request, user)
+    if scope is not None:
+        jobs = {j.id for j in db.scalars(select(BackupJob)) if _job_visible(j, scope)}
+        return [backup.run_dict(r) for r in db.scalars(q) if r.job_id in jobs]
     return [backup.run_dict(r) for r in db.scalars(q)]
 
 

@@ -10,6 +10,7 @@ import { toast } from '../store'
 const props = defineProps({
   deviceId: Number, port: String, current: Object, lldp: Object,
   fixed: Object, // { type: 'host'|'device', id }
+  customerId: Number, // only hosts/devices of this customer are offered
 })
 const emit = defineEmits(['close', 'saved'])
 const cand = ref({ hosts: [], devices: [] })
@@ -17,7 +18,7 @@ const f = ref({ device_id: props.deviceId || null, port: props.port || '', type:
 const busy = ref(false)
 
 onMounted(async () => {
-  cand.value = await get('/port-links/candidates')
+  cand.value = await get(`/port-links/candidates${props.customerId ? `?customer=${props.customerId}` : ''}`)
   const c = props.current
   if (props.fixed) {
     f.value.type = props.fixed.type

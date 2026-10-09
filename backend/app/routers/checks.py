@@ -1,7 +1,7 @@
 import asyncio
 from datetime import datetime, timedelta, timezone
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
@@ -180,11 +180,13 @@ def check_history(hid: int, cid: int, hours: int = 24, db: Session = Depends(get
 
 
 @router.get("/checks/problems")
-def problems(db: Session = Depends(get_db), _=Depends(current_user)):
-    """All non-ok results – for dashboard/widget."""
+def problems(request: Request, db: Session = Depends(get_db), user=Depends(current_user)):
+    """All non-ok results – for dashboard/widget (of the selected customer)."""
+    from ..services import tenancy
+    scope = tenancy.selection(request, user)
     rows = db.execute(select(CheckResult, HostCheck, Host).join(HostCheck, HostCheck.id == CheckResult.check_id)
                       .join(Host, Host.id == CheckResult.host_id)
                       .where(HostCheck.enabled, CheckResult.status != "ok")).all()
     return [{"host_id": h.id, "host": h.name, "check_id": c.id, "check": c.name, "status": r.status,
-             "output": r.output, "since": r.since} for r, c, h in rows]
+             "output": r.output, "since": r.since} for r, c, h in rows if tenancy.visible(h.customer_id, scope)]
 

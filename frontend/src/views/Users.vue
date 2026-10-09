@@ -2,7 +2,7 @@
 import { onMounted, ref } from 'vue'
 import { del, get, post, put } from '../api'
 import Modal from '../components/Modal.vue'
-import { toast } from '../store'
+import { customerName, store, toast } from '../store'
 import { dt } from '../utils'
 
 const users = ref([])
@@ -15,11 +15,12 @@ onMounted(() => {
   get('/mail/smtp', { silent: true }).then(s => (smtpReady.value = !!s.server)).catch(() => {})
 })
 function open(u) {
-  edit.value = u ? { ...u, password: '', reset_totp: false }
-    : { username: '', email: '', role: 'viewer', password: '', active: true, send_invite: smtpReady.value }
+  edit.value = u ? { ...u, password: '', reset_totp: false, customers: [...(u.customers || [])], limited: !!u.customers?.length }
+    : { username: '', email: '', role: 'viewer', password: '', active: true, send_invite: smtpReady.value, customers: [], limited: false }
 }
 async function save() {
-  const u = edit.value
+  const u = { ...edit.value, customers: edit.value.limited ? edit.value.customers : [] }
+  if (edit.value.limited && !u.customers.length) { toast('Mindestens einen Kunden wählen', 'error'); return }
   u.id ? await put(`/users/${u.id}`, u) : await post('/users', { ...u, password: u.send_invite ? '' : u.password })
   edit.value = null
   toast(!u.id && u.send_invite ? `Benutzer angelegt – Einladung an ${u.email} gesendet` : 'Gespeichert', 'success')
@@ -37,10 +38,11 @@ async function remove(u) { if (confirm(`Benutzer ${u.username} löschen?`)) { aw
   <div class="page-head"><h1>Benutzer</h1><div class="spacer"></div><button class="primary" @click="open()">+ Benutzer</button></div>
   <p class="muted"><strong>Viewer</strong>: nur lesen · <strong>Operator</strong>: Aktionen ausführen (Skripte, Container, Dienste, Terminal, Zertifikate) · <strong>Admin</strong>: alles inkl. Konfiguration</p>
   <div class="card table-wrap"><table>
-    <thead><tr><th>Benutzer</th><th>Rolle</th><th>Anmeldung</th><th>2FA</th><th>Letzter Login</th><th></th></tr></thead>
+    <thead><tr><th>Benutzer</th><th>Rolle</th><th>Kunden</th><th>Anmeldung</th><th>2FA</th><th>Letzter Login</th><th></th></tr></thead>
     <tr v-for="u in users" :key="u.id" :style="{ opacity: u.active ? 1 : .5 }">
       <td><strong>{{ u.username }}</strong><div class="muted small">{{ u.email }}</div></td>
       <td><span class="badge">{{ u.role }}</span></td>
+      <td class="small">{{ u.customers?.length ? u.customers.map(customerName).join(', ') : 'alle' }}</td>
       <td><span v-if="u.local" class="tag">lokal</span><span v-if="u.oidc" class="tag">SSO</span>
         <span v-if="u.invite_pending" class="badge warn small">Einladung offen</span></td>
       <td><span class="badge" :class="u.totp_enabled ? 'ok' : ''">{{ u.totp_enabled ? 'aktiv' : 'aus' }}</span></td>
@@ -55,7 +57,18 @@ async function remove(u) { if (confirm(`Benutzer ${u.username} löschen?`)) { aw
     <form class="form" @submit.prevent="save">
       <label class="field"><span>Benutzername</span><input v-model="edit.username" required /></label>
       <label class="field"><span>E-Mail</span><input v-model="edit.email" type="email" :required="!edit.id && edit.send_invite" /></label>
-      <label class="field"><span>Rolle</span><select v-model="edit.role"><option>viewer</option><option>operator</option><option>admin</option></select></label>
+      <label class="field"><span>Rolle</span><select v-model="edit.role"><option>viewer</option><option>operator</option>
+        <option :disabled="edit.limited">admin</option></select></label>
+      <div v-if="store.customers.length" class="field"><span>Zugriff auf Kunden</span>
+        <label class="check"><input v-model="edit.limited" type="radio" :value="false" /> alle Kunden</label>
+        <label class="check"><input v-model="edit.limited" type="radio" :value="true" :disabled="edit.role === 'admin'" /> nur ausgewählte
+          <span v-if="edit.role === 'admin'" class="muted small">(nicht für Admins)</span></label>
+        <div v-if="edit.limited" class="row" style="flex-wrap:wrap;gap:4px 14px;margin-left:22px">
+          <label v-for="c in store.customers" :key="c.id" class="check"><input v-model="edit.customers" type="checkbox" :value="c.id" /> {{ c.name }}</label>
+        </div>
+        <span v-if="edit.limited" class="hint">Sieht nur Hosts, Geräte, Zertifikate und Alarme dieser Kunden. Skripte, Zeitpläne, Backups,
+          Benachrichtigungen und Einstellungen sind gesperrt.</span>
+      </div>
       <label v-if="!edit.id" class="check"><input v-model="edit.send_invite" type="checkbox" :disabled="!smtpReady" />
         Einladung per E-Mail – der Benutzer legt sein Passwort selbst fest</label>
       <span v-if="!edit.id && !smtpReady" class="hint">Für Einladungen und Passwort-Links muss ein <router-link to="/integrations/smtp">SMTP-Server</router-link> eingerichtet sein.</span>

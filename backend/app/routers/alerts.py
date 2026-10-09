@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -178,7 +178,8 @@ def event_target(key: str) -> dict:
             with session() as db:
                 obj = db.get(model, oid)
             link = (f"{path}?job={oid}" if p == "bkjob" else f"{path}/{oid}") if obj else None
-            return {"type": label, "name": obj.name if obj else "(gelöscht)", "link": link}
+            cust = (obj.customer_id if hasattr(obj, "customer_id") else None) if obj else None
+            return {"type": label, "name": obj.name if obj else "(gelöscht)", "link": link, "customer_id": cust}
     return {}
 
 
@@ -188,11 +189,23 @@ def event_dict(e: AlertEvent) -> dict:
 
 
 @router.get("/events")
-def list_events(open_only: bool = False, limit: int = 200, db: Session = Depends(get_db), _=Depends(current_user)):
-    q = select(AlertEvent).order_by(AlertEvent.id.desc()).limit(min(limit, 1000))
+def list_events(request: Request, open_only: bool = False, limit: int = 200, db: Session = Depends(get_db),
+                user=Depends(current_user)):
+    from ..services import tenancy
+    scope = tenancy.selection(request, user)
+    q = select(AlertEvent).order_by(AlertEvent.id.desc())
     if open_only:
         q = q.where(AlertEvent.resolved.is_(None))
-    return [event_dict(e) for e in db.scalars(q)]
+    limit = min(limit, 1000)
+    if scope is None:
+        return [event_dict(e) for e in db.scalars(q.limit(limit))]
+    out = []
+    for e in db.scalars(q.limit(limit * 10)):  # filter by the customer of the affected object
+        if tenancy.visible(tenancy.of_key(e.key), scope):
+            out.append(event_dict(e))
+            if len(out) >= limit:
+                break
+    return out
 
 
 @router.post("/events/{eid}/ack")

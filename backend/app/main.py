@@ -16,7 +16,7 @@ from .db import Base, engine, migrate, session
 from .models import AlertRule, User
 import html
 
-from .routers import (agent, alerts, auth, backups, branding, catalog, certs, checks, discovery, enroll, hosts, network, notifications, ports,
+from .routers import (agent, alerts, auth, backups, branding, catalog, certs, checks, customers, discovery, enroll, hosts, network, notifications, ports,
                       push, scripts, system, users, widget)
 from .security import hash_password
 from .ws import hub
@@ -129,6 +129,9 @@ async def _loop_watchdog():
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     init_db()
+    customers.migrate_from_tags()
+    from .services import tenancy
+    tenancy.refresh()
     hub.loop = asyncio.get_running_loop()
     watchdog = asyncio.create_task(_loop_watchdog())
     scheduler.start()
@@ -145,8 +148,15 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="IT-Manager", lifespan=lifespan, docs_url="/api/docs", openapi_url="/api/openapi.json")
 for r in (auth, users, hosts, agent, certs, scripts, alerts, system, branding, notifications, widget, network, backups,
-          checks, push, discovery, ports, catalog, enroll):
+          checks, push, discovery, ports, catalog, enroll, customers):
     app.include_router(r.router)
+
+
+@app.middleware("http")
+async def customer_guard(request: Request, call_next):
+    """Users limited to customers: no global areas, only their customers' objects."""
+    from .services import tenancy
+    return await tenancy.middleware(request, call_next)
 
 
 @app.exception_handler(Exception)

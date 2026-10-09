@@ -5,7 +5,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { del, get, post, put } from '../api'
 import ScopeSelect from '../components/ScopeSelect.vue'
 import Modal from '../components/Modal.vue'
-import { can, toast } from '../store'
+import { can, customerName, store, toast } from '../store'
 import { dt } from '../utils'
 
 // embed="smtp": only the SMTP settings (used inside Integrationen)
@@ -57,7 +57,7 @@ function setTab(t) { tab.value = t; router.replace({ query: { tab: t } }) }
 // ---------------------------------------------------------------- routes
 function open(r) {
   edit.value = r ? JSON.parse(JSON.stringify(r)) : { name: '', recipients: [], kinds: [], host_ids: [], tags: [], cert_ids: [],
-    device_ids: [], channel_ids: [], min_severity: 'warning', send_resolved: true, repeat_hours: 0, enabled: true }
+    device_ids: [], customer_ids: [], channel_ids: [], min_severity: 'warning', send_resolved: true, repeat_hours: 0, enabled: true }
   if (!edit.value.schedule) edit.value.schedule = { enabled: false, start: '07:00', end: '22:00', bypass_critical: false, digest: true }
   recipientsText.value = edit.value.recipients.join('\n')
 }
@@ -107,7 +107,13 @@ const scopeText = r => {
   const parts = [...r.tags.map(t => `#${t}`), ...r.host_ids.map(id => hosts.value.find(h => h.id === id)?.name),
     ...(r.device_ids || []).map(id => devices.value.find(d => d.id === id)?.name),
     ...r.cert_ids.map(id => certs.value.find(c => c.id === id)?.name)].filter(Boolean)
-  return parts.length ? parts.join(', ') : 'alle'
+  const cust = (r.customer_ids || []).map(customerName).filter(Boolean)
+  return (cust.length ? `Kunde: ${cust.join(', ')}` : '') + (cust.length && parts.length ? ' · ' : '') + (parts.length ? parts.join(', ') : cust.length ? '' : 'alle')
+}
+function toggleCustomer(id) {
+  const l = edit.value.customer_ids ||= []
+  const i = l.indexOf(id)
+  i >= 0 ? l.splice(i, 1) : l.push(id)
 }
 
 // ---------------------------------------------------------------- smtp
@@ -259,6 +265,10 @@ function preset(p) {
           </div>
         </div>
       </div>
+
+      <div v-if="store.customers.length > 1" class="field"><span>Nur für bestimmte Kunden? (leer = alle)</span>
+        <div class="row"><label v-for="c in store.customers" :key="c.id" class="check badge">
+          <input type="checkbox" :checked="(edit.customer_ids || []).includes(c.id)" @change="toggleCustomer(c.id)" /> {{ c.name }}</label></div></div>
 
       <div v-if="showHostScope || showDeviceScope" class="field"><span>Nur für bestimmte Hosts / Geräte? (leer = alle)</span>
         <ScopeSelect v-model:host-ids="edit.host_ids" v-model:device-ids="edit.device_ids" v-model:tags="edit.tags"

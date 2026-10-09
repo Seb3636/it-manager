@@ -155,7 +155,7 @@ def refresh_from_disk(cert_id: int) -> Certificate | None:
 def cert_dict(c: Certificate) -> dict:
     days = (c.not_after - datetime.now(timezone.utc)).days if c.not_after else None
     return {
-        "id": c.id, "name": c.name, "domains": c.domains, "dns_provider_id": c.dns_provider_id,
+        "id": c.id, "name": c.name, "customer_id": c.customer_id, "domains": c.domains, "dns_provider_id": c.dns_provider_id,
         "key_type": c.key_type, "server": c.server, "email": c.email, "auto_renew": c.auto_renew,
         "auto_deploy": c.auto_deploy, "renew_days": c.renew_days, "status": c.status,
         "not_before": c.not_before, "not_after": c.not_after, "days_left": days, "issuer": c.issuer,

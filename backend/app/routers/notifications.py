@@ -83,6 +83,7 @@ class RouteIn(BaseModel):
     tags: list[str] = []
     cert_ids: list[int] = []
     device_ids: list[int] = []
+    customer_ids: list[int] = []
     min_severity: str = "warning"
     send_resolved: bool = True
     repeat_hours: int = 0
@@ -92,8 +93,9 @@ class RouteIn(BaseModel):
 
 def route_dict(r: MailRoute) -> dict:
     d = {k: getattr(r, k) for k in ("id", "name", "recipients", "kinds", "host_ids", "tags", "cert_ids",
-                                    "device_ids", "channel_ids", "min_severity", "send_resolved", "repeat_hours", "enabled")}
-    d["device_ids"], d["channel_ids"] = d["device_ids"] or [], d["channel_ids"] or []
+                                    "device_ids", "customer_ids", "channel_ids", "min_severity", "send_resolved", "repeat_hours",
+                                    "enabled")}
+    d["device_ids"], d["channel_ids"], d["customer_ids"] = d["device_ids"] or [], d["channel_ids"] or [], d["customer_ids"] or []
     d["schedule"] = {k: v for k, v in (r.schedule or {}).items() if k != "last_digest"} or None
     d["last_digest"] = (r.schedule or {}).get("last_digest")
     return d

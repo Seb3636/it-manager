@@ -7,6 +7,7 @@ from sqlalchemy import select
 from ..db import session
 from ..models import AlertEvent, AlertRule, Certificate, Host
 from ..ws import hub
+from . import tenancy
 from .mail import route_event
 
 log = logging.getLogger("itm.alerts")
@@ -127,7 +128,7 @@ async def _apply(db, rule: AlertRule, results: list[tuple[str, str | None]], sco
             ev = AlertEvent(rule_id=rule.id, key=key, message=message, severity=severity)
             db.add(ev)
             db.commit()
-            hub.publish("alert", {"id": ev.id, "message": message, "state": "open"})
+            hub.publish("alert", {"id": ev.id, "message": message, "state": "open", "customer_id": tenancy.of_key(key)})
             await route_event(rule.kind, severity, rule.name, message, key=key, event_id=ev.id)
         elif message and ev and ev.message != message:
             ev.message = message
@@ -135,7 +136,7 @@ async def _apply(db, rule: AlertRule, results: list[tuple[str, str | None]], sco
         elif not message and ev:
             ev.resolved = now
             db.commit()
-            hub.publish("alert", {"id": ev.id, "message": ev.message, "state": "resolved"})
+            hub.publish("alert", {"id": ev.id, "message": ev.message, "state": "resolved", "customer_id": tenancy.of_key(key)})
             await route_event(rule.kind, ev.severity, rule.name, ev.message, key=key, event_id=ev.id, resolved=True)
 
 

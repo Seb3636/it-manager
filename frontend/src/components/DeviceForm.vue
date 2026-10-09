@@ -5,6 +5,7 @@ import { can, toast } from '../store'
 import { DEVICE_ICONS } from '../utils'
 import Modal from './Modal.vue'
 import TagInput from './TagInput.vue'
+import CustomerSelect from './CustomerSelect.vue'
 
 // preset: open the form for a new device with a vendor type preselected (sophos | proxmox | unifi)
 const props = defineProps({ device: Object, preset: String, presetHost: Object, prefill: Object }) // presetHost: integration runs on this host; prefill: values for a new device
@@ -49,6 +50,7 @@ const form = ref({
   offline_delay: d?.offline_delay ?? null,
   probe_host_id: d?.probe_host_id ?? null,
   host_id: d?.host_id ?? props.presetHost?.id ?? null,
+  customer_id: d?.customer_id ?? props.presetHost?.customer_id ?? null,
 })
 if (!d && props.prefill) Object.assign(form.value, props.prefill)
 if (!d && props.presetHost) {
@@ -157,6 +159,7 @@ async function save() {
             <option disabled>──────────</option>
             <option v-for="(l, k) in kinds" :key="k" :value="k">{{ DEVICE_ICONS[k] }} {{ l }}</option>
           </select></label>
+        <CustomerSelect v-if="!form.host_id" v-model="form.customer_id" :is-new="!d" />
         <label class="field"><span>Tags</span><TagInput v-model="form.tags" /></label>
       </div>
 

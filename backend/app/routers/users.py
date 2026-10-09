@@ -4,9 +4,10 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from ..db import get_db
-from ..models import User
+from ..models import Customer, User
 from ..security import ROLES, audit, require
-from ..services import account
+from ..services import account, tenancy
+from ..ws import hub
 from .auth import user_dict
 
 router = APIRouter(prefix="/api/users", tags=["users"])
@@ -20,11 +21,20 @@ class UserIn(BaseModel):
     active: bool = True
     reset_totp: bool = False
     send_invite: bool = False
+    customers: list[int] = []  # empty = all customers
 
 
 @router.get("")
 def list_users(db: Session = Depends(get_db), _=Depends(require("admin"))):
     return [user_dict(u) for u in db.scalars(select(User).order_by(User.username))]
+
+
+def _check_customers(db: Session, data: UserIn):
+    data.customers = sorted(set(data.customers))
+    if data.customers and data.role == "admin":
+        raise HTTPException(400, "Administratoren sehen immer alle Kunden – Rolle Bearbeiter oder Betrachter wählen")
+    if any(not db.get(Customer, c) for c in data.customers):
+        raise HTTPException(400, "Unbekannter Kunde")
 
 
 def _check_mail_possible(u: User, request: Request) -> str:
@@ -41,11 +51,12 @@ def _check_mail_possible(u: User, request: Request) -> str:
 async def create_user(data: UserIn, request: Request, db: Session = Depends(get_db), admin=Depends(require("admin"))):
     if data.role not in ROLES:
         raise HTTPException(400, "Ungültige Rolle")
+    _check_customers(db, data)
     if db.scalar(select(User).where(User.username == data.username)):
         raise HTTPException(400, "Benutzername existiert bereits")
     if data.password and len(data.password) < account.MIN_LENGTH or not data.password and not data.send_invite:
         raise HTTPException(400, f"Passwort mit mindestens {account.MIN_LENGTH} Zeichen oder Einladung per E-Mail erforderlich")
-    u = User(username=data.username, email=data.email, role=data.role, active=data.active)
+    u = User(username=data.username, email=data.email, role=data.role, active=data.active, customers=data.customers)
     base = _check_mail_possible(u, request) if data.send_invite else None
     db.add(u)
     db.flush()
@@ -53,6 +64,7 @@ async def create_user(data: UserIn, request: Request, db: Session = Depends(get_
         account.set_password(db, u, data.password)
     db.commit()
     audit(admin, "user_created", u.username)
+    tenancy.refresh()
     if data.send_invite:
         try:
             await account.send_link(u, "invite" if not u.password_hash else "admin", base)
@@ -79,18 +91,22 @@ async def send_reset(uid: int, request: Request, db: Session = Depends(get_db), 
 
 
 @router.put("/{uid}")
-def update_user(uid: int, data: UserIn, request: Request, background: BackgroundTasks, db: Session = Depends(get_db),
-                admin=Depends(require("admin"))):
+async def update_user(uid: int, data: UserIn, request: Request, background: BackgroundTasks, db: Session = Depends(get_db),
+                      admin=Depends(require("admin"))):
     u = db.get(User, uid)
     if not u:
         raise HTTPException(404)
     if data.role not in ROLES:
         raise HTTPException(400, "Ungültige Rolle")
+    _check_customers(db, data)
+    if u.id == admin.id and data.customers:
+        raise HTTPException(400, "Den eigenen Zugriff nicht einschränken")
     if u.role == "admin" and (data.role != "admin" or not data.active):
         admins = db.scalar(select(func.count()).select_from(User).where(User.role == "admin", User.active))
         if admins <= 1:
             raise HTTPException(400, "Der letzte Admin kann nicht herabgestuft/deaktiviert werden")
-    u.username, u.email, u.role, u.active = data.username, data.email, data.role, data.active
+    scope_changed = sorted(u.customers or []) != data.customers
+    u.username, u.email, u.role, u.active, u.customers = data.username, data.email, data.role, data.active, data.customers
     if data.password:
         if len(data.password) < account.MIN_LENGTH:
             raise HTTPException(400, f"Passwort mit mindestens {account.MIN_LENGTH} Zeichen erforderlich")
@@ -102,6 +118,9 @@ def update_user(uid: int, data: UserIn, request: Request, background: Background
         u.totp_enabled, u.totp_secret = False, None
     db.commit()
     audit(admin, "user_updated", u.username)
+    tenancy.refresh()
+    if scope_changed:  # live connection carries the old customer access – the browser reconnects with the new one
+        await hub.drop_user(u.id)
     return user_dict(u)
 
 
@@ -115,4 +134,5 @@ def delete_user(uid: int, db: Session = Depends(get_db), admin=Depends(require("
     db.delete(u)
     db.commit()
     audit(admin, "user_deleted", u.username)
+    tenancy.refresh()
     return {"ok": True}

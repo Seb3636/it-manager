@@ -13,9 +13,9 @@ from sqlalchemy.orm import Session
 
 from ..crypto import encrypt
 from ..db import get_db, session
-from ..models import Credential, Host, Metric
+from ..models import Credential, Host, Metric, NetworkDevice
 from ..security import ROLES, audit, current_user, get_setting, require, ws_user
-from ..services import monitor
+from ..services import monitor, tenancy
 from ..services.runner import busy_hosts, execute
 from ..sshutil import SSHError, connect, generate_keypair, run
 
@@ -105,6 +105,7 @@ class HostIn(BaseModel):
     description: str | None = None
     monitor_mode: str = "ssh"
     platform: str = "auto"  # auto | linux | windows
+    customer_id: int | None = None
 
 
 def _host(db: Session, hid: int) -> Host:
@@ -115,14 +116,16 @@ def _host(db: Session, hid: int) -> Host:
 
 
 @router.get("/hosts")
-def list_hosts(db: Session = Depends(get_db), _=Depends(current_user)):
+def list_hosts(request: Request, db: Session = Depends(get_db), user=Depends(current_user)):
     from ..services.checks import summary_by_host
     sums = summary_by_host()
-    return [{**monitor.host_summary(h), "checks": sums.get(h.id)} for h in db.scalars(select(Host).order_by(Host.name))]
+    q = tenancy.where(select(Host).order_by(Host.name), Host, tenancy.selection(request, user))
+    return [{**monitor.host_summary(h), "checks": sums.get(h.id)} for h in db.scalars(q)]
 
 
 @router.post("/hosts")
-async def create_host(data: HostIn, db: Session = Depends(get_db), user=Depends(require("admin"))):
+async def create_host(data: HostIn, request: Request, db: Session = Depends(get_db), user=Depends(require("admin"))):
+    data.customer_id = tenancy.assign(request, user, data.customer_id)
     h = Host(**data.model_dump())
     if h.monitor_mode == "agent":
         h.monitor_mode = "ssh"  # agent mode is set after successful installation
@@ -144,8 +147,14 @@ def get_host(hid: int, db: Session = Depends(get_db), _=Depends(current_user)):
 
 
 @router.put("/hosts/{hid}")
-def update_host(hid: int, data: HostIn, db: Session = Depends(get_db), user=Depends(require("admin"))):
+def update_host(hid: int, data: HostIn, request: Request, db: Session = Depends(get_db), user=Depends(require("admin"))):
     h = _host(db, hid)
+    if "customer_id" in data.model_fields_set and data.customer_id != h.customer_id:
+        data.customer_id = tenancy.assign(request, user, data.customer_id)
+        for d in db.scalars(select(NetworkDevice).where(NetworkDevice.host_id == h.id)):  # API devices shown at the host
+            d.customer_id = data.customer_id
+    else:
+        data.customer_id = h.customer_id
     for k, v in data.model_dump().items():
         if k == "monitor_mode" and v == "agent" and not h.agent_token_hash:
             continue
@@ -486,7 +495,8 @@ async def bulk_action(action: str, body: dict, db: Session = Depends(get_db), us
     if action == "reboot" and ROLES[user.role] < ROLES["admin"]:
         raise HTTPException(403, "Neustart nur für Admins")
     ids = body.get("host_ids") or []
-    hosts = [h for h in db.scalars(select(Host).where(Host.id.in_(ids)))]
+    scope = tenancy.allowed(user)  # users limited to customers: only their hosts
+    hosts = [h for h in db.scalars(select(Host).where(Host.id.in_(ids))) if tenancy.visible(h.customer_id, scope)]
     if not hosts:
         raise HTTPException(400, "Keine Hosts gewählt")
     if action in EXCLUSIVE:
@@ -508,7 +518,7 @@ async def bulk_action(action: str, body: dict, db: Session = Depends(get_db), us
 @router.websocket("/hosts/{hid}/terminal")
 async def terminal(ws: WebSocket, hid: int):
     user = ws_user(ws)
-    if not user or ROLES.get(user.role, 0) < ROLES["operator"]:
+    if not user or ROLES.get(user.role, 0) < ROLES["operator"] or not tenancy.ws_allowed(ws, hid):
         await ws.close(code=4401)
         return
     await ws.accept()
@@ -584,6 +594,7 @@ async def set_host_proxmox(hid: int, data: HostProxmoxIn, db: Session = Depends(
     from .network import DeviceIn, _apply
     h = _host(db, hid)
     d = _pve_device(db, hid) or NetworkDevice(host_id=hid)
+    d.customer_id = h.customer_id
     via_agent = (h.transport or "ssh") == "agent"
     body = DeviceIn(name=h.name, address=h.address, kind="hypervisor", method="ping", interval=60, tags=h.tags or [],
                     integration="proxmox", pve_url=(data.pve_url or f"https://{h.address}:8006").strip(),

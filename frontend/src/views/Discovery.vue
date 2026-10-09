@@ -1,4 +1,5 @@
 <script setup>
+import CustomerSelect from '../components/CustomerSelect.vue'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { get, post } from '../api'
 import TagInput from '../components/TagInput.vue'
@@ -16,6 +17,7 @@ const rows = ref([]) // results + import decisions
 const busy = ref(false)
 const showExisting = ref(false)
 const commonTags = ref([])
+const importCustomer = ref(null)
 const result = ref(null)
 let timer
 
@@ -85,7 +87,7 @@ async function doImport() {
   if (!confirm(`${items.length} Einträge importieren?`)) return
   busy.value = true
   try {
-    result.value = await post('/discovery/import', { items, tags: commonTags.value })
+    result.value = await post('/discovery/import', { items, tags: commonTags.value, customer_id: importCustomer.value })
     const done = new Set(result.value.created.map(c => c.name))
     for (const r of rows.value) if (done.has(r.name) && r.sel) { r.existing = { type: r.as === 'host' ? 'host' : 'device', name: r.name }; r.sel = false; r.as = 'skip' }
     toast(`${result.value.created.length} importiert`, 'success')
@@ -168,6 +170,7 @@ const portTitle = r => r.ports.map((p, i) => `${p} ${r.port_names[i]}`).join('\n
     </table></div>
 
     <div class="card mt row" style="gap:12px;flex-wrap:wrap">
+      <div style="min-width:200px"><CustomerSelect v-model="importCustomer" label="Kunde der importierten" is-new /></div>
       <div class="field" style="min-width:280px"><span>Tags für alle importierten</span><TagInput v-model="commonTags" /></div>
       <div class="spacer"></div>
       <span class="small muted">Hosts ohne SSH-Zugang werden ohne Monitoring angelegt (später unter Einstellungen ergänzen).</span>

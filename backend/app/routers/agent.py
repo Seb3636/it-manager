@@ -16,7 +16,7 @@ from ..config import AGENT_FILE
 from ..db import session
 from ..models import EnrollToken, Host
 from ..security import audit, get_setting
-from ..services import agentlink, monitor
+from ..services import agentlink, monitor, tenancy
 from ..ws import hub
 
 router = APIRouter(prefix="/api/agent", tags=["agent"])
@@ -237,6 +237,7 @@ def enroll(data: EnrollIn, request: Request):
             if db.scalar(select(Host).where(Host.name == name)):
                 name = f"{name} ({data.ip or ip})"
             host = Host(name=name, address=data.ip or ip, port=22, tags=list(tok.tags or []), monitor_mode="agent",
+                        customer_id=tok.customer_id or tenancy.own_id(),
                         machine_id=data.machine_id or None, description=f"Per Agent registriert von {ip}")
             db.add(host)
         agent_token = secrets.token_urlsafe(32)

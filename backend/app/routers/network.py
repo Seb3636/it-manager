@@ -1,7 +1,7 @@
 import asyncio
 from datetime import datetime, timedelta, timezone
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -10,7 +10,7 @@ from ..crypto import decrypt_json, encrypt_json
 from ..db import get_db, session
 from ..models import DeployTarget, Host, NetMetric, NetworkDevice, SnmpCredential
 from ..security import audit, current_user, require
-from ..services import catalog, network, ping, proxmox, snmp, sophos, unifi
+from ..services import catalog, network, ping, proxmox, snmp, sophos, tenancy, unifi
 
 router = APIRouter(prefix="/api/network", tags=["network"])
 
@@ -114,6 +114,7 @@ class DeviceIn(BaseModel):
     auth_password: str | None = None
     priv_password: str | None = None
     tags: list[str] = []
+    customer_id: int | None = None
     description: str | None = None
     interval: int = 60
     integration: str | None = None
@@ -252,14 +253,18 @@ def meta(_=Depends(current_user)):
 
 
 @router.get("/devices")
-def list_devices(db: Session = Depends(get_db), _=Depends(current_user)):
-    return [network.device_summary(d) for d in db.scalars(select(NetworkDevice).order_by(NetworkDevice.name))]
+def list_devices(request: Request, db: Session = Depends(get_db), user=Depends(current_user)):
+    q = tenancy.where(select(NetworkDevice).order_by(NetworkDevice.name), NetworkDevice, tenancy.selection(request, user))
+    return [network.device_summary(d) for d in db.scalars(q)]
 
 
 @router.post("/devices")
-async def create_device(data: DeviceIn, db: Session = Depends(get_db), user=Depends(require("admin"))):
+async def create_device(data: DeviceIn, request: Request, db: Session = Depends(get_db), user=Depends(require("admin"))):
     d = NetworkDevice()
     _apply(d, data)
+    if data.customer_id is None and (data.host_id or data.probe_host_id):  # same customer as the host it belongs to
+        data.customer_id = tenancy.of_host(data.host_id or data.probe_host_id)
+    d.customer_id = tenancy.assign(request, user, data.customer_id)
     db.add(d)
     db.commit()
     audit(user, "netdev_created", d.name, f"{d.method} {d.address}")
@@ -380,9 +385,11 @@ def get_device(did: int, db: Session = Depends(get_db), _=Depends(current_user))
 
 
 @router.put("/devices/{did}")
-def update_device(did: int, data: DeviceIn, db: Session = Depends(get_db), user=Depends(require("admin"))):
+def update_device(did: int, data: DeviceIn, request: Request, db: Session = Depends(get_db), user=Depends(require("admin"))):
     d = _get(db, NetworkDevice, did)
     _apply(d, data)
+    if "customer_id" in data.model_fields_set and data.customer_id != d.customer_id:
+        d.customer_id = tenancy.assign(request, user, data.customer_id)
     db.commit()
     audit(user, "netdev_updated", d.name)
     return network.device_summary(d)
@@ -521,12 +528,15 @@ async def fritzbox_action(did: int, data: FritzActionIn, db: Session = Depends(g
 
 
 @router.get("/unifi-devices")
-def unifi_device_list(db: Session = Depends(get_db), _=Depends(current_user)):
+def unifi_device_list(request: Request, db: Session = Depends(get_db), user=Depends(current_user)):
     """UniFi controllers with their devices and – if already present – the matching network device."""
     linked = {(d.unifi_ctrl_id, d.unifi_mac): {"id": d.id, "name": d.name}
               for d in db.scalars(select(NetworkDevice).where(NetworkDevice.unifi_ctrl_id.is_not(None)))}
     out = []
+    scope = tenancy.selection(request, user)
     for c in db.scalars(select(NetworkDevice).where(NetworkDevice.integration == "unifi").order_by(NetworkDevice.name)):
+        if not tenancy.visible(c.customer_id, scope):
+            continue
         devs = [{"mac": (x.get("mac") or "").lower(), "name": x.get("name"), "model": x.get("model"), "ip": x.get("ip"),
                  "online": x.get("online"), "kind": network.unifi_kind(x.get("features")),
                  "linked": linked.get((c.id, (x.get("mac") or "").lower()))} for x in network.unifi_devices(c)]
@@ -554,6 +564,7 @@ async def unifi_import(data: UnifiImportIn, db: Session = Depends(get_db), user=
             continue
         nd = NetworkDevice(name=x.get("name") or mac, address=x.get("ip") or "", kind=network.unifi_kind(x.get("features")),
                            method="unifi", interval=60, unifi_ctrl_id=ctrl.id, unifi_mac=mac, tags=list(ctrl.tags or []),
+                           customer_id=ctrl.customer_id,
                            description=f"{x.get('model') or 'UniFi'} – verwaltet von {ctrl.name}", integration_config={})
         db.add(nd)
         db.flush()
@@ -647,11 +658,11 @@ async def set_watch(did: int, data: WatchIn, db: Session = Depends(get_db), user
 
 
 @router.get("/mac/{mac}")
-def find_mac(mac: str, db: Session = Depends(get_db), _=Depends(current_user)):
-    """Search a MAC (or part of it) across all devices."""
+def find_mac(mac: str, request: Request, db: Session = Depends(get_db), user=Depends(current_user)):
+    """Search a MAC (or part of it) across all devices (of the selected customer)."""
     needle = mac.lower().replace("-", ":").replace(".", "")
     out = []
-    for d in db.scalars(select(NetworkDevice)):
+    for d in db.scalars(tenancy.where(select(NetworkDevice), NetworkDevice, tenancy.selection(request, user))):
         ports = {p["index"]: p for p in (d.snapshot or {}).get("ports", [])}
         for row in (d.snapshot or {}).get("macs", []):
             if needle in row["mac"] or needle.replace(":", "") in row["mac"].replace(":", ""):

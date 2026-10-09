@@ -16,7 +16,33 @@ export const store = reactive({
   checkHosts: new Set(),
   serverDown: false, // server restarting/unreachable – banner instead of error toasts
   reconnectTick: 0, // bumped when the server is back
+  customers: [], // customers the user may see
+  customer: readCustomer(), // customer selected in the header (null = all)
 })
+
+function readCustomer() {
+  try { const v = parseInt(localStorage.getItem('itm-customer')); return v > 0 ? v : null } catch { return null }
+}
+export function setCustomer(id) {
+  store.customer = id || null
+  try { localStorage.setItem('itm-customer', store.customer || '') } catch {}
+  // lists are reloaded for the new customer – drop live data of the previous selection
+  store.hosts = {}; store.netdevs = {}; store.certs = {}
+}
+export async function loadCustomers() {
+  try {
+    const r = await fetch('/api/customers', { credentials: 'same-origin' })
+    if (!r.ok) return
+    store.customers = (await r.json()).filter(c => !c.unassigned)
+    if (store.customer && !store.customers.some(c => c.id === store.customer)) setCustomer(null)
+    else if (!store.customer && store.user?.customers?.length === 1) setCustomer(store.user.customers[0])
+  } catch {}
+}
+export const customerName = id => store.customers.find(c => c.id === id)?.name
+/** User limited to certain customers (no global areas). */
+export const restricted = () => !!store.user?.customers?.length
+// live events of other customers are not shown while a customer is selected
+const foreign = d => store.customer && d && 'customer_id' in d && d.customer_id !== store.customer
 
 let toastId = 0
 export function toast(message, type = 'info', timeout = 5000, action = null) {
@@ -52,6 +78,7 @@ let ws, retry, heartbeat, attempts = 0, wanted = false, lastMsg = 0
 const BACKOFF = [1000, 2000, 4000, 8000, 15000]
 
 function onEvent(event, data) {
+  if (['host', 'netdev', 'cert', 'alert'].includes(event) && foreign(data)) return
   if (event === 'host') store.hosts[data.id] = { ...(store.hosts[data.id] || {}), ...data }
   if (event === 'check') { store.checkHosts.add(data.host_id); store.checkTick++ }
   if (event === 'netdev') store.netdevs[data.id] = data

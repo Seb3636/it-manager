@@ -32,7 +32,7 @@ def user_dict(u: User) -> dict:
     return {"id": u.id, "username": u.username, "email": u.email, "role": u.role, "totp_enabled": u.totp_enabled,
             "oidc": bool(u.oidc_sub), "active": u.active, "last_login": u.last_login, "created": u.created,
             "local": not u.oidc_sub, "has_password": bool(u.password_hash),
-            "invite_pending": not u.oidc_sub and not u.password_hash}
+            "invite_pending": not u.oidc_sub and not u.password_hash, "customers": u.customers or []}
 
 
 def _set_session(resp: Response, user: User, db: Session, request: Request | None = None):
