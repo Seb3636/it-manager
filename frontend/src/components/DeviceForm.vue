@@ -46,6 +46,7 @@ const form = ref({
   snmp_profile: d?.integration_config?.snmp_profile || 'auto',
   vendor: d?.integration_config?.vendor ?? null,
   unifi_ctrl_id: d?.unifi_ctrl_id ?? null, unifi_mac: d?.unifi_mac ?? null,
+  offline_delay: d?.offline_delay ?? null,
   probe_host_id: d?.probe_host_id ?? null,
   host_id: d?.host_id ?? props.presetHost?.id ?? null,
 })
@@ -314,6 +315,10 @@ async function save() {
 
       <div class="form two">
         <label class="field"><span>Abfrageintervall (Sekunden, min. {{ form.method === 'snmp' ? 30 : 15 }})</span><input v-model.number="form.interval" type="number" /></label>
+        <label class="field"><span>Offline-Meldung nach (Minuten)</span>
+          <input :value="form.offline_delay ?? ''" type="number" min="0" max="1440" :placeholder="`Standard: ${form.method === 'ping' ? '5 (Ping)' : 'sofort'}`"
+            @input="form.offline_delay = $event.target.value === '' ? null : +$event.target.value" />
+          <span class="hint">Erst wenn das Gerät so lange am Stück nicht erreichbar ist, kommt die Meldung. 0 = sofort (kritische Geräte), leer = Standard.</span></label>
         <label class="field"><span>Beschreibung / Standort</span><input v-model="form.description" /></label>
       </div>
       <div class="row">

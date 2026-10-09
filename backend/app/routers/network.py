@@ -144,6 +144,7 @@ class DeviceIn(BaseModel):
     vendor: int | None = None  # SNMP enterprise number of the manufacturer; None = detect from sysObjectID
     unifi_ctrl_id: int | None = None  # method "unifi": controller device …
     unifi_mac: str | None = None  # … and the UniFi device's MAC
+    offline_delay: int | None = None  # minutes before the offline alert; None = default (ping 5, otherwise immediately)
 
 
 def _apply(d: NetworkDevice, data: DeviceIn):
@@ -193,6 +194,7 @@ def _apply(d: NetworkDevice, data: DeviceIn):
     else:
         d.host_id = None
     d.interval = max(15 if data.method in ("ping", "unifi") else 30, min(data.interval, 3600))
+    d.offline_delay = None if data.offline_delay is None else max(0, min(int(data.offline_delay), 1440))
     if data.integration not in (None, "", *network.INTEGRATIONS):
         raise HTTPException(400, "Unbekannte Integration")
     d.integration = data.integration or None

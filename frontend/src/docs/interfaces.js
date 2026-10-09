@@ -197,7 +197,8 @@ export const SECTIONS = [
   {
     id: 'ping', group: 'Netzwerk', title: 'Ping (ICMP)',
     summary: 'Erreichbarkeit und Antwortzeit. Unprivilegierte ICMP-Datagram-Sockets (kein root nötig), 4 Pakete je Abfrage.',
-    facts: [['Pakete', '4 × Echo Request, Abstand 0,25 s, Timeout 1,5 s'], ['Über Sonde', 'Ping wird vom Agent des Sonden-Hosts ausgeführt']],
+    facts: [['Pakete', '4 × Echo Request, Abstand 0,25 s, Timeout 1,5 s'], ['Über Sonde', 'Ping wird vom Agent des Sonden-Hosts ausgeführt'],
+      ['Offline-Meldung', 'Ping-Geräte standardmäßig erst nach 5 min am Stück nicht erreichbar, andere Geräte sofort; pro Gerät einstellbar (0 = sofort, bis 1440 min)']],
     tables: [{ title: 'Abgefragte Werte', cols: Q, rows: [
       ['gesendet / empfangen / Verlust %', 'ICMP Echo Reply', 'Status online/offline, Alarm'],
       ['RTT min / avg / max (ms)', 'Laufzeitmessung', 'Metrik, Diagramm'],

@@ -72,6 +72,16 @@ async def _snmp_collect(d: NetworkDevice, prev: dict, profile: str, via_probe: b
     return snap
 
 
+PING_OFFLINE_DELAY = 5  # minutes: short ping outages (Wi-Fi, reboots) should not alert
+
+
+def offline_delay(d: NetworkDevice) -> int:
+    """Minutes a device must be unreachable before „nicht erreichbar“ is raised."""
+    if d.offline_delay is not None:
+        return d.offline_delay
+    return PING_OFFLINE_DELAY if (d.method or "snmp") == "ping" else 0
+
+
 def device_summary(d: NetworkDevice) -> dict:
     s = d.snapshot or {}
     ports = [p for p in s.get("ports", []) if p.get("physical")]
@@ -81,6 +91,7 @@ def device_summary(d: NetworkDevice) -> dict:
         "id": d.id, "name": d.name, "address": d.address, "status": d.status, "tags": d.tags or [],
         "kind": d.kind or "switch", "kind_label": catalog.kind_label(d.kind or "switch"), "method": d.method or "snmp",
         "paused": bool(d.paused), "snmp_blocked": d.snmp_blocked,
+        "offline_delay": d.offline_delay, "offline_delay_effective": offline_delay(d),
         "unifi_ctrl_id": d.unifi_ctrl_id, "unifi_mac": d.unifi_mac,
         "ups": {k: (s.get("ups") or {}).get(k) for k in ("on_battery", "output_state", "charge", "runtime_min", "load",
                                                          "battery_state", "problems", "model")} if s.get("ups") else None,

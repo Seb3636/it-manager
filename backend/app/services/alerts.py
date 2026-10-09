@@ -263,8 +263,18 @@ async def evaluate_device(device_id: int):
                 continue
             results: list[tuple[str, str | None]] = []
             if rule.kind == "switch_offline":
-                results = [("", f"{d.name} ({d.address}) nicht erreichbar: {d.last_error}"
-                            if d.status == "offline" else None)]
+                from .network import offline_delay
+                if d.status == "offline":
+                    since = d.last_seen or d.created
+                    if since and since.tzinfo is None:
+                        since = since.replace(tzinfo=timezone.utc)
+                    mins = (datetime.now(timezone.utc) - since).total_seconds() / 60 if since else 1e9
+                    if mins < offline_delay(d):
+                        continue  # not long enough yet – no event (and nothing to resolve)
+                    results = [("", f"{d.name} ({d.address}) seit {int(mins)} min nicht erreichbar: {d.last_error}"
+                                if mins >= 1 else f"{d.name} ({d.address}) nicht erreichbar: {d.last_error}")]
+                else:
+                    results = [("", None)]
             elif rule.kind == "ping_latency" and is_ping and d.status == "online":
                 v = pg.get("rtt_avg")
                 results = [("", f"Ping zu {d.name}: {v} ms (Schwelle {rule.threshold:g} ms)"

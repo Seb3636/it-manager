@@ -339,6 +339,7 @@ class NetworkDevice(Base):
     description: Mapped[str | None] = mapped_column(Text)
     interval: Mapped[int] = mapped_column(Integer, default=60)
     paused: Mapped[bool | None] = mapped_column(Boolean)  # no polling at all
+    offline_delay: Mapped[int | None] = mapped_column(Integer)  # minutes offline before the alert; None = default by method
     unifi_ctrl_id: Mapped[int | None] = mapped_column(Integer, index=True)  # method "unifi": data from this controller
     unifi_mac: Mapped[str | None] = mapped_column(String(32))  # … for the UniFi device with this MAC
     snmp_blocked: Mapped[str | None] = mapped_column(Text)  # emergency stop: reason; only ping until released
