@@ -3,7 +3,7 @@
 import DOMPurify from 'dompurify'
 import { marked } from 'marked'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { onBeforeRouteLeave, useRouter } from 'vue-router'
+import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 import { del, get, post, put } from '../api'
 import CustomerBadge from '../components/CustomerBadge.vue'
 import CustomerSelect from '../components/CustomerSelect.vue'
@@ -13,6 +13,13 @@ import { ago, dt } from '../utils'
 
 const props = defineProps({ id: String })
 const router = useRouter()
+const route = useRoute()
+const targets = ref(null) // hosts/devices for "Verknüpft mit" (all customers, filtered by the document's customer)
+async function loadTargets() {
+  if (targets.value) return
+  const [hosts, devices] = await Promise.all([get('/hosts', { allCustomers: true }), get('/network/devices', { allCustomers: true })])
+  targets.value = { hosts: hosts.sort((a, b) => a.name.localeCompare(b.name)), devices: devices.sort((a, b) => a.name.localeCompare(b.name)) }
+}
 const docs = ref([])
 const q = ref('')
 const doc = ref(null)
@@ -26,9 +33,19 @@ const fileInput = ref(null)
 async function loadList() { docs.value = await get(`/documents${q.value.trim() ? `?q=${encodeURIComponent(q.value.trim())}` : ''}`) }
 async function loadDoc() {
   doc.value = props.id ? await get(`/documents/${props.id}`).catch(() => null) : null
-  if (props.id === 'neu') startNew()
 }
-onMounted(() => { loadList(); if (props.id && props.id !== 'neu') loadDoc(); else if (props.id === 'neu') startNew() })
+onMounted(async () => {
+  loadList()
+  if (props.id && props.id !== 'neu') return loadDoc()
+  if (props.id !== 'neu') return
+  // opened from a host/device page: link it and take over its customer
+  const host = +route.query.host || null, device = +route.query.device || null
+  if (host || device) {
+    await loadTargets()
+    const o = host ? targets.value.hosts.find(h => h.id === host) : targets.value.devices.find(d => d.id === device)
+    startNew({ host_ids: host ? [host] : [], device_ids: device ? [device] : [], customer_id: o?.customer_id ?? null })
+  } else startNew()
+})
 let searchTimer
 watch(q, () => { clearTimeout(searchTimer); searchTimer = setTimeout(loadList, 250) })
 
@@ -57,12 +74,39 @@ DOMPurify.addHook('afterSanitizeAttributes', n => { if (n.tagName === 'A') { n.s
 
 // ---- editing
 const dirty = computed(() => edit.value && (!edit.value.id || edit.value.content !== doc.value?.content || edit.value.title !== doc.value?.title
-  || edit.value.folder !== (doc.value?.folder || '') || edit.value.format !== doc.value?.format || edit.value.customer_id !== doc.value?.customer_id))
+  || edit.value.folder !== (doc.value?.folder || '') || edit.value.format !== doc.value?.format || edit.value.customer_id !== doc.value?.customer_id
+  || JSON.stringify([edit.value.host_ids, edit.value.device_ids]) !== JSON.stringify([doc.value?.host_ids, doc.value?.device_ids])))
 function startNew(prefill = {}) {
   doc.value = null
-  edit.value = { title: '', folder: '', format: 'markdown', content: '', pinned: false, customer_id: null, ...prefill }
+  edit.value = { title: '', folder: '', format: 'markdown', content: '', pinned: false, customer_id: null, host_ids: [], device_ids: [], ...prefill }
+  loadTargets()
 }
-function startEdit() { edit.value = { ...doc.value } }
+function startEdit() { edit.value = { ...doc.value, host_ids: [...doc.value.host_ids], device_ids: [...doc.value.device_ids] }; loadTargets() }
+// link picker: only hosts/devices of the document's customer
+const linkable = computed(() => {
+  const t = targets.value, e = edit.value
+  if (!t || !e) return { hosts: [], devices: [] }
+  const same = o => !e.customer_id || o.customer_id === e.customer_id
+  return { hosts: t.hosts.filter(h => same(h) && !e.host_ids.includes(h.id)),
+    devices: t.devices.filter(d => same(d) && !d.host_id && !e.device_ids.includes(d.id)) }
+})
+const linkName = (type, id) => (targets.value?.[type === 'host' ? 'hosts' : 'devices'] || []).find(o => o.id === id)?.name || `#${id}`
+function addLink(ev) {
+  const [type, id] = ev.target.value.split(':')
+  ev.target.value = ''
+  if (type) edit.value[type === 'host' ? 'host_ids' : 'device_ids'].push(+id)
+}
+// another customer chosen: links to hosts/devices of the previous customer no longer apply
+watch(() => edit.value?.customer_id, (n, o) => {
+  if (!edit.value || !targets.value || o === undefined || n === o) return
+  const same = (list, id) => list.find(x => x.id === id)?.customer_id === n
+  edit.value.host_ids = edit.value.host_ids.filter(id => same(targets.value.hosts, id))
+  edit.value.device_ids = edit.value.device_ids.filter(id => same(targets.value.devices, id))
+})
+function dropLink(type, id) {
+  const l = edit.value[type === 'host' ? 'host_ids' : 'device_ids']
+  l.splice(l.indexOf(id), 1)
+}
 function cancel() {
   if (dirty.value && !confirm('Änderungen verwerfen?')) return
   edit.value = null
@@ -172,6 +216,19 @@ function onTab(e) {
           <label class="field"><span>Format</span><select v-model="edit.format">
             <option value="markdown">Markdown (Überschriften, Listen, Tabellen, Links)</option><option value="text">Reiner Text (.txt)</option></select></label>
         </div>
+        <div class="field mt"><span>Verknüpft mit (optional – erscheint auf der Seite des Hosts/Geräts)</span>
+          <div class="row" style="flex-wrap:wrap;gap:6px">
+            <span v-for="hid in edit.host_ids" :key="`h${hid}`" class="badge link">▤ {{ linkName('host', hid) }}
+              <a title="Entfernen" @click="dropLink('host', hid)">✕</a></span>
+            <span v-for="did in edit.device_ids" :key="`d${did}`" class="badge link">⇄ {{ linkName('device', did) }}
+              <a title="Entfernen" @click="dropLink('device', did)">✕</a></span>
+            <select style="max-width:260px" @change="addLink">
+              <option value="">+ Host/Gerät verknüpfen …</option>
+              <optgroup v-if="linkable.hosts.length" label="Hosts"><option v-for="h in linkable.hosts" :key="h.id" :value="`host:${h.id}`">{{ h.name }}</option></optgroup>
+              <optgroup v-if="linkable.devices.length" label="Netzwerkgeräte"><option v-for="d in linkable.devices" :key="d.id" :value="`device:${d.id}`">{{ d.name }}</option></optgroup>
+            </select>
+          </div>
+        </div>
         <div class="row mt mb">
           <label v-if="edit.format === 'markdown'" class="check small"><input v-model="preview" type="checkbox" /> Vorschau</label>
           <span class="muted small">Strg+S speichert</span><div class="spacer"></div>
@@ -195,6 +252,11 @@ function onTab(e) {
           <button class="sm" @click="download">⤓ {{ doc.format === 'markdown' ? '.md' : '.txt' }}</button>
           <button v-if="can('operator')" class="sm primary" @click="startEdit">Bearbeiten</button>
           <button v-if="can('operator')" class="sm danger" @click="remove">✕</button>
+        </div>
+        <div v-if="doc.hosts.length || doc.devices.length" class="row small" style="flex-wrap:wrap;gap:6px;margin-top:8px">
+          <span class="muted">Verknüpft mit:</span>
+          <router-link v-for="h in doc.hosts" :key="`h${h.id}`" :to="`/hosts/${h.id}`" class="badge">▤ {{ h.name }}</router-link>
+          <router-link v-for="d in doc.devices" :key="`d${d.id}`" :to="`/network/${d.id}`" class="badge">⇄ {{ d.name }}</router-link>
         </div>
         <p class="muted small">Version {{ doc.version }} · geändert {{ dt(doc.updated) }}{{ doc.updated_by ? ` von ${doc.updated_by}` : '' }}
           · erstellt {{ dt(doc.created) }}{{ doc.created_by ? ` von ${doc.created_by}` : '' }}</p>
@@ -247,6 +309,7 @@ function onTab(e) {
 .editor.split .rendered { border: 1px solid var(--border); border-radius: var(--radius); padding: 8px 14px; max-height: 70vh; overflow: auto; }
 .txt { white-space: pre-wrap; word-break: break-word; background: var(--bg); padding: 12px; border-radius: var(--radius); margin: 0; }
 .md { line-height: 1.6; word-break: break-word; }
+.badge.link a { cursor: pointer; margin-left: 4px; opacity: .7; }
 .md :deep(h1) { font-size: 22px; margin: 18px 0 8px; } .md :deep(h2) { font-size: 18px; margin: 16px 0 6px; } .md :deep(h3) { font-size: 15px; margin: 14px 0 4px; }
 .md :deep(table) { border-collapse: collapse; margin: 8px 0; } .md :deep(th), .md :deep(td) { border: 1px solid var(--border); padding: 4px 8px; }
 .md :deep(pre) { background: var(--bg); padding: 10px; border-radius: var(--radius); overflow-x: auto; }

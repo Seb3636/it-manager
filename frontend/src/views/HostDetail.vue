@@ -19,6 +19,7 @@ import HyperVView from '../components/HyperVView.vue'
 import UserReports from '../components/UserReports.vue'
 import DesktopSettings from '../components/DesktopSettings.vue'
 import CustomerBadge from '../components/CustomerBadge.vue'
+import LinkedDocs from '../components/LinkedDocs.vue'
 import CustomerSelect from '../components/CustomerSelect.vue'
 import { can, showRun, store, toast } from '../store'
 import { ago, bytes, duration, fmtValue, rate } from '../utils'
@@ -344,6 +345,7 @@ const tabs = computed(() => [
         </div>
       </div>
       <ConnectedTo :host-id="host.id" :customer-id="host.customer_id" class="mb" />
+      <LinkedDocs :host-id="host.id" class="mb" />
       <div v-if="pinnedChecks.length" class="card mb">
         <div class="row between mb"><h2 style="margin:0">Checks</h2>
           <a href="#" class="small" @click.prevent="tab = 'checks'">alle anzeigen →</a></div>

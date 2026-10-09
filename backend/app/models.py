@@ -568,6 +568,8 @@ class Document(Base):
     format: Mapped[str] = mapped_column(String(16), default="markdown")  # markdown | text
     content: Mapped[str] = mapped_column(Text, default="")
     pinned: Mapped[bool] = mapped_column(Boolean, default=False)
+    host_ids: Mapped[list] = mapped_column(JSON, default=list)  # optional links: shown on these hosts …
+    device_ids: Mapped[list] = mapped_column(JSON, default=list)  # … and network devices
     version: Mapped[int] = mapped_column(Integer, default=1)  # optimistic locking: an edit based on an older version is refused
     created: Mapped[datetime] = mapped_column(TS(), default=utcnow)
     created_by: Mapped[str | None] = mapped_column(String(64))

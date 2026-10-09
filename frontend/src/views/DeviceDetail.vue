@@ -1,5 +1,6 @@
 <script setup>
 import CustomerBadge from '../components/CustomerBadge.vue'
+import LinkedDocs from '../components/LinkedDocs.vue'
 import Tag from '../components/Tag.vue'
 import RefreshButton from '../components/RefreshButton.vue'
 import { computed, onMounted, ref, watch } from 'vue'
@@ -175,6 +176,7 @@ const macs = computed(() => (snap.value.macs || []).filter(m => !macFilter.value
       <component :is="{ sophos: SophosView, proxmox: ProxmoxView, unifi: UnifiView, fritzbox: FritzView, ups: UpsView }[dev.integration]"
         :dev="dev" :links="links" @changed="load" @edit="editing = true" @remove="remove" @link="openLink" />
       <ConnectedTo :device-id="dev.id" :customer-id="dev.customer_id" class="mt" />
+      <LinkedDocs :device-id="dev.id" class="mt" />
     </template>
     <template v-else>
     <div class="page-head">
@@ -211,6 +213,7 @@ const macs = computed(() => (snap.value.macs || []).filter(m => !macFilter.value
           <div class="sub">{{ dev.description }}</div></div>
       </div>
       <ConnectedTo :device-id="dev.id" :customer-id="dev.customer_id" class="mb" />
+      <LinkedDocs :device-id="dev.id" class="mb" />
       <div class="card mb">
         <div class="row between mb"><h2 style="margin:0">Verlauf</h2>
           <select v-model.number="hours" style="width:auto"><option :value="1">1 h</option><option :value="6">6 h</option><option :value="24">24 h</option><option :value="168">7 Tage</option><option :value="336">14 Tage</option></select></div>
@@ -316,6 +319,7 @@ const macs = computed(() => (snap.value.macs || []).filter(m => !macFilter.value
     </div>
 
     <ConnectedTo :device-id="dev.id" :customer-id="dev.customer_id" class="mb" />
+    <LinkedDocs :device-id="dev.id" class="mb" />
     <div class="card mb">
       <div class="row between mb"><h2 style="margin:0">Verlauf{{ sel && portHistory.length ? ` – Port ${sel.name}` : '' }}</h2>
         <div class="row"><span v-if="sel && !watched.has(sel.index)" class="hint">Port-Verlauf wird für überwachte Ports (★) aufgezeichnet.</span>

@@ -9,8 +9,8 @@ from pydantic import BaseModel
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
-from ..db import get_db
-from ..models import Document, DocumentVersion
+from ..db import get_db, session
+from ..models import Document, DocumentVersion, Host, NetworkDevice
 from ..security import audit, current_user, require
 from ..services import tenancy
 
@@ -25,13 +25,23 @@ class DocIn(BaseModel):
     format: str = "markdown"
     content: str = ""
     pinned: bool = False
+    host_ids: list[int] = []
+    device_ids: list[int] = []
     customer_id: int | None = None
     version: int | None = None  # version the edit is based on (conflict check)
 
 
+def _links(d: Document) -> dict:
+    """Linked hosts/devices that still exist (deleted ones drop out)."""
+    with session() as db:
+        hosts = [{"id": h.id, "name": h.name} for h in (db.get(Host, i) for i in d.host_ids or []) if h]
+        devs = [{"id": x.id, "name": x.name} for x in (db.get(NetworkDevice, i) for i in d.device_ids or []) if x]
+    return {"host_ids": [h["id"] for h in hosts], "device_ids": [x["id"] for x in devs], "hosts": hosts, "devices": devs}
+
+
 def doc_dict(d: Document, content: bool = True) -> dict:
     out = {"id": d.id, "customer_id": d.customer_id, "title": d.title, "folder": d.folder or "", "format": d.format,
-           "pinned": d.pinned, "version": d.version, "created": d.created, "created_by": d.created_by,
+           "pinned": d.pinned, **_links(d), "version": d.version, "created": d.created, "created_by": d.created_by,
            "updated": d.updated, "updated_by": d.updated_by, "size": len(d.content or "")}
     if content:
         out["content"] = d.content or ""
@@ -58,14 +68,28 @@ def _clean(data: DocIn) -> DocIn:
     return data
 
 
+def _check_links(db: Session, data: DocIn, customer_id: int | None):
+    """Links only to hosts/devices of the document's customer (others – e.g. after moving a host – are dropped)."""
+    ok = lambda o: o is not None and o.customer_id == customer_id  # noqa: E731
+    data.host_ids = [i for i in dict.fromkeys(data.host_ids) if ok(db.get(Host, i))]
+    data.device_ids = [i for i in dict.fromkeys(data.device_ids) if ok(db.get(NetworkDevice, i))]
+
+
 @router.get("")
-def list_docs(request: Request, q: str = "", db: Session = Depends(get_db), user=Depends(current_user)):
-    """All documents of the selected customer, without content; q searches title, folder and text."""
-    query = tenancy.where(select(Document), Document, tenancy.selection(request, user))
+def list_docs(request: Request, q: str = "", host_id: int | None = None, device_id: int | None = None,
+              db: Session = Depends(get_db), user=Depends(current_user)):
+    """All documents of the selected customer, without content; q searches title, folder and text.
+    host_id/device_id: only documents linked to that host/device (for its detail page – any selected customer)."""
+    scope = tenancy.allowed(user) if host_id or device_id else tenancy.selection(request, user)
+    query = tenancy.where(select(Document), Document, scope)
     if q.strip():
         like = f"%{q.strip()}%"
         query = query.where(or_(Document.title.ilike(like), Document.folder.ilike(like), Document.content.ilike(like)))
     docs = db.scalars(query.order_by(Document.folder, Document.title)).all()
+    if host_id:
+        docs = [d for d in docs if host_id in (d.host_ids or [])]
+    if device_id:
+        docs = [d for d in docs if device_id in (d.device_ids or [])]
     out = []
     for d in docs:
         row = doc_dict(d, content=False)
@@ -86,8 +110,10 @@ def get_doc(did: int, db: Session = Depends(get_db), user=Depends(current_user))
 @router.post("")
 def create_doc(data: DocIn, request: Request, db: Session = Depends(get_db), user=Depends(require("operator"))):
     _clean(data)
+    cust = tenancy.assign(request, user, data.customer_id)
+    _check_links(db, data, cust)
     d = Document(title=data.title, folder=data.folder, format=data.format, content=data.content, pinned=data.pinned,
-                 customer_id=tenancy.assign(request, user, data.customer_id), created_by=user.username,
+                 host_ids=data.host_ids, device_ids=data.device_ids, customer_id=cust, created_by=user.username,
                  updated_by=user.username)
     db.add(d)
     db.commit()
@@ -112,6 +138,8 @@ def update_doc(did: int, data: DocIn, request: Request, db: Session = Depends(ge
             db.delete(v)
     if data.customer_id is not None and data.customer_id != d.customer_id:
         d.customer_id = tenancy.assign(request, user, data.customer_id)
+    _check_links(db, data, d.customer_id)
+    d.host_ids, d.device_ids = data.host_ids, data.device_ids
     d.title, d.folder, d.format, d.content, d.pinned = data.title, data.folder, data.format, data.content, data.pinned
     d.updated, d.updated_by = datetime.now(timezone.utc), user.username
     db.commit()
