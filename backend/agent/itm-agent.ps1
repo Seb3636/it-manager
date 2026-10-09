@@ -9,7 +9,7 @@
 param([switch]$Once, [string]$Config, [switch]$ScanUpdates, [switch]$InstallUpdates, [switch]$SecurityOnly,
       [string]$Enroll, [string]$Token, [switch]$Insecure)
 
-$VERSION = "1.3.0"
+$VERSION = "1.3.1"
 $ErrorActionPreference = "SilentlyContinue"
 $ProgressPreference = "SilentlyContinue"
 try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}
@@ -543,7 +543,6 @@ Add-Label 'Kurzbeschreibung' $true; $short = Add-Box '' 0; $short.MaxLength = 15
 Add-Label 'Details' $true; $details = Add-Box '' 110; $details.MaxLength = 6000
 Add-Label 'Wichtigkeit' $true
 $prio = Add-Choice @(@('high', 'Sehr wichtig'), @('normal', 'Wichtig'), @('low', 'Nicht wichtig')) 'normal'
-$status = New-Object Windows.Forms.Label; $status.Location = New-Object Drawing.Point(16, ($y + 8)); $status.Size = New-Object Drawing.Size(300, 40); $f.Controls.Add($status)
 $send = New-Object Windows.Forms.Button; $send.Text = 'Senden'; $send.Location = New-Object Drawing.Point(318, ($y + 6)); $send.Size = New-Object Drawing.Size(90, 32)
 $cancel = New-Object Windows.Forms.Button; $cancel.Text = 'Abbrechen'; $cancel.Location = New-Object Drawing.Point(414, ($y + 6)); $cancel.Size = New-Object Drawing.Size(90, 32)
 $cancel.Add_Click({ $f.Close() }); $f.AcceptButton = $send; $f.CancelButton = $cancel
@@ -558,17 +557,34 @@ $send.Add_Click({
     [IO.File]::WriteAllText((Join-Path $out "$id.tmp"), $data, (New-Object Text.UTF8Encoding $false))
     Rename-Item (Join-Path $out "$id.tmp") "$id.json"
   } catch { [Windows.Forms.MessageBox]::Show("Die Meldung konnte nicht gespeichert werden: $_", 'Problem melden', 'OK', 'Error') | Out-Null; return }
-  $send.Enabled = $false; $cancel.Enabled = $false; $status.Text = 'Wird gesendet ...'; $f.Refresh()
-  for ($i = 0; $i -lt 60; $i++) {
-    Start-Sleep -Milliseconds 500; [Windows.Forms.Application]::DoEvents()
-    $ok = Join-Path $out "$id.ok"; $err = Join-Path $out "$id.err"
-    if (Test-Path $ok) { $t = (Get-Content $ok -Raw).Trim(); [Windows.Forms.MessageBox]::Show("Vielen Dank! Ihre Meldung ist eingegangen (Nr. $t).", 'Problem melden', 'OK', 'Information') | Out-Null; $f.Close(); return }
-    if (Test-Path $err) { $t = (Get-Content $err -Raw -Encoding UTF8).Trim(); [Windows.Forms.MessageBox]::Show("Die Meldung wurde abgelehnt: $t", 'Problem melden', 'OK', 'Warning') | Out-Null; $f.Close(); return }
-  }
-  [Windows.Forms.MessageBox]::Show('Ihre Meldung wurde gespeichert und wird gesendet, sobald eine Verbindung besteht.', 'Problem melden', 'OK', 'Information') | Out-Null
+  $script:sentId = $id
   $f.Close()
 })
 [void]$f.ShowDialog()
+if (-not $script:sentId) { return }
+
+# small confirmation; the ticket number (or a rejection) is filled in as soon as the agent has delivered the report
+$c = New-Object Windows.Forms.Form
+$c.Text = "$($cfg.company) - Problem melden"; $c.StartPosition = 'CenterScreen'; $c.FormBorderStyle = 'FixedDialog'; $c.MaximizeBox = $false; $c.MinimizeBox = $false
+$c.TopMost = $true; $c.ShowInTaskbar = $true; $c.ClientSize = New-Object Drawing.Size(380, 130); $c.Font = $f.Font
+$ico = New-Object Windows.Forms.PictureBox; $ico.Image = [Drawing.SystemIcons]::Information.ToBitmap(); $ico.Location = New-Object Drawing.Point(18, 20); $ico.Size = New-Object Drawing.Size(32, 32)
+$msg = New-Object Windows.Forms.Label; $msg.Location = New-Object Drawing.Point(64, 18); $msg.Size = New-Object Drawing.Size(300, 64)
+$msg.Text = "Vielen Dank! Ihre Meldung wird gesendet ..."
+$okBtn = New-Object Windows.Forms.Button; $okBtn.Text = 'OK'; $okBtn.Size = New-Object Drawing.Size(90, 28); $okBtn.Location = New-Object Drawing.Point(272, 90)
+$okBtn.Add_Click({ $c.Close() }); $c.AcceptButton = $okBtn; $c.CancelButton = $okBtn
+$c.Controls.AddRange(@($ico, $msg, $okBtn))
+$script:ticks = 0
+$timer = New-Object Windows.Forms.Timer; $timer.Interval = 500
+$timer.Add_Tick({
+  $script:ticks++
+  $okF = Join-Path $out "$($script:sentId).ok"; $errF = Join-Path $out "$($script:sentId).err"
+  if (Test-Path $okF) { $timer.Stop(); $msg.Text = "Vielen Dank! Ihre Meldung ist eingegangen (Nr. $((Get-Content $okF -Raw).Trim())).`r`nWir kümmern uns darum." }
+  elseif (Test-Path $errF) { $timer.Stop(); $ico.Image = [Drawing.SystemIcons]::Warning.ToBitmap(); $msg.Text = "Die Meldung wurde abgelehnt: $((Get-Content $errF -Raw -Encoding UTF8).Trim())" }
+  elseif ($script:ticks -ge 60) { $timer.Stop(); $msg.Text = "Vielen Dank! Ihre Meldung wurde gespeichert und wird gesendet, sobald eine Verbindung besteht." }
+})
+$c.Add_Shown({ $timer.Start(); $okBtn.Focus() })
+$c.Add_FormClosed({ $timer.Stop() })
+[void]$c.ShowDialog()
 '@
 
 function Update-Help {
