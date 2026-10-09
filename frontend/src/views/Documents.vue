@@ -266,9 +266,9 @@ function onTab(e) {
       </div>
       <div v-else-if="id && id !== 'neu'" class="card empty">Dokument nicht gefunden.</div>
       <div v-else class="card empty">
-        Links ein Dokument wählen{{ can('operator') ? ' oder mit „+ Dokument“ ein neues anlegen' : '' }}.
-        <p class="small">Dokumente gehören zum oben gewählten Kunden – z.B. Netzwerkpläne, Zugangswege, Ansprechpartner, Anleitungen.
-          Gespeichert wird im Klartext in der Datenbank des IT-Managers; Passwörter sind besser im Passwortmanager abgelegt.</p>
+        Wählen Sie links ein Dokument aus{{ can('operator') ? ' oder legen Sie mit „+ Dokument“ ein neues an' : '' }}.
+        <p class="small">Hier können Sie Netzwerkpläne, Anleitungen, Ansprechpartner und andere Notizen zum oben gewählten Kunden ablegen.
+          Die Inhalte werden unverschlüsselt gespeichert. Passwörter gehören deshalb nicht hierher, sondern in den Passwortmanager.</p>
       </div>
     </section>
   </div>
