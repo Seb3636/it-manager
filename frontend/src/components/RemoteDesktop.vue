@@ -2,7 +2,7 @@
 // Remote desktop (RDP/VNC) in the browser via Guacamole; the server relays to guacd and through the agent channel
 import Guacamole from 'guacamole-common-js'
 import { nextTick, onBeforeUnmount, ref } from 'vue'
-import { post } from '../api'
+import { get, post } from '../api'
 import { toast } from '../store'
 
 const props = defineProps({ host: Object, cfg: Object })
@@ -17,6 +17,10 @@ const scaleFit = ref(true)
 const mode = ref('remote') // remote (RDP/VNC settings) | assist (UltraVNC, the user confirms)
 const awaiting = ref(false) // assist: waiting for the user's consent
 const clip = ref({ open: false, remote: '', local: '' })
+// several monitors: always show exactly one, switchable (the remote side delivers the whole desktop, we crop it)
+const monitors = ref([])
+const mon = ref(null)
+const monKey = `itm-desk-monitor-${props.host.id}`
 let client = null
 let keyboard = null
 let resizeObs = null
@@ -50,9 +54,15 @@ async function connect(given) {
   const tunnel = new Guacamole.WebSocketTunnel(`${proto}://${location.host}/api/hosts/${props.host.id}/desktop/ws`)
   client = new Guacamole.Client(tunnel)
   const display = client.getDisplay()
-  el.appendChild(display.getElement())
+  const viewport = document.createElement('div')  // shows the chosen monitor's part of the desktop
+  viewport.style.position = 'relative'
+  viewport.style.overflow = 'hidden'
+  viewport.appendChild(display.getElement())
+  el.appendChild(viewport)
+  monitors.value = []
+  mon.value = null
 
-  client.onstatechange = s => { state.value = STATES[s] || state.value; if (s === 3) { fit(); el.focus() } }
+  client.onstatechange = s => { state.value = STATES[s] || state.value; if (s === 3) { fit(); el.focus(); loadMonitors() } }
   client.onerror = st => {
     const blocked = /Assistenz nicht gestartet/.test(st.message || '')  // safety check on the PC failed – show the real reason
     error.value = awaiting.value && !blocked ? 'Der Benutzer hat nicht zugestimmt oder nicht rechtzeitig reagiert (oder UltraVNC ist nicht erreichbar).'
@@ -89,12 +99,47 @@ function area() {
   return { w: Math.max(640, Math.floor(r.width)), h: Math.max(400, Math.floor(document.fullscreenElement ? r.height : Math.min(r.height, window.innerHeight - 160))) }
 }
 
+async function loadMonitors() {
+  let list = []
+  try { list = await get(`/hosts/${props.host.id}/desktop/monitors?mode=${mode.value}`) } catch { /* optional – whole desktop */ }
+  if (!client) return
+  monitors.value = list.length > 1 ? list : []
+  let saved = 0
+  try { saved = +localStorage.getItem(monKey) || 0 } catch { /* no storage */ }
+  const m = monitors.value
+  mon.value = (m.find(x => x.index === saved) || m.find(x => x.primary) || m[0])?.index ?? null
+  fit()
+}
+function showMonitor(i) {
+  mon.value = i
+  try { localStorage.setItem(monKey, String(i)) } catch { /* no storage */ }
+  fit()
+  screen.value?.focus()
+}
+
+// visible part of the remote desktop in display pixels: the chosen monitor or everything
+function region(d) {
+  const W = d.getWidth(), H = d.getHeight()
+  const m = monitors.value.find(x => x.index === mon.value)
+  if (!m) return { x: 0, y: 0, w: W, h: H }
+  const x = Math.round(m.x * W), y = Math.round(m.y * H)
+  return { x, y, w: Math.min(W - x, Math.round(m.w * W)), h: Math.min(H - y, Math.round(m.h * H)) }
+}
+
 function fit() {
   if (!client) return
   const d = client.getDisplay()
   if (!d.getWidth()) return
   const a = area()
-  d.scale(scaleFit.value ? Math.min(a.w / d.getWidth(), a.h / d.getHeight(), 1) : 1)
+  const r = region(d)
+  const s = scaleFit.value ? Math.min(a.w / r.w, a.h / r.h, 1) : 1
+  d.scale(s)
+  const el = d.getElement()
+  el.style.marginLeft = `${-r.x * s}px`
+  el.style.marginTop = `${-r.y * s}px`
+  const vp = el.parentElement
+  vp.style.width = `${r.w * s}px`
+  vp.style.height = `${r.h * s}px`
 }
 
 function disconnect() {
@@ -141,6 +186,11 @@ onBeforeUnmount(disconnect)
       <button :disabled="state !== 'connected'" @click="clip.open = !clip.open">Zwischenablage</button>
       <button :disabled="state !== 'connected'" @click="fullscreen">⛶ Vollbild</button>
       <label class="check small"><input v-model="scaleFit" type="checkbox" @change="fit" /> an Fenster anpassen</label>
+      <div v-if="monitors.length" class="seg" title="Es wird immer ein Monitor angezeigt">
+        <span class="muted small">Monitor</span>
+        <button v-for="m in monitors" :key="m.index" class="sm" :class="{ primary: mon === m.index }"
+          :title="`${m.name} · ${m.width}×${m.height}${m.primary ? ' · Hauptmonitor' : ''}`" @click="showMonitor(m.index)">{{ m.index }}{{ m.primary ? ' ★' : '' }}</button>
+      </div>
     </template>
     <div class="spacer"></div>
     <button class="sm" @click="emit('settings')">⚙ Einstellungen</button>
@@ -187,6 +237,7 @@ onBeforeUnmount(disconnect)
 .desk-wrap.live { height: calc(100vh - 230px); min-height: 400px; }
 .desk-wrap:fullscreen { height: 100vh; border-radius: 0; }
 .desk-screen { outline: none; cursor: default; }
+.seg { display: inline-flex; align-items: center; gap: 4px; }
 .desk-screen:focus { box-shadow: 0 0 0 2px var(--accent); }
 textarea { width: 100%; font-family: var(--mono); }
 </style>

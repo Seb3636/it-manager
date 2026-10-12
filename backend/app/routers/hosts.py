@@ -725,6 +725,25 @@ async def enable_rdp(hid: int, db: Session = Depends(get_db), user=Depends(requi
     return {"ok": True, "message": out[-400:]}
 
 
+@router.get("/hosts/{hid}/desktop/monitors")
+async def desktop_monitors(hid: int, mode: str = "remote", db: Session = Depends(get_db), user=Depends(require("admin"))):
+    """Monitor layout for the one-monitor view. Windows RDP opens its own single-monitor session – nothing to crop."""
+    from ..services import monitors
+    h = _host(db, hid)
+    try:
+        if (h.platform or "linux") == "windows":
+            if mode != "assist":
+                return []
+            from ..services import windows
+            r = await windows.run_ps(h, monitors.windows_script(), timeout=30)
+        else:
+            r = await run(h, monitors.LINUX_SCRIPT, sudo=True, timeout=30)
+    except Exception as e:  # layout is optional – the whole desktop is shown then
+        log.info("monitor layout %s: %s", h.name, e)
+        return []
+    return monitors.parse(str(r.stdout or ""))
+
+
 class DesktopSessionIn(BaseModel):
     username: str | None = None
     password: str | None = None
