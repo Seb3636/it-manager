@@ -24,6 +24,8 @@ services:
     # own build of guacd 1.6.0 with H.264 for the RDP graphics pipeline (needed by KDE's krdp), see guacd/Dockerfile
     build: ./guacd
     image: it-manager-guacd:1.6.0-h264
+    environment:
+      LOG_LEVEL: ${GUACD_LOG_LEVEL:-info}  # debug shows FreeRDP messages (codec, GFX)
     container_name: it-manager-guacd
     restart: unless-stopped
     networks: [guac]
