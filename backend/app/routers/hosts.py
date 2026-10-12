@@ -646,6 +646,7 @@ def _desktop_view(h: Host) -> dict:
     cfg = desktop.config(h)
     return {**cfg, "has_password": bool(decrypt_json(h.desktop_secrets).get("password")),
             "assist": (h.desktop or {}).get("assist"), "assist_possible": (h.platform or "") == "windows" and (h.transport or "ssh") == "agent",
+            "kde": (h.desktop or {}).get("kde"), "kde_possible": (h.platform or "linux") == "linux" and (h.transport or "ssh") == "agent",
             "effective_target": desktop.target(h, cfg), "via_agent": (h.transport or "ssh") == "agent",
             "layouts": desktop.LAYOUTS, "securities": desktop.SECURITY}
 
@@ -670,7 +671,7 @@ def set_desktop(hid: int, data: DesktopIn, db: Session = Depends(get_db), user=D
     h.desktop = {"enabled": data.enabled, "protocol": data.protocol, "port": data.port, "target": (data.target or "").strip() or None,
                  "username": data.username.strip(), "domain": data.domain.strip(), "security": data.security,
                  "ignore_cert": data.ignore_cert, "layout": data.layout, "color_depth": data.color_depth,
-                 "assist": (h.desktop or {}).get("assist")}
+                 "assist": (h.desktop or {}).get("assist"), "kde": (h.desktop or {}).get("kde")}
     sec = decrypt_json(h.desktop_secrets)  # keeps the assist password when the RDP password changes
     if not data.save_password:
         sec.pop("password", None)
@@ -947,6 +948,93 @@ async def assist_install(hid: int, db: Session = Depends(get_db), user=Depends(r
     if info.get("config_problem"):
         raise HTTPException(400, f"Installiert, aber Konfiguration unsicher: {info['config_problem']}")
     return {"ok": True, "message": out.splitlines()[-1] if out else "installiert"}
+
+
+# ------------------------------------------------------------------ Linux/KDE: unattended remote control via krdp
+class KdeIn(BaseModel):
+    user: str
+    autologin: bool = True
+    lock_on_start: bool = True
+
+
+def _kde_host(db, hid) -> Host:
+    h = _host(db, hid)
+    if (h.platform or "linux") != "linux" or (h.transport or "ssh") != "agent":
+        raise HTTPException(400, "Nur für Linux-Hosts mit Agent-Kanal (RDP lauscht nur lokal)")
+    if h.monitor_only or h.approved is False:
+        raise HTTPException(400, "Host nimmt keine Befehle an (Nur-Monitoring oder nicht freigegeben)")
+    db.expunge(h)
+    return h
+
+
+async def _kde_status(h: Host) -> dict:
+    from ..services import linuxdesk
+    r = await run(h, linuxdesk.status_script(), sudo=True, timeout=60)
+    st = linuxdesk.parse(str(r.stdout or ""))
+    if not st:
+        raise HTTPException(400, f"Status nicht lesbar: {str(r.stderr or r.stdout)[-300:]}")
+    st["problems"] = linuxdesk.problems(st)
+    return st
+
+
+@router.post("/hosts/{hid}/kde/status")
+async def kde_status(hid: int, db: Session = Depends(get_db), _=Depends(require("admin"))):
+    h = _kde_host(db, hid)
+    st = await _kde_status(h)
+    with session() as db2:
+        hh = db2.get(Host, hid)
+        if (hh.desktop or {}).get("kde"):
+            hh.desktop = {**hh.desktop, "kde": {**hh.desktop["kde"], "status": st, "checked": datetime.now(timezone.utc).isoformat()}}
+            db2.commit()
+    return st
+
+
+@router.post("/hosts/{hid}/kde/install")
+async def kde_install(hid: int, data: KdeIn, db: Session = Depends(get_db), user=Depends(require("admin"))):
+    from ..services import linuxdesk
+    h = _kde_host(db, hid)
+    try:
+        script = linuxdesk.install_script(data.user.strip(), data.autologin, data.lock_on_start)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+    audit(user, "kde_remote_install", h.name, f"Benutzer {data.user}, Autologin {'an' if data.autologin else 'aus'}, "
+                                               f"Sperre beim Start {'an' if data.lock_on_start else 'aus'}")
+    r = await run(h, script, sudo=True, timeout=900)
+    out = (str(r.stdout or "") + "\n" + str(r.stderr or "")).strip()
+    if r.exit_status != 0:
+        raise HTTPException(400, f"Einrichtung fehlgeschlagen: {out[-500:]}")
+    st = await _kde_status(h)
+    with session() as db2:
+        hh = db2.get(Host, hid)
+        d = hh.desktop or {}
+        # the remote desktop tab uses it right away: RDP to 127.0.0.1:3389 through the agent, login = Linux account
+        hh.desktop = {**desktop_defaults(hh), **d, "enabled": True, "protocol": "rdp", "port": 3389, "target": None,
+                      "username": data.user.strip(), "security": "any", "ignore_cert": True,
+                      "kde": {"user": data.user.strip(), "autologin": data.autologin, "lock_on_start": data.lock_on_start,
+                              "installed_at": datetime.now(timezone.utc).isoformat(), "status": st}}
+        db2.commit()
+    return {"ok": True, "message": "Eingerichtet" + (f" – Hinweise: {', '.join(st['problems'])}" if st["problems"] else ""),
+            "status": st}
+
+
+@router.post("/hosts/{hid}/kde/remove")
+async def kde_remove(hid: int, db: Session = Depends(get_db), user=Depends(require("admin"))):
+    from ..services import linuxdesk
+    h = _kde_host(db, hid)
+    audit(user, "kde_remote_remove", h.name)
+    r = await run(h, linuxdesk.remove_script(), sudo=True, timeout=120)
+    if r.exit_status != 0:
+        raise HTTPException(400, f"Entfernen fehlgeschlagen: {str(r.stderr or r.stdout)[-400:]}")
+    with session() as db2:
+        hh = db2.get(Host, hid)
+        hh.desktop = {**(hh.desktop or {}), "kde": None, "enabled": False}
+        db2.commit()
+    return {"ok": True, "message": str(r.stdout or "").strip().splitlines()[-1] if r.stdout else "entfernt"}
+
+
+def desktop_defaults(h: Host) -> dict:
+    from ..services import desktop
+    return desktop.defaults(h)
 
 
 async def _assist_logo(h: Host):

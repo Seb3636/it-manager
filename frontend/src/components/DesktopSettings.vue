@@ -14,6 +14,8 @@ const isWin = computed(() => props.host.platform === 'windows')
 async function load() {
   cfg.value = await get(`/hosts/${props.host.id}/desktop`)
   form.value = { ...cfg.value, port: cfg.value.port, target: cfg.value.target || '', password: '', save_password: cfg.value.has_password }
+  const k = cfg.value.kde
+  if (k) { kdeSt.value = k.status; kde.value = { user: k.user, autologin: k.autologin, lock_on_start: k.lock_on_start } }
 }
 onMounted(load)
 
@@ -46,6 +48,38 @@ async function assistAction(action) {
     await load(); emit('saved')
   } finally { busy.value = '' }
 }
+
+// ---- Linux/KDE: unattended access via krdp (+ autologin, lock on start)
+const kde = ref({ user: '', autologin: true, lock_on_start: true })
+const kdeSt = ref(null)
+async function kdeStatus() {
+  busy.value = 'kde-status'
+  try {
+    kdeSt.value = await post(`/hosts/${props.host.id}/kde/status`)
+    if (!kde.value.user) kde.value.user = kdeSt.value.user || ''
+  } finally { busy.value = '' }
+}
+async function kdeInstall() {
+  if (!kde.value.user) { toast('Benutzer eintragen (wird beim Prüfen erkannt)', 'error'); return }
+  const parts = ['krdp (KDE-Fernsteuerung) installieren und nur über den Agent erreichbar machen (127.0.0.1)',
+    'Anmeldung mit dem Linux-Passwort von ' + kde.value.user]
+  if (kde.value.autologin) parts.push('automatische Anmeldung von ' + kde.value.user + ' beim Start (SDDM)')
+  if (kde.value.lock_on_start) parts.push('Bildschirm direkt nach der Anmeldung sperren')
+  if (!confirm(`Auf ${props.host.name} einrichten?\n\n• ${parts.join('\n• ')}`)) return
+  busy.value = 'kde-install'
+  try {
+    const r = await post(`/hosts/${props.host.id}/kde/install`, kde.value)
+    kdeSt.value = r.status
+    toast(r.message, r.status.problems.length ? 'error' : 'success', 10000)
+    await load(); emit('saved')
+  } finally { busy.value = '' }
+}
+async function kdeRemove() {
+  if (!confirm(`Unbeaufsichtigte Fernsteuerung auf ${props.host.name} entfernen? (automatische Anmeldung und Sperre beim Start werden zurückgenommen, krdp bleibt installiert)`)) return
+  busy.value = 'kde-remove'
+  try { toast((await post(`/hosts/${props.host.id}/kde/remove`)).message, 'success'); kdeSt.value = null; await load(); emit('saved') } finally { busy.value = '' }
+}
+const yes = v => v === 'true' || v === 'yes' || v === 'active' || v === 'enabled'
 
 async function enableRdp() {
   if (!confirm(`RDP auf ${props.host.name} aktivieren (Remotedesktop an, NLA an, Firewall-Regel „Remotedesktop“ frei)?`)) return
@@ -114,6 +148,37 @@ async function enableRdp() {
             <span v-if="busy === 'assist-uninstall'" class="spin"></span>Entfernen</button>
         </div>
       </template>
+    </div>
+    <div v-if="!isWin && cfg?.kde_possible" class="mt" style="border-top:1px solid var(--border);padding-top:12px">
+      <h3 style="margin:0 0 6px">Unbeaufsichtigt – KDE Plasma (Wayland)</h3>
+      <p class="muted small">Zugriff auf den echten Bildschirm, auch ohne dass jemand davor sitzt: KDE-Fernsteuerung <span class="mono">krdp</span>,
+        nur lokal erreichbar (über den Agent), Anmeldung mit dem Linux-Passwort. Damit nach einem Neustart eine Sitzung da ist, meldet sich der Benutzer
+        automatisch an – der Bildschirm wird dabei sofort gesperrt, vor Ort ist nur der Sperrbildschirm zu sehen.</p>
+      <div v-if="kdeSt" class="row small mb" style="flex-wrap:wrap">
+        <span class="badge" :class="kdeSt.plasma ? '' : 'crit'">Plasma {{ kdeSt.plasma || '–' }}</span>
+        <span class="badge" :class="kdeSt.session_type === 'wayland' ? 'ok' : kdeSt.session_type ? 'warn' : ''">Sitzung: {{ kdeSt.session_type || 'keine' }}{{ kdeSt.user ? ` (${kdeSt.user})` : '' }}{{ kdeSt.locked === 'yes' ? ' · gesperrt' : '' }}</span>
+        <span class="badge" :class="kdeSt.krdp ? 'ok' : ''">krdp {{ kdeSt.krdp || 'nicht installiert' }}</span>
+        <span v-if="kdeSt.krdp" class="badge" :class="yes(kdeSt.service_active) ? 'ok' : 'crit'">Dienst: {{ kdeSt.service_active || '–' }}</span>
+        <span v-if="kdeSt.listen" class="badge" :class="kdeSt.listen.trim().split(' ').every(a => a.startsWith('127.0.0.1') || a.startsWith('[::1]')) ? 'ok' : 'crit'">lauscht: {{ kdeSt.listen }}</span>
+        <span class="badge" :class="kdeSt.autologin_user ? 'ok' : ''">Autologin: {{ kdeSt.autologin_user || 'aus' }}</span>
+        <span class="badge" :class="yes(kdeSt.lock_on_start) ? 'ok' : ''">Sperre beim Start: {{ yes(kdeSt.lock_on_start) ? 'an' : 'aus' }}</span>
+      </div>
+      <p v-if="kdeSt?.problems?.length" class="hint" style="color:var(--crit)">⚠ {{ kdeSt.problems.join(' · ') }}</p>
+      <div class="form two">
+        <label class="field"><span>Desktop-Benutzer</span><input v-model="kde.user" placeholder="wird beim Prüfen erkannt" /></label>
+        <div class="col" style="gap:4px;align-self:end">
+          <label class="check"><input v-model="kde.autologin" type="checkbox" /> automatisch anmelden (erreichbar nach Neustart)</label>
+          <label class="check"><input v-model="kde.lock_on_start" type="checkbox" /> Bildschirm nach der Anmeldung sofort sperren</label>
+        </div>
+      </div>
+      <p v-if="kde.autologin && !kde.lock_on_start" class="hint" style="color:var(--warn)">Ohne Sperre ist der Rechner nach jedem Neustart offen für jeden, der davor sitzt.</p>
+      <div class="row mt">
+        <button :disabled="!!busy" @click="kdeStatus"><span v-if="busy === 'kde-status'" class="spin"></span>Prüfen</button>
+        <button class="primary" :disabled="!!busy" @click="kdeInstall"><span v-if="busy === 'kde-install'" class="spin"></span>{{ cfg.kde ? 'Neu einrichten' : 'Einrichten' }}</button>
+        <button v-if="cfg.kde" class="danger" :disabled="!!busy" @click="kdeRemove"><span v-if="busy === 'kde-remove'" class="spin"></span>Entfernen</button>
+      </div>
+      <p class="muted small mt">Verbindung danach im Reiter „Bildschirm“ (RDP, Benutzer {{ kde.user || '…' }}, Linux-Passwort). Ab Plasma 6.8 bringt KDE einen eigenen
+        Unbeaufsichtigt-Modus mit Anmeldebildschirm – dann kann die automatische Anmeldung entfallen.</p>
     </div>
     <details v-if="!isWin" class="small mt">
       <summary>Linux: Fernzugriff einrichten</summary>
