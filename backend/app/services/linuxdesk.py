@@ -142,7 +142,8 @@ for H in $(getent passwd | awk -F: '$3>=1000 && $3<60000 {{print $6}}'); do
   D="$H/{DROPIN}"
   if [ -f "$D" ] && grep -q '^# itm' "$D"; then
     U=$(stat -c %U "$H")
-    rm -f "$D" "$H/.config/systemd/user/plasma-workspace.target.wants/app-org.kde.krdpserver.service"
+    # also forget the portal permission (restore token), so a later krdp start has to be confirmed on the PC again
+    rm -f "$D" "$H/.config/systemd/user/plasma-workspace.target.wants/app-org.kde.krdpserver.service" "$H/.local/state/krdp-serverstaterc"
     sudo -u "$U" HOME="$H" kwriteconfig6 --file krdpserverrc --group General --key Autostart false
     sudo -u "$U" HOME="$H" kwriteconfig6 --file kscreenlockerrc --group Daemon --key LockOnStart false
     as_user "$U" systemctl --user daemon-reload 2>/dev/null
