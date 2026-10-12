@@ -219,6 +219,9 @@ async def connect_guacd(h: Host, cfg: dict, creds: dict, relay_port: int, width:
         "client-name": "IT-Manager", "timezone": "Europe/Berlin", "disable-audio": "true",
         "enable-font-smoothing": "true", "color-depth": str(cfg.get("color_depth") or 24),
         "autoretry": "2", "clipboard-encoding": "UTF-8",
+        # graphics pipeline (H.264) only where required: krdp (KDE Plasma) refuses clients without it; Windows stays on
+        # the classic bitmap path as before
+        "disable-gfx": "false" if cfg.get("kde") else "true",
     }
     connect = [a if a.startswith("VERSION_") else values.get(a, "") for a in args[1:]]
     for instr in (encode("size", width, height, dpi), encode("audio"), encode("video"),

@@ -57,6 +57,8 @@ async function kdeStatus() {
   try {
     kdeSt.value = await post(`/hosts/${props.host.id}/kde/status`)
     if (!kde.value.user) kde.value.user = kdeSt.value.user || ''
+    const p = kdeSt.value.problems || []
+    toast(p.length ? `Geprüft – ${p.join(' · ')}` : 'Geprüft – alles in Ordnung', p.length ? 'error' : 'success')
   } finally { busy.value = '' }
 }
 async function kdeInstall() {

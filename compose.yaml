@@ -21,7 +21,9 @@ services:
   # Remote desktop (RDP/VNC) engine for the browser. Internal network only: it reaches hosts exclusively through
   # per-session relays in the it-manager container (agent channel or direct), never the internet or LAN itself.
   guacd:
-    image: guacamole/guacd:1.5.5
+    # own build of guacd 1.6.0 with H.264 for the RDP graphics pipeline (needed by KDE's krdp), see guacd/Dockerfile
+    build: ./guacd
+    image: it-manager-guacd:1.6.0-h264
     container_name: it-manager-guacd
     restart: unless-stopped
     networks: [guac]
