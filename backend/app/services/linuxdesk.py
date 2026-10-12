@@ -46,7 +46,7 @@ if [ -n "$U" ] && [ -n "$H" ]; then
   [ -n "$sid" ] && { active=$(as_user "$U" systemctl --user is-active app-org.kde.krdpserver.service 2>/dev/null); enabled=$(as_user "$U" systemctl --user is-enabled app-org.kde.krdpserver.service 2>/dev/null); }
   sysuser=$(sudo -u "$U" HOME="$H" sh -c 'kreadconfig6 --file krdpserverrc --group General --key SystemUserEnabled 2>/dev/null')
   lockstart=$(sudo -u "$U" HOME="$H" sh -c 'kreadconfig6 --file kscreenlockerrc --group Daemon --key LockOnStart 2>/dev/null')
-  [ -f "$H/''' + DROPIN + r'''" ] && dropin="yes"
+  [ -f "$H/''' + DROPIN + r'''" ] && { dropin="old"; grep -q -- "--monitor" "$H/''' + DROPIN + r'''" && dropin="yes"; }
 fi
 files=""; for f in /usr/lib/sddm/sddm.conf.d/* /etc/sddm.conf.d/* /etc/sddm.conf; do [ -f "$f" ] && files="$files $f"; done
 # the last User= wins (SDDM reads the files in this order, /etc/sddm.conf last)
@@ -92,13 +92,14 @@ sudo -u "$U" HOME="$H" C="$C" sh -c 'mkdir -p "$HOME/.config" && \\
   kwriteconfig6 --file krdpserverrc --group General --key ListenPort 3389 && \\
   kwriteconfig6 --file krdpserverrc --group General --key Autostart true'
 # only reachable through the agent: listen on 127.0.0.1 (systemd user drop-in, marked itm)
+# --monitor 0: krdp 6.6 creates no screen stream in --plasma mode without a monitor index (black screen); 0 = whole workspace
 D="$H/{DROPIN}"
 sudo -u "$U" mkdir -p "$(dirname "$D")"
 sudo -u "$U" tee "$D" >/dev/null <<'EOF'
 # itm: written by the IT-Manager – RDP only on 127.0.0.1 (reachable through the agent), restart on failure
 [Service]
 ExecStart=
-ExecStart=/usr/bin/krdpserver --address 127.0.0.1 --port 3389 --plasma
+ExecStart=/usr/bin/krdpserver --address 127.0.0.1 --port 3389 --plasma --monitor 0
 Restart=always
 RestartSec=5
 EOF
@@ -171,7 +172,9 @@ def problems(st: dict) -> list[str]:
         p.append(f"Sitzung ist {st['session_type']} – krdp braucht Wayland")
     if st.get("krdp") and st.get("system_user") != "true":
         p.append("Anmeldung mit Linux-Passwort nicht aktiv")
-    if st.get("krdp") and st.get("dropin") != "yes":
+    if st.get("dropin") == "old":
+        p.append("ältere Einrichtung ohne Bildübertragung (krdp-Fehler) – bitte „Neu einrichten“")
+    elif st.get("krdp") and st.get("dropin") != "yes":
         p.append("nicht auf 127.0.0.1 beschränkt")
     listen = (st.get("listen") or "").split()
     if any(not a.startswith("127.0.0.1") and not a.startswith("[::1]") for a in listen):
