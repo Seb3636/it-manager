@@ -20,6 +20,7 @@ const clip = ref({ open: false, remote: '', local: '' })
 // several monitors: always show exactly one, switchable (the remote side delivers the whole desktop, we crop it)
 const monitors = ref([])
 const mon = ref(null)
+const whole = ref(false) // stream shows the whole desktop → monitors can be cropped
 const monKey = `itm-desk-monitor-${props.host.id}`
 let client = null
 let keyboard = null
@@ -117,11 +118,21 @@ function showMonitor(i) {
   screen.value?.focus()
 }
 
+// crop only when the stream is the whole desktop (aspect ratio of the monitors' bounding box) – a portal/KDE stream of a
+// single monitor, for example, is shown as it is
+function wholeDesktop(W, H) {
+  const m = monitors.value[0]
+  if (!m) return false
+  const ratio = (m.width / m.w) / (m.height / m.h)
+  return Math.abs(W / H - ratio) / ratio < 0.03
+}
+
 // visible part of the remote desktop in display pixels: the chosen monitor or everything
 function region(d) {
   const W = d.getWidth(), H = d.getHeight()
   const m = monitors.value.find(x => x.index === mon.value)
-  if (!m) return { x: 0, y: 0, w: W, h: H }
+  whole.value = wholeDesktop(W, H)
+  if (!m || !whole.value) return { x: 0, y: 0, w: W, h: H }
   const x = Math.round(m.x * W), y = Math.round(m.y * H)
   return { x, y, w: Math.min(W - x, Math.round(m.w * W)), h: Math.min(H - y, Math.round(m.h * H)) }
 }
@@ -186,7 +197,7 @@ onBeforeUnmount(disconnect)
       <button :disabled="state !== 'connected'" @click="clip.open = !clip.open">Zwischenablage</button>
       <button :disabled="state !== 'connected'" @click="fullscreen">⛶ Vollbild</button>
       <label class="check small"><input v-model="scaleFit" type="checkbox" @change="fit" /> an Fenster anpassen</label>
-      <div v-if="monitors.length" class="seg" title="Es wird immer ein Monitor angezeigt">
+      <div v-if="monitors.length && whole" class="seg" title="Es wird immer ein Monitor angezeigt">
         <span class="muted small">Monitor</span>
         <button v-for="m in monitors" :key="m.index" class="sm" :class="{ primary: mon === m.index }"
           :title="`${m.name} · ${m.width}×${m.height}${m.primary ? ' · Hauptmonitor' : ''}`" @click="showMonitor(m.index)">{{ m.index }}{{ m.primary ? ' ★' : '' }}</button>

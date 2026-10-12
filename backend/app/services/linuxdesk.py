@@ -4,6 +4,8 @@ Plasma < 6.8 can only share an existing session, so "unattended" means:
 - krdp (KDE's RDP server) as systemd user service of the desktop user, listening on 127.0.0.1 only – reachable only
   through the agent channel, port 3389 stays closed to the network; login with the user's Linux password (PAM,
   krdp "SystemUserEnabled" – no password in KWallet needed, which would stay locked with autologin)
+- screen and input through the desktop portal (krdp's --plasma mode drops all input in 6.6): the very first
+  connection has to be confirmed once on the PC ("remember"); afterwards the portal restores it without asking
 - optional SDDM autologin for that user, so a session exists after a reboot, plus kscreenlocker LockOnStart:
   the screen is locked right after the automatic login – on site only the lock screen is visible
 Files we write are marked "itm" and removed again by remove_script().
@@ -46,7 +48,7 @@ if [ -n "$U" ] && [ -n "$H" ]; then
   [ -n "$sid" ] && { active=$(as_user "$U" systemctl --user is-active app-org.kde.krdpserver.service 2>/dev/null); enabled=$(as_user "$U" systemctl --user is-enabled app-org.kde.krdpserver.service 2>/dev/null); }
   sysuser=$(sudo -u "$U" HOME="$H" sh -c 'kreadconfig6 --file krdpserverrc --group General --key SystemUserEnabled 2>/dev/null')
   lockstart=$(sudo -u "$U" HOME="$H" sh -c 'kreadconfig6 --file kscreenlockerrc --group Daemon --key LockOnStart 2>/dev/null')
-  [ -f "$H/''' + DROPIN + r'''" ] && { dropin="old"; grep -q -- "--monitor" "$H/''' + DROPIN + r'''" && dropin="yes"; }
+  [ -f "$H/''' + DROPIN + r'''" ] && { dropin="yes"; grep -q -- "--plasma" "$H/''' + DROPIN + r'''" && dropin="old"; }
 fi
 files=""; for f in /usr/lib/sddm/sddm.conf.d/* /etc/sddm.conf.d/* /etc/sddm.conf; do [ -f "$f" ] && files="$files $f"; done
 # the last User= wins (SDDM reads the files in this order, /etc/sddm.conf last)
@@ -92,14 +94,15 @@ sudo -u "$U" HOME="$H" C="$C" sh -c 'mkdir -p "$HOME/.config" && \\
   kwriteconfig6 --file krdpserverrc --group General --key ListenPort 3389 && \\
   kwriteconfig6 --file krdpserverrc --group General --key Autostart true'
 # only reachable through the agent: listen on 127.0.0.1 (systemd user drop-in, marked itm)
-# --monitor 0: krdp 6.6 creates no screen stream in --plasma mode without a monitor index (black screen); 0 = whole workspace
+# portal mode (no --plasma): krdp 6.6's --plasma mode never authenticates its fake input at KWin, so mouse and keyboard
+# are dropped. The portal asks once on the PC ("remember"), the permission is kept with a restore token afterwards.
 D="$H/{DROPIN}"
 sudo -u "$U" mkdir -p "$(dirname "$D")"
 sudo -u "$U" tee "$D" >/dev/null <<'EOF'
 # itm: written by the IT-Manager – RDP only on 127.0.0.1 (reachable through the agent), restart on failure
 [Service]
 ExecStart=
-ExecStart=/usr/bin/krdpserver --address 127.0.0.1 --port 3389 --plasma --monitor 0
+ExecStart=/usr/bin/krdpserver --address 127.0.0.1 --port 3389
 Restart=always
 RestartSec=5
 EOF
@@ -173,7 +176,7 @@ def problems(st: dict) -> list[str]:
     if st.get("krdp") and st.get("system_user") != "true":
         p.append("Anmeldung mit Linux-Passwort nicht aktiv")
     if st.get("dropin") == "old":
-        p.append("ältere Einrichtung ohne Bildübertragung (krdp-Fehler) – bitte „Neu einrichten“")
+        p.append("ältere Einrichtung (Plasma-Modus: keine Maus/Tastatur) – bitte „Neu einrichten“")
     elif st.get("krdp") and st.get("dropin") != "yes":
         p.append("nicht auf 127.0.0.1 beschränkt")
     listen = (st.get("listen") or "").split()

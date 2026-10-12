@@ -179,6 +179,8 @@ async function enableRdp() {
         <button class="primary" :disabled="!!busy" @click="kdeInstall"><span v-if="busy === 'kde-install'" class="spin"></span>{{ cfg.kde ? 'Neu einrichten' : 'Einrichten' }}</button>
         <button v-if="cfg.kde" class="danger" :disabled="!!busy" @click="kdeRemove"><span v-if="busy === 'kde-remove'" class="spin"></span>Entfernen</button>
       </div>
+      <p class="hint mt"><strong>Einmalig vor Ort bestätigen:</strong> Bei der ersten Verbindung nach dem Einrichten erscheint auf dem PC eine
+        Freigabe-Abfrage. Dort alle Bildschirme (den ganzen Arbeitsbereich) auswählen und die Freigabe dauerhaft erlauben – danach verbindet das Cockpit ohne Rückfrage.</p>
       <p class="muted small mt">Verbindung danach im Reiter „Bildschirm“ (RDP, Benutzer {{ kde.user || '…' }}, Linux-Passwort). Ab Plasma 6.8 bringt KDE einen eigenen
         Unbeaufsichtigt-Modus mit Anmeldebildschirm – dann kann die automatische Anmeldung entfallen.</p>
     </div>
