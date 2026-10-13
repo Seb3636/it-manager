@@ -78,6 +78,7 @@ class Host(Base):
     credential_id: Mapped[int | None] = mapped_column(ForeignKey("credentials.id", ondelete="SET NULL"))
     tags: Mapped[list] = mapped_column(JSON, default=list)
     description: Mapped[str | None] = mapped_column(Text)
+    subtitle: Mapped[str | None] = mapped_column(String(200))  # free text shown under the name
     monitor_mode: Mapped[str] = mapped_column(String(16), default="ssh")  # agent | ssh | none
     platform: Mapped[str | None] = mapped_column(String(16))  # linux | windows | auto (detect on first contact); None = linux
     transport: Mapped[str | None] = mapped_column(String(8))  # ssh (None) | agent: commands over the agent's channel

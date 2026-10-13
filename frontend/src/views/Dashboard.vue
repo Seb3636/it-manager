@@ -100,7 +100,7 @@ async function ack(a) { await post(`/events/${a.id}/ack`); a.acknowledged = true
           <tbody>
             <tr v-for="h in hosts" :key="h.id" class="click" @click="$router.push(`/hosts/${h.id}`)">
               <td><span class="dot" :class="h.status" :title="h.status"></span></td>
-              <td><strong>{{ h.name }}</strong> <Activity :host-id="h.id" /><div class="muted small">{{ h.os || h.address }}</div></td>
+              <td><strong>{{ h.name }}</strong> <Activity :host-id="h.id" /><div v-if="h.subtitle" class="small">{{ h.subtitle }}</div><div class="muted small">{{ h.os || h.address }}</div></td>
               <td><Bar :value="h.cpu" /></td>
               <td><Bar :value="h.mem" /></td>
               <td><Bar :value="h.disk" :warn="80" :crit="90" /></td>

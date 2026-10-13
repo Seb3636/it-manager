@@ -19,6 +19,7 @@ from ..security import ROLES, audit, current_user, get_setting, require, ws_user
 from ..services import monitor, tenancy
 from ..services.runner import busy_hosts, execute
 from ..sshutil import SSHError, connect, generate_keypair, run
+from ..ws import hub
 
 log = logging.getLogger("itm.hosts")
 router = APIRouter(prefix="/api", tags=["hosts"])
@@ -104,6 +105,7 @@ class HostIn(BaseModel):
     credential_id: int | None = None
     tags: list[str] = []
     description: str | None = None
+    subtitle: str | None = None
     monitor_mode: str = "ssh"
     platform: str = "auto"  # auto | linux | windows
     customer_id: int | None = None
@@ -159,12 +161,29 @@ def update_host(hid: int, data: HostIn, request: Request, db: Session = Depends(
     for k, v in data.model_dump().items():
         if k == "monitor_mode" and v == "agent" and not h.agent_token_hash:
             continue
-        if k == "platform" and "platform" not in data.model_fields_set:
+        if k in ("platform", "subtitle") and k not in data.model_fields_set:
             continue
+        if k == "subtitle":
+            v = (v or "").strip()[:200] or None
         setattr(h, k, v)
     db.commit()
     audit(user, "host_updated", h.name)
     return monitor.host_summary(h)
+
+
+class SubtitleIn(BaseModel):
+    subtitle: str | None = None
+
+
+@router.put("/hosts/{hid}/subtitle")
+def set_subtitle(hid: int, data: SubtitleIn, db: Session = Depends(get_db), user=Depends(require("admin"))):
+    h = _host(db, hid)
+    h.subtitle = (data.subtitle or "").strip()[:200] or None
+    db.commit()
+    audit(user, "host_updated", h.name, f"Untertitel: {h.subtitle or '–'}")
+    summary = monitor.host_summary(h)
+    hub.publish("host", summary)
+    return summary
 
 
 class HostAccessIn(BaseModel):

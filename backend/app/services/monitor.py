@@ -87,7 +87,7 @@ def host_summary(h: Host) -> dict:
     disks = s.get("disks") or []
     containers = (s.get("docker") or {}).get("containers") or []
     return {
-        "id": h.id, "name": h.name, "address": h.address, "status": h.status, "tags": h.tags or [], "customer_id": h.customer_id,
+        "id": h.id, "name": h.name, "subtitle": h.subtitle, "address": h.address, "status": h.status, "tags": h.tags or [], "customer_id": h.customer_id,
         "monitor_mode": h.monitor_mode, "last_seen": h.last_seen, "last_error": h.last_error,
         "platform": h.platform or "linux", "transport": h.transport or "ssh",
         "agent_connected": _agent_connected(h.id), "proxmox": _pve_summary(h.id), "linked": _linked(h.id),

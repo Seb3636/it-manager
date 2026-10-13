@@ -153,7 +153,18 @@ watch(tab, t => { if (t === 'settings') editForm() })
 function editForm() {
   const h = host.value
   form.value = { name: h.name, address: h.address, port: h.port, credential_id: h.credential_id, tags: [...h.tags],
-    description: h.description, monitor_mode: h.monitor_mode, platform: h.platform || 'linux', customer_id: h.customer_id }
+    description: h.description, subtitle: h.subtitle || '', monitor_mode: h.monitor_mode, platform: h.platform || 'linux', customer_id: h.customer_id }
+}
+// subtitle: edited in place under the heading
+const subEdit = ref(null)
+const vFocus = { mounted: el => el.focus() }
+async function saveSubtitle() {
+  if (subEdit.value === null) return
+  const v = subEdit.value.trim()
+  subEdit.value = null
+  if (v === (host.value.subtitle || '')) return
+  const r = await put(`/hosts/${props.id}/subtitle`, { subtitle: v })
+  host.value.subtitle = r.subtitle
 }
 async function saveHost() { await put(`/hosts/${props.id}`, form.value); toast('Gespeichert', 'success'); load() }
 async function test() {
@@ -293,6 +304,13 @@ const tabs = computed(() => [
       <div class="spacer"></div>
       <span class="muted small">{{ host.monitor_mode === 'agent' ? 'Agent' : host.monitor_mode === 'ssh' ? 'SSH-Polling' : 'kein Monitoring' }} · {{ ago(host.last_seen) }}</span>
       <RefreshButton v-if="can('operator') && host.monitor_mode !== 'none'" :action="pollNow" title="Host jetzt abfragen" />
+      <div v-if="subEdit !== null" class="host-sub">
+        <input v-model="subEdit" maxlength="200" placeholder="Untertitel – Enter speichert, Esc bricht ab" style="width:min(520px,100%)"
+          @keydown.enter.prevent="saveSubtitle" @keydown.esc="subEdit = null" @blur="saveSubtitle" v-focus /></div>
+      <div v-else-if="host.subtitle || can('admin')" class="host-sub" :class="{ editable: can('admin') }"
+        :title="can('admin') ? 'Untertitel bearbeiten' : null" @click="can('admin') && (subEdit = host.subtitle || '')">
+        <span v-if="host.subtitle">{{ host.subtitle }}</span><span v-else class="muted small">+ Untertitel</span>
+        <span v-if="can('admin') && host.subtitle" class="pen muted small">✎</span></div>
     </div>
     <div v-if="!host.approved" class="card mb row between" style="border-color:var(--warn)">
       <span><strong>Wartet auf Freigabe:</strong> per Agent registriert. Messwerte kommen bereits an, Befehle sind erst nach der Freigabe möglich.</span>
@@ -586,6 +604,7 @@ const tabs = computed(() => [
             <label class="field"><span>SSH-Zugang</span><select v-model="form.credential_id"><option :value="null">–</option>
               <option v-for="c in credentials" :key="c.id" :value="c.id">{{ c.name }} ({{ c.username }})</option></select></label>
             <CustomerSelect v-model="form.customer_id" />
+            <label class="field full"><span>Untertitel</span><input v-model="form.subtitle" maxlength="200" placeholder="z.B. Empfang – Frau Müller" /></label>
             <label class="field full"><span>Tags</span><TagInput v-model="form.tags" /></label>
             <label class="field full"><span>Beschreibung</span><input v-model="form.description" /></label>
             <label class="field full"><span>Monitoring</span><select v-model="form.monitor_mode">
@@ -691,3 +710,10 @@ const tabs = computed(() => [
   </div>
   <div v-else class="empty"><span class="spin"></span></div>
 </template>
+
+<style scoped>
+.host-sub { flex-basis: 100%; margin-top: -8px; }
+.host-sub.editable { cursor: pointer; }
+.host-sub .pen { visibility: hidden; margin-left: 6px; }
+.host-sub.editable:hover .pen { visibility: visible; }
+</style>
