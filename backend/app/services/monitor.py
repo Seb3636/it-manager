@@ -243,13 +243,17 @@ async def check_agent_timeouts():
     """No report for 40 s = offline. An agent that is older than the server's copy is (most likely) just updating
     itself and restarting – it gets UPDATE_GRACE before it counts as offline, so a rollout sends no alert flood."""
     now = datetime.now(timezone.utc)
-    limit, grace = now - timedelta(seconds=AGENT_INTERVAL * 4), now - timedelta(seconds=UPDATE_GRACE)
     latest = {p: _latest_agent(p) for p in ("linux", "windows")}
+
+    def allowed(h: Host) -> int:
+        if h.agent_version and h.agent_version != latest.get("windows" if h.platform == "windows" else "linux"):
+            return UPDATE_GRACE
+        # channel up but no report yet: a freshly (re)started agent announces itself (and its new version) first
+        return AGENT_INTERVAL * 12 if _agent_connected(h.id) else AGENT_INTERVAL * 4
+
     with session() as db:
         stale = db.scalars(select(Host).where(Host.monitor_mode == "agent", Host.status != "offline")).all()
-        ids = [h.id for h in stale if not h.last_seen or h.last_seen < (
-            grace if h.agent_version and h.agent_version != latest.get("windows" if h.platform == "windows" else "linux")
-            else limit)]
+        ids = [h.id for h in stale if not h.last_seen or h.last_seen < now - timedelta(seconds=allowed(h))]
     for hid in ids:
         await mark_offline(hid, "Agent meldet sich nicht")
 
