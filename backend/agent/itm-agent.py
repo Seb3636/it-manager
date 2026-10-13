@@ -16,7 +16,7 @@ import time
 import http.client
 import urllib.request
 
-VERSION = "1.6.0"
+VERSION = "1.6.1"
 IDLE_TIMEOUT = 50  # seconds without any frame from the server -> reconnect
 REAL_FS = {"ext2", "ext3", "ext4", "xfs", "btrfs", "zfs", "vfat", "f2fs", "reiserfs", "jfs", "ntfs", "ntfs3", "exfat", "nfs", "nfs4", "cifs", "fuse.mergerfs"}
 SKIP_NET = ("lo", "veth", "docker", "br-", "virbr", "vnet", "tap", "fwpr", "fwln", "fwbr", "cali", "flannel", "cni")
@@ -1080,6 +1080,19 @@ class Channel(threading.Thread):
             delay = min(delay * 2, 60)
 
 
+_beat = [time.time()]
+
+
+def watchdog(limit=300):
+    """Exit when the report loop has not come round for `limit` seconds (something hangs) – systemd restarts us."""
+    while True:
+        time.sleep(30)
+        if time.time() - _beat[0] > limit:
+            sys.stderr.write("watchdog: report loop hangs for %ds, restarting\n" % (time.time() - _beat[0]))
+            sys.stderr.flush()
+            os._exit(3)
+
+
 def loop(cfg_path):
     with open(cfg_path) as f:
         cfg = json.load(f)
@@ -1089,10 +1102,12 @@ def loop(cfg_path):
         ch = Channel(cfg, cfg_path)
         ch.start()
         ch.connected.wait(10)
+    threading.Thread(target=watchdog, daemon=True).start()
     s = Sampler()
     time.sleep(1)
     while True:
         start = time.time()
+        _beat[0] = start
         try:
             snap = s.sample()
             latest = None

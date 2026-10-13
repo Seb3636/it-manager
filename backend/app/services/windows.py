@@ -295,7 +295,7 @@ async def install_agent(host: Host, cfg: dict) -> str:
         r = await ps(conn, f"""$a = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument ('-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{AGENT}" -Config "{BASE}\\agent.json"')
 $t1 = New-ScheduledTaskTrigger -AtStartup
 $t2 = New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes 5) -RepetitionDuration (New-TimeSpan -Days 3650)
-$s = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Seconds 0) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1)
+$s = New-ScheduledTaskSettingsSet -MultipleInstances Parallel -ExecutionTimeLimit (New-TimeSpan -Seconds 0) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1)
 Register-ScheduledTask -TaskPath '\\ITManager\\' -TaskName 'Agent' -Action $a -Trigger $t1,$t2 -Settings $s -User 'SYSTEM' -RunLevel Highest -Force | Out-Null
 Stop-ScheduledTask -TaskPath '\\ITManager\\' -TaskName 'Agent' -ErrorAction SilentlyContinue
 Start-ScheduledTask -TaskPath '\\ITManager\\' -TaskName 'Agent'; 'installed'""", timeout=120)

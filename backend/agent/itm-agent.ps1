@@ -9,7 +9,7 @@
 param([switch]$Once, [string]$Config, [switch]$ScanUpdates, [switch]$InstallUpdates, [switch]$SecurityOnly,
       [string]$Enroll, [string]$Token, [switch]$Insecure)
 
-$VERSION = "1.4.0"
+$VERSION = "1.4.1"
 $ErrorActionPreference = "SilentlyContinue"
 $ProgressPreference = "SilentlyContinue"
 try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}
@@ -26,7 +26,7 @@ function Test-Admin {
 
 function Get-NetBytes {
   $rx = 0; $tx = 0
-  foreach ($n in (Get-CimInstance Win32_PerfRawData_Tcpip_NetworkInterface)) {
+  foreach ($n in (Get-CimInstance Win32_PerfRawData_Tcpip_NetworkInterface -OperationTimeoutSec 20)) {
     $rx += [double]$n.BytesReceivedPersec; $tx += [double]$n.BytesSentPersec
   }
   @{ rx = $rx; tx = $tx; t = [double](Get-Date).ToUniversalTime().Ticks / 1e7 }
@@ -75,8 +75,8 @@ function Get-Users {
   }
   $console = [Itm.Sess]::WTSGetActiveConsoleSessionId()
   $users = @{}
-  foreach ($p in @(Get-CimInstance Win32_Process -Filter "Name='explorer.exe'")) {
-    $o = Invoke-CimMethod -InputObject $p -MethodName GetOwner -ErrorAction SilentlyContinue
+  foreach ($p in @(Get-CimInstance Win32_Process -OperationTimeoutSec 20 -Filter "Name='explorer.exe'")) {
+    $o = Invoke-CimMethod -InputObject $p -MethodName GetOwner -OperationTimeoutSec 10 -ErrorAction SilentlyContinue
     if (-not $o -or $o.ReturnValue -ne 0 -or -not $o.User) { continue }
     $name = if ($o.Domain -and $o.Domain -ne $env:COMPUTERNAME) { "$($o.Domain)\$($o.User)" } else { $o.User }
     $since = Get-Epoch $p.CreationDate
@@ -111,16 +111,16 @@ function Get-Users {
 }
 
 function Get-Snapshot($prevNet) {
-  $os = Get-CimInstance Win32_OperatingSystem
-  $cs = Get-CimInstance Win32_ComputerSystem
-  $cpus = @(Get-CimInstance Win32_Processor)
+  $os = Get-CimInstance Win32_OperatingSystem -OperationTimeoutSec 20
+  $cs = Get-CimInstance Win32_ComputerSystem -OperationTimeoutSec 20
+  $cpus = @(Get-CimInstance Win32_Processor -OperationTimeoutSec 20)
   $cpu = ($cpus | Measure-Object -Property LoadPercentage -Average).Average
-  $queue = (Get-CimInstance Win32_PerfFormattedData_PerfOS_System).ProcessorQueueLength
+  $queue = (Get-CimInstance Win32_PerfFormattedData_PerfOS_System -OperationTimeoutSec 20).ProcessorQueueLength
   $total = [double]$os.TotalVisibleMemorySize * 1024; $free = [double]$os.FreePhysicalMemory * 1024
-  $pf = @(Get-CimInstance Win32_PageFileUsage)
+  $pf = @(Get-CimInstance Win32_PageFileUsage -OperationTimeoutSec 20)
   $swapT = [double](($pf | Measure-Object AllocatedBaseSize -Sum).Sum) * 1MB
   $swapU = [double](($pf | Measure-Object CurrentUsage -Sum).Sum) * 1MB
-  $disks = @(foreach ($d in (Get-CimInstance Win32_LogicalDisk -Filter "DriveType=3")) {
+  $disks = @(foreach ($d in (Get-CimInstance Win32_LogicalDisk -OperationTimeoutSec 20 -Filter "DriveType=3")) {
     if ($d.Size -gt 0) {
       $used = [double]$d.Size - [double]$d.FreeSpace
       @{ mount = $d.DeviceID; fs = $d.FileSystem; total = [double]$d.Size; used = $used; free = [double]$d.FreeSpace
@@ -134,7 +134,7 @@ function Get-Snapshot($prevNet) {
     $rate = @{ rx = [math]::Max(0, ($net.rx - $prevNet.rx) / $dt); tx = [math]::Max(0, ($net.tx - $prevNet.tx) / $dt) }
   }
   # automatic services that are stopped with an error code (cleanly stopped trigger-start services are fine)
-  $failed = @(Get-CimInstance Win32_Service -Filter "StartMode='Auto' AND State='Stopped'" |
+  $failed = @(Get-CimInstance Win32_Service -OperationTimeoutSec 20 -Filter "StartMode='Auto' AND State='Stopped'" |
     Where-Object { $_.ExitCode -ne 0 -and $_.ExitCode -ne 1077 } | ForEach-Object { $_.Name })
   $uptime = ((Get-Date) - $os.LastBootUpTime).TotalSeconds
   $u = try { Get-Users } catch { @{ users = @(); last = $null } }
@@ -766,7 +766,49 @@ function Send-HelpReports {
     Where-Object { $_.LastWriteTime -lt (Get-Date).AddDays(-1) } | Remove-Item -Force -ErrorAction SilentlyContinue
 }
 
+# One agent per machine (named mutex) plus a heartbeat file the loop touches every round. The scheduled task starts a
+# new instance every 5 minutes: it leaves at once while the running agent is alive, but replaces one whose heartbeat
+# is older than 5 minutes – e.g. hung in WMI right after a Windows update reboot.
+$Heartbeat = Join-Path $Base 'agent.heartbeat'
+function Enter-AgentLock {
+  $m = New-Object Threading.Mutex($false, 'Global\ITManagerAgent')
+  $got = $false
+  try { $got = $m.WaitOne(0) } catch [Threading.AbandonedMutexException] { $got = $true }
+  if (-not $got) {
+    $hb = Get-Item $Heartbeat -ErrorAction SilentlyContinue
+    if (-not $hb -or ((Get-Date) - $hb.LastWriteTime).TotalSeconds -lt 300) { exit 0 }
+    $old = 0; [void][int]::TryParse(([IO.File]::ReadAllText($Heartbeat)).Trim(), [ref]$old)
+    if ($old -and $old -ne $PID) { Stop-Process -Id $old -Force -ErrorAction SilentlyContinue }
+    try { $got = $m.WaitOne(30000) } catch [Threading.AbandonedMutexException] { $got = $true }
+    if (-not $got) { exit 1 }
+  }
+  $script:AgentLock = $m
+  Write-Heartbeat
+}
+function Write-Heartbeat { try { [IO.File]::WriteAllText($Heartbeat, "$PID") } catch { } }
+
+# tasks registered by older versions use IgnoreNew – a hung instance then blocked every restart
+function Repair-AgentTask {
+  try {
+    $t = Get-ScheduledTask -TaskPath '\ITManager\' -TaskName 'Agent' -ErrorAction Stop
+    if ([string]$t.Settings.MultipleInstances -ne 'Parallel') {
+      $t.Settings.MultipleInstances = 'Parallel'
+      Set-ScheduledTask -InputObject $t -ErrorAction Stop | Out-Null
+    }
+  } catch { }
+}
+
+# after a self-update: start the new version right away instead of waiting up to 5 minutes for the task
+function Restart-Agent($cfgPath) {
+  try { $script:AgentLock.ReleaseMutex() } catch { }
+  Start-Process -FilePath 'powershell.exe' -WindowStyle Hidden -ArgumentList @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+    '-File', ('"' + (Join-Path $Base 'itm-agent.ps1') + '"'), '-Config', ('"' + $cfgPath + '"'))
+  exit 0
+}
+
 function Invoke-Loop($cfgPath) {
+  Enter-AgentLock
+  Repair-AgentTask
   $cfg = Get-Content $cfgPath -Raw | ConvertFrom-Json
   [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
   $interval = [int]$cfg.interval; if ($interval -lt 5) { $interval = 10 }
@@ -784,6 +826,7 @@ function Invoke-Loop($cfgPath) {
   Start-Sleep -Seconds 1
   while ($true) {
     $start = Get-Date
+    Write-Heartbeat
     try {
       $r = Get-Snapshot $prev
       $prev = $r.net
@@ -803,7 +846,7 @@ function Invoke-Loop($cfgPath) {
         $new = Invoke-WebRequest -Uri ($cfg.url.TrimEnd("/") + "/api/agent/script?platform=windows") -UseBasicParsing -TimeoutSec 30
         if ($new.Content -match '\$VERSION = "') {
           Set-Content -Path (Join-Path $Base "itm-agent.ps1") -Value $new.Content -Encoding UTF8
-          exit 0
+          Restart-Agent $cfgPath
         }
       }
     } catch { }
