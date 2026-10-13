@@ -10,7 +10,7 @@ import TagInput from '../components/TagInput.vue'
 import CustomerBadge from '../components/CustomerBadge.vue'
 import CustomerSelect from '../components/CustomerSelect.vue'
 import { can, showRun, store, toast } from '../store'
-import { ago, byIp } from '../utils'
+import { ago, byIp, dt } from '../utils'
 
 const router = useRouter()
 const credentials = ref([])
@@ -103,7 +103,10 @@ async function runCmd() {
         <tr v-for="h in hosts" :key="h.id" class="click" @click="$router.push(`/hosts/${h.id}`)">
           <td v-if="can('operator')" @click.stop><input type="checkbox" :checked="selected.has(h.id)" @change="toggle(h.id)" /></td>
           <td><span class="dot" :class="h.status"></span></td>
-          <td><strong>{{ h.name }}</strong> <CustomerBadge :id="h.customer_id" /> <Activity :host-id="h.id" /><div class="muted small">{{ h.os }}</div></td>
+          <td><strong>{{ h.name }}</strong> <CustomerBadge :id="h.customer_id" /> <Activity :host-id="h.id" /><div class="muted small">{{ h.os }}</div>
+            <div v-if="h.users?.length" class="small" :title="`Angemeldet: ${h.users.join(', ')}`">👤 {{ h.users.join(', ') }}</div>
+            <div v-else-if="h.last_user" class="muted small" :title="h.last_user.ts ? `Zuletzt angemeldet: ${dt(h.last_user.ts * 1000)}` : ''">
+              zuletzt: {{ h.last_user.name }}{{ h.last_user.ts ? ` (${ago(h.last_user.ts * 1000)})` : '' }}</div></td>
           <td class="mono small">{{ h.address }}</td>
           <td><Tag v-for="t in h.tags" :key="t" :name="t" /></td>
           <td class="nowrap"><span v-if="h.transport === 'agent'" class="badge" :class="h.agent_connected ? 'ok' : 'crit'"

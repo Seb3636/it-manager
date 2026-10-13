@@ -16,7 +16,7 @@ import time
 import http.client
 import urllib.request
 
-VERSION = "1.5.1"
+VERSION = "1.6.0"
 IDLE_TIMEOUT = 50  # seconds without any frame from the server -> reconnect
 REAL_FS = {"ext2", "ext3", "ext4", "xfs", "btrfs", "zfs", "vfat", "f2fs", "reiserfs", "jfs", "ntfs", "ntfs3", "exfat", "nfs", "nfs4", "cifs", "fuse.mergerfs"}
 SKIP_NET = ("lo", "veth", "docker", "br-", "virbr", "vnet", "tap", "fwpr", "fwln", "fwbr", "cali", "flannel", "cni")
@@ -173,6 +173,91 @@ def sh(cmd, timeout=20):
 def failed_units():
     out = sh("systemctl list-units --state=failed --no-legend --plain 2>/dev/null")
     return [l.split()[0] for l in out.splitlines() if l.strip()]
+
+
+def _own_session():
+    """logind session of this process (SSH polling runs in one), None when started by systemd."""
+    for line in read("/proc/self/cgroup").splitlines():
+        part = line.rsplit("/", 1)[-1]
+        if part.startswith("session-") and part.endswith(".scope"):
+            return part[8:-6]
+    return None
+
+
+def _sessions():
+    res = {}
+    base = "/run/systemd/sessions"
+    try:
+        names = os.listdir(base)
+    except OSError:
+        return res
+    for n in names:
+        if "." in n:
+            continue
+        kv = dict(l.split("=", 1) for l in read(os.path.join(base, n)).splitlines() if "=" in l and not l.startswith("#"))
+        res[n] = kv
+    return res
+
+
+def logged_users():
+    """Interactive logins (desktop, console, SSH) from logind, local sessions first. In SSH polling mode the
+    IT-Manager's own connections (same remote host as the polling session) are left out."""
+    sess = _sessions()
+    own = _own_session()
+    poller = (sess.get(own) or {}).get("REMOTE_HOST") if own else None
+    users = {}
+    for sid, s in sess.items():
+        if sid == own or s.get("CLASS") != "user" or s.get("STATE") == "closing" or not s.get("USER"):
+            continue
+        if poller and s.get("REMOTE_HOST") == poller:
+            continue
+        remote = s.get("REMOTE") == "1"
+        since = int(s.get("REALTIME") or 0) / 1e6 or None
+        kind = s.get("TYPE") if s.get("TYPE") in ("x11", "wayland") else ("ssh" if s.get("SERVICE") == "sshd" else
+                                                                          "remote" if remote else "console")
+        u = users.setdefault(s["USER"], {"name": s["USER"], "since": since, "kind": kind, "from": s.get("REMOTE_HOST")})
+        if since and (not u["since"] or since < u["since"]):
+            u["since"] = since
+        if kind in ("x11", "wayland") or (u["kind"] in ("ssh", "remote") and not remote):
+            u["kind"], u["from"] = kind, s.get("REMOTE_HOST")
+    local = ("x11", "wayland", "console")
+    return sorted(users.values(), key=lambda u: (u["kind"] not in local, -(u["since"] or 0)))
+
+
+_last_cache = {"ts": 0, "data": None}
+
+
+def last_user(skip_host=None):
+    """Most recent login from wtmp ('last'), only asked when nobody is logged in; cached 5 minutes."""
+    import re
+    from datetime import datetime
+    if time.time() - _last_cache["ts"] < 300:
+        return _last_cache["data"]
+    res = None
+    for line in sh("export LANG=C; last -w --time-format iso -n 30 2>/dev/null || wtmpdb last -w --time-format iso -n 30 2>/dev/null", timeout=10).splitlines():
+        f = line.split()
+        if not f or f[0] in ("reboot", "shutdown", "wtmp", "wtmpdb", "runlevel") or (skip_host and skip_host in f[1:3]):
+            continue
+        # login, and logout if the session has ended: the last stamp is the most recent moment
+        stamps = re.findall(r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)([+-]\d\d):?(\d\d)", line)
+        ts = None
+        if stamps:
+            try:
+                ts = datetime.strptime("".join(stamps[-1]), "%Y-%m-%dT%H:%M:%S%z").timestamp()
+            except ValueError:
+                pass
+        res = {"name": f[0], "ts": ts}
+        break
+    _last_cache.update(ts=time.time(), data=res)
+    return res
+
+
+def users_info():
+    users = logged_users()
+    if users:
+        return users, None
+    own = _own_session()
+    return users, last_user((_sessions().get(own) or {}).get("REMOTE_HOST") if own else None)
 
 
 _updates_cache = {"ts": 0, "data": None, "stamp": None}
@@ -420,6 +505,7 @@ class Sampler:
         self.prev_cpu, self.prev_net, self.prev_t = (idle, total), (rx, tx), now
         load = os.getloadavg()
         up = float(read("/proc/uptime", "0").split()[0])
+        users, last = users_info()
         return {
             "agent_version": VERSION,
             "hostname": socket.gethostname(),
@@ -428,6 +514,7 @@ class Sampler:
             "uptime": up, "cpu": cpu, "load": [round(x, 2) for x in load],
             "mem": meminfo(), "disks": disks(), "net": net, "temp": temperature(),
             "docker": docker(), "failed_units": failed_units(),
+            "users": users, "last_user": last,
             "updates": with_release_dates(updates(), background=self.background),
             "ts": now,
         }

@@ -97,6 +97,8 @@ def host_summary(h: Host) -> dict:
         "os": s.get("os"), "cpu": s.get("cpu"), "mem": (s.get("mem") or {}).get("percent"),
         "disk": max((d["percent"] for d in disks), default=None), "load": (s.get("load") or [None])[0],
         "uptime": s.get("uptime"), "net": s.get("net"),
+        "users": [u["name"] for u in _user_list(s) or []] if s.get("users") is not None else None,
+        "last_user": s.get("last_user"),
         "containers_total": len(containers),
         "containers_running": sum(1 for c in containers if c["state"] == "running"),
         "failed_units": len(s.get("failed_units") or []),
@@ -116,6 +118,25 @@ def _mark_first_seen(upd: dict | None, prev: dict | None, now: datetime):
         i["seen"] = seen.get(f'{i["name"]}={i["new"]}') or ts
 
 
+def _user_list(snap: dict) -> list[dict] | None:
+    u = snap.get("users")
+    if u is None:
+        return None  # agent too old to report logins
+    return [x for x in (u if isinstance(u, list) else [u]) if isinstance(x, dict) and x.get("name")]
+
+
+def _track_last_user(snap: dict, prev: dict, now: datetime):
+    """last_user = {name, ts}: while someone is logged in it follows them (ts = now), afterwards it stays. The agent's
+    own hint (wtmp / LogonUI) only fills in when the IT-Manager has not seen a login itself or the hint is newer."""
+    users, known, hint = _user_list(snap), prev.get("last_user"), snap.get("last_user")
+    if users:
+        snap["last_user"] = {"name": users[0]["name"], "ts": now.timestamp()}
+    elif hint and hint.get("name") and (not known or (hint.get("ts") or 0) > (known.get("ts") or 0) + 60):
+        snap["last_user"] = {"name": hint["name"], "ts": hint.get("ts")}
+    else:
+        snap["last_user"] = known
+
+
 async def ingest(host_id: int, snap: dict, via: str):
     now = datetime.now(timezone.utc)
     snap["received"] = now.isoformat()
@@ -129,6 +150,7 @@ async def ingest(host_id: int, snap: dict, via: str):
         if not snap.get("updates") and prev.get("updates"):
             snap["updates"] = prev["updates"]
         _mark_first_seen(snap.get("updates"), prev.get("updates"), now)
+        _track_last_user(snap, prev, now)
         h.snapshot = snap
         came_online = h.status != "online"
         h.status = "online"

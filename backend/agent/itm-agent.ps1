@@ -9,7 +9,7 @@
 param([switch]$Once, [string]$Config, [switch]$ScanUpdates, [switch]$InstallUpdates, [switch]$SecurityOnly,
       [string]$Enroll, [string]$Token, [switch]$Insecure)
 
-$VERSION = "1.3.2"
+$VERSION = "1.4.0"
 $ErrorActionPreference = "SilentlyContinue"
 $ProgressPreference = "SilentlyContinue"
 try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}
@@ -67,6 +67,49 @@ function Start-UpdateScanTask {
   if ($t.State -ne "Running") { Start-ScheduledTask -TaskPath "\ITManager\" -TaskName "UpdateScan" }
 }
 
+# interactive logins = owners of explorer.exe (console and RDP); nobody logged in -> last user from LogonUI
+$script:LastUser = @{ ts = 0; data = $null }
+function Get-Users {
+  if (-not ('Itm.Sess' -as [type])) {
+    Add-Type -Namespace Itm -Name Sess -MemberDefinition '[DllImport("kernel32.dll")] public static extern uint WTSGetActiveConsoleSessionId();'
+  }
+  $console = [Itm.Sess]::WTSGetActiveConsoleSessionId()
+  $users = @{}
+  foreach ($p in @(Get-CimInstance Win32_Process -Filter "Name='explorer.exe'")) {
+    $o = Invoke-CimMethod -InputObject $p -MethodName GetOwner -ErrorAction SilentlyContinue
+    if (-not $o -or $o.ReturnValue -ne 0 -or -not $o.User) { continue }
+    $name = if ($o.Domain -and $o.Domain -ne $env:COMPUTERNAME) { "$($o.Domain)\$($o.User)" } else { $o.User }
+    $since = Get-Epoch $p.CreationDate
+    $kind = if ($p.SessionId -eq $console) { "console" } else { "remote" }
+    if (-not $users[$name] -or $since -lt $users[$name].since) { $users[$name] = @{ name = $name; since = $since; kind = $kind; from = $null } }
+  }
+  $list = @($users.Values | Sort-Object @{ e = { $_.kind -ne "console" } }, @{ e = { -$_.since } })
+  $last = $null
+  if (-not $list.Count) {
+    if ((Get-Epoch (Get-Date)) - $script:LastUser.ts -ge 300) {
+      $k = Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Authentication\LogonUI" -ErrorAction SilentlyContinue
+      $data = $null
+      if ($k.LastLoggedOnSAMUser) {
+        $n = $k.LastLoggedOnSAMUser -replace '^\.\\', ''
+        if ($n -like "$env:COMPUTERNAME\*") { $n = $n.Substring($env:COMPUTERNAME.Length + 1) }
+        $ts = $null
+        if ($k.LastLoggedOnUserSID) {
+          # profile unload = logoff (Windows 10 1903+)
+          $pl = Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\$($k.LastLoggedOnUserSID)" -ErrorAction SilentlyContinue
+          if ($pl.LocalProfileUnloadTimeHigh) {
+            $ft = ([int64][uint32]$pl.LocalProfileUnloadTimeHigh -shl 32) -bor [int64][uint32]$pl.LocalProfileUnloadTimeLow
+            $ts = Get-Epoch ([DateTime]::FromFileTimeUtc($ft))
+          }
+        }
+        $data = @{ name = $n; ts = $ts }
+      }
+      $script:LastUser = @{ ts = (Get-Epoch (Get-Date)); data = $data }
+    }
+    $last = $script:LastUser.data
+  }
+  @{ users = $list; last = $last }
+}
+
 function Get-Snapshot($prevNet) {
   $os = Get-CimInstance Win32_OperatingSystem
   $cs = Get-CimInstance Win32_ComputerSystem
@@ -94,6 +137,7 @@ function Get-Snapshot($prevNet) {
   $failed = @(Get-CimInstance Win32_Service -Filter "StartMode='Auto' AND State='Stopped'" |
     Where-Object { $_.ExitCode -ne 0 -and $_.ExitCode -ne 1077 } | ForEach-Object { $_.Name })
   $uptime = ((Get-Date) - $os.LastBootUpTime).TotalSeconds
+  $u = try { Get-Users } catch { @{ users = @(); last = $null } }
   $snap = @{
     agent_version = $VERSION; platform = "windows"; hostname = $env:COMPUTERNAME
     os = "$($os.Caption) ($($os.Version))".Replace("Microsoft ", ""); kernel = "Build $($os.BuildNumber)"; arch = $os.OSArchitecture
@@ -103,6 +147,7 @@ function Get-Snapshot($prevNet) {
              swap_total = $swapT; swap_used = $swapU }
     disks = $disks; net = $rate; temp = $null
     docker = @{ containers = @() }; failed_units = $failed; updates = (Get-Updates)
+    users = $u.users; last_user = $u.last
     domain = $cs.Domain; manufacturer = $cs.Manufacturer; model = $cs.Model
     ts = (Get-Epoch (Get-Date))
   }

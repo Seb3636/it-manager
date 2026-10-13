@@ -22,7 +22,7 @@ import CustomerBadge from '../components/CustomerBadge.vue'
 import LinkedDocs from '../components/LinkedDocs.vue'
 import CustomerSelect from '../components/CustomerSelect.vue'
 import { can, showRun, store, toast } from '../store'
-import { ago, bytes, duration, fmtValue, rate } from '../utils'
+import { ago, bytes, dt, duration, fmtValue, rate } from '../utils'
 
 const props = defineProps({ id: String })
 const route = useRoute()
@@ -56,6 +56,8 @@ watch(hours, loadMetrics)
 watch(() => store.hosts[props.id]?.last_seen, (n, o) => { if (o && n !== o) load() })
 
 const snap = computed(() => host.value?.snapshot || {})
+const users = computed(() => { const u = snap.value.users; return (Array.isArray(u) ? u : u ? [u] : []).filter(x => x?.name) })
+const KIND = { wayland: 'Desktop', x11: 'Desktop', console: 'lokal', ssh: 'SSH', remote: 'Remotedesktop' }
 const isWin = computed(() => host.value?.platform === 'windows')
 const containers = computed(() => snap.value.docker?.containers || [])
 // Docker tab only where Docker is installed: the Linux agent reports docker=null without a Docker socket;
@@ -324,6 +326,9 @@ const tabs = computed(() => [
             <tr><td class="muted">Betriebssystem</td><td>{{ snap.os }}</td></tr>
             <tr><td class="muted">{{ isWin ? 'Build' : 'Kernel' }}</td><td>{{ snap.kernel }} ({{ snap.arch }})</td></tr>
             <tr><td class="muted">CPU</td><td>{{ snap.cpu_model }}</td></tr>
+            <tr v-if="snap.users || snap.last_user"><td class="muted">Benutzer</td><td>
+              <div v-for="u in users" :key="u.name">{{ u.name }} <span class="muted small">· {{ KIND[u.kind] || u.kind }}{{ u.from ? ` von ${u.from}` : '' }}{{ u.since ? ` · seit ${dt(u.since * 1000)}` : '' }}</span></div>
+              <span v-if="!users.length" class="muted">niemand angemeldet{{ snap.last_user ? ` · zuletzt ${snap.last_user.name}` : '' }}{{ snap.last_user?.ts ? ` (${dt(snap.last_user.ts * 1000)})` : '' }}</span></td></tr>
             <tr><td class="muted">Updates</td><td>
               <span v-if="snap.updates?.count" class="badge warn">{{ snap.updates.count }} ausstehend</span><span v-else>keine</span>
               <span v-if="snap.updates?.security" class="badge crit">{{ snap.updates.security }} Security</span>
