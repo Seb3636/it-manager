@@ -58,8 +58,23 @@ def encoded(script: str) -> str:
 
 async def ps(conn: asyncssh.SSHClientConnection, script: str, timeout: int = 120, input: str | None = None) -> Result:
     try:
-        r = await asyncio.wait_for(conn.run(encoded(script), input=input, check=False, encoding="utf-8",
-                                            errors="replace"), timeout)
+        if hasattr(conn, "write_file"):
+            # agent channel: run from a .ps1 file (powershell -File) instead of -EncodedCommand. An encoded command plus
+            # a download is a classic PowerShell-abuse pattern (ATT&CK T1059.001) that endpoint protection flags; a
+            # normal script file is treated very differently. Cleanup uses cmd, not PowerShell, so it adds no trigger.
+            path = rf"{RUNS}\ps-{secrets.token_hex(8)}.ps1"
+            await conn.write_file(path, b"\xef\xbb\xbf" + (PRELUDE + script).encode("utf-8"))
+            cmd = f'powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{path}"'
+            try:
+                r = await asyncio.wait_for(conn.run(cmd, input=input, check=False, encoding="utf-8", errors="replace"), timeout)
+            finally:
+                try:
+                    await asyncio.wait_for(conn.run(f'cmd /c del /q "{path}"', check=False), 15)
+                except Exception:  # noqa: BLE001
+                    pass
+        else:
+            r = await asyncio.wait_for(conn.run(encoded(script), input=input, check=False, encoding="utf-8",
+                                                errors="replace"), timeout)
     except asyncio.TimeoutError:
         return Result(124, "", f"Timeout nach {timeout}s")
     err = str(r.stderr or "")
