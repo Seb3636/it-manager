@@ -45,6 +45,9 @@ export const SECTIONS = [
       ['Linux-Agent', 'Python 3 (nur Standardbibliothek), läuft als root'],
       ['Windows-Agent', 'PowerShell 5.1 + eingebettetes C# (ClientWebSocket), läuft als SYSTEM'],
       ['Takt', 'Server sendet beim Verbinden welcome{interval: 10}'],
+      ['Tray-Symbol (Windows)', 'Tray.ps1 läuft im Benutzerkontext (HKLM-Run-Schlüssel bei der Anmeldung; der Agent startet es alle 5 Min. in Sitzungen ohne Symbol). Liest nur C:\\ProgramData\\ITManager\\tray\\status.json (schreibt der Agent jede Runde) und log\\agent.log. Farbe: grün = verbunden, gelb = keine Verbindung, rot = Agent läuft nicht/reagiert nicht. „Agent neu starten“ startet die Aufgabe \\ITManager\\AgentRestart (SYSTEM; Benutzer dürfen sie nur ausführen, nicht ändern)'],
+      ['Agent-Protokoll (Windows)', 'C:\\ProgramData\\ITManager\\log\\agent.log (max. 512 KB, dann agent.log.1): Start, Verbindungswechsel, Fehler (gleicher Fehler höchstens alle 10 Min.), Updates, Neustarts, ersetzte hängende Instanzen'],
+      ['Wächter (Agents)', 'Windows: Mutex + Heartbeat-Datei; die Aufgabe startet alle 5 Min. parallel, eine neue Instanz ersetzt einen Agent ohne Heartbeat seit 5 Min. Linux: Watchdog-Thread beendet den Agent nach 5 Min. Stillstand, systemd startet neu. Server: veralteter Agent (Update läuft) gilt erst nach 10 Min. als offline'],
       ['Hilfe-Verknüpfung (Windows, optional)', 'Desktop-Verknüpfung für alle Benutzer → Formular (Name, Rückruf, wer betroffen, Kurzbeschreibung, Details, Wichtigkeit); Ablage in C:\\ProgramData\\ITManager\\help\\outbox (Benutzer dürfen nur dort schreiben), der Agent (SYSTEM) schickt sie über den Kanal; Benutzerkonto = Dateibesitzer; max. 10 Meldungen/Stunde und Gerät; Alarm „Problem vom Benutzer gemeldet“ (sehr wichtig = kritisch, wichtig = Warnung, nicht wichtig = Info) bis „Erledigt“'],
     ],
     tables: [

@@ -5,11 +5,12 @@
   itm-agent.ps1 -Config <file>        push snapshots to the IT-Manager server in a loop (scheduled task)
   itm-agent.ps1 -ScanUpdates          search Windows Update, write cache (runs as SYSTEM task)
   itm-agent.ps1 -InstallUpdates [-SecurityOnly]   download + install pending updates (as SYSTEM)
+  itm-agent.ps1 -RestartAgent         end the running agent and start it again (task \ITManager\AgentRestart, tray menu)
 #>
 param([switch]$Once, [string]$Config, [switch]$ScanUpdates, [switch]$InstallUpdates, [switch]$SecurityOnly,
-      [string]$Enroll, [string]$Token, [switch]$Insecure)
+      [string]$Enroll, [string]$Token, [switch]$Insecure, [switch]$RestartAgent)
 
-$VERSION = "1.4.1"
+$VERSION = "1.5.0"
 $ErrorActionPreference = "SilentlyContinue"
 $ProgressPreference = "SilentlyContinue"
 try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}
@@ -18,6 +19,29 @@ $UpdCache = Join-Path $Base "updates.json"
 $SecurityCats = @("0fa1201d-4330-4fa8-8ae9-b877473b6441", "e6cf1350-c01b-414d-a61f-263d14d133b4")  # Security / Critical
 
 function Get-Epoch($d) { if ($d) { [int64]([DateTimeOffset]$d).ToUnixTimeSeconds() } else { $null } }
+
+# agent log (readable by users through the tray icon): start, connection changes, errors, updates, restarts
+$LogDir = Join-Path $Base 'log'
+$LogFile = Join-Path $LogDir 'agent.log'
+$script:LastError = $null; $script:ErrLogged = @{}
+function Write-AgentLog($msg) {
+  try {
+    if (-not (Test-Path $LogDir)) {
+      New-Item -ItemType Directory -Force $LogDir | Out-Null
+      icacls $LogDir /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-32-545:(OI)(CI)RX' | Out-Null
+    }
+    $f = Get-Item $LogFile -ErrorAction SilentlyContinue
+    if ($f -and $f.Length -gt 512KB) { Move-Item $LogFile "$LogFile.1" -Force }
+    [IO.File]::AppendAllText($LogFile, ("{0:yyyy-MM-dd HH:mm:ss}  {1}`r`n" -f (Get-Date), $msg), (New-Object Text.UTF8Encoding $true))
+  } catch { }
+}
+# the same error at most every 10 minutes in the log
+function Set-AgentError($msg) {
+  $msg = "$msg".Trim()
+  $script:LastError = @{ msg = $msg; ts = (Get-Epoch (Get-Date)) }
+  $last = $script:ErrLogged[$msg]
+  if (-not $last -or ((Get-Date) - $last).TotalMinutes -ge 10) { Write-AgentLog "FEHLER: $msg"; $script:ErrLogged[$msg] = Get-Date }
+}
 
 function Test-Admin {
   ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
@@ -234,6 +258,7 @@ public static class ItmChannel {
     static string url, token, version; static bool verifyTls, allow;
     public static string Pin; public static volatile bool Connected; public static volatile string Latest;
     public static volatile int Interval = 10;
+    public static volatile string LastError;  // last connection problem (shown in the tray / agent log)
     public static volatile string HelpConfig;  // last help_config message (flat JSON)
     static readonly Dictionary<string, string> helpAcks = new Dictionary<string, string>();
     public static string TakeHelpAck(string r) { lock (helpAcks) { string v; if (helpAcks.TryGetValue(r, out v)) { helpAcks.Remove(r); return v; } return null; } }
@@ -264,7 +289,8 @@ public static class ItmChannel {
                 ws.Options.SetRequestHeader("Authorization", "Bearer " + token);
                 ws.Options.KeepAliveInterval = TimeSpan.FromSeconds(20);
                 string wsUrl = (url.StartsWith("https") ? "wss" : "ws") + url.Substring(url.IndexOf(':')) + "/api/agent/ws";
-                ws.ConnectAsync(new Uri(wsUrl), CancellationToken.None).Wait();
+                if (!ws.ConnectAsync(new Uri(wsUrl), CancellationToken.None).Wait(TimeSpan.FromSeconds(30)))
+                    throw new Exception("Verbindungsaufbau dauert länger als 30 s");
                 Send("{\"t\":\"hello\",\"version\":" + J(version) + ",\"platform\":\"windows\",\"allow_commands\":" + (allow ? "true" : "false") + "}");
                 Connected = true; delay = 2;
                 var buf = new byte[65536]; var msg = new MemoryStream();
@@ -277,7 +303,7 @@ public static class ItmChannel {
                     msg.Write(buf, 0, r.Count);
                     if (r.EndOfMessage) { Handle(Encoding.UTF8.GetString(msg.ToArray())); msg.SetLength(0); }
                 }
-            } catch (Exception e) { Console.Error.WriteLine("channel: " + e.GetBaseException().Message); }
+            } catch (Exception e) { LastError = e.GetBaseException().Message; Console.Error.WriteLine("channel: " + LastError); }
             Connected = false;
             lock (procs) { foreach (var p in procs.Values) p.Kill(); procs.Clear(); }
             List<string> ids; lock (socks) ids = new List<string>(socks.Keys);
@@ -766,6 +792,187 @@ function Send-HelpReports {
     Where-Object { $_.LastWriteTime -lt (Get-Date).AddDays(-1) } | Remove-Item -Force -ErrorAction SilentlyContinue
 }
 
+# ------------------------------------------------------------------ tray icon (status, restart, log) for logged-on users
+# Tray.ps1 runs as the user (HKLM Run key at logon; the agent starts it in sessions that have none). It only reads
+# tray\status.json and log\agent.log; "Agent neu starten" runs the task \ITManager\AgentRestart, which users may start
+# but not change – it runs as SYSTEM.
+$TrayDir = Join-Path $Base 'tray'
+$script:TrayChecked = [datetime]::MinValue
+
+$TrayUi = @'
+Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+$lock = New-Object Threading.Mutex($false, 'Local\ITManagerTray')
+try { if (-not $lock.WaitOne(0)) { exit } } catch [Threading.AbandonedMutexException] { }
+[Windows.Forms.Application]::EnableVisualStyles()
+$dir = Split-Path -Parent $MyInvocation.MyCommand.Path
+$base = Split-Path -Parent $dir
+$self = $MyInvocation.MyCommand.Path
+$selfStamp = (Get-Item $self).LastWriteTimeUtc
+$statusFile = Join-Path $dir 'status.json'
+$logFile = Join-Path $base 'log\agent.log'
+$helpVbs = Join-Path $base 'help\Hilfe.vbs'
+
+function Read-Status { try { Get-Content $statusFile -Raw -Encoding UTF8 | ConvertFrom-Json } catch { $null } }
+function Get-Now { [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() }
+function Format-Ts($ts) { if ($ts) { [DateTimeOffset]::FromUnixTimeSeconds([int64]$ts).LocalDateTime.ToString('dd.MM.yyyy HH:mm:ss') } else { '–' } }
+function Get-State($s) {
+  if (-not $s) { return @('red', 'Agent läuft nicht') }
+  if ((Get-Now) - [int64]$s.ts -gt 120) { return @('red', 'Agent reagiert nicht') }
+  if ($s.connected -or ($s.last_report -and (Get-Now) - [int64]$s.last_report -lt 60)) { return @('green', 'Verbunden') }
+  return @('yellow', 'Keine Verbindung zum Server')
+}
+
+# one icon per state: the brand icon (if any) with a coloured dot, otherwise just the dot
+$brand = $null
+try { $brand = New-Object Drawing.Bitmap (New-Object IO.MemoryStream (, [IO.File]::ReadAllBytes((Join-Path $base 'help\icon.png')))) } catch { }
+$colors = @{ green = [Drawing.Color]::FromArgb(34, 197, 94); yellow = [Drawing.Color]::FromArgb(234, 179, 8); red = [Drawing.Color]::FromArgb(239, 68, 68) }
+$icons = @{}
+foreach ($k in $colors.Keys) {
+  $sz = [Windows.Forms.SystemInformation]::SmallIconSize.Width
+  $bmp = New-Object Drawing.Bitmap $sz, $sz
+  $g = [Drawing.Graphics]::FromImage($bmp); $g.SmoothingMode = 'AntiAlias'; $g.InterpolationMode = 'HighQualityBicubic'
+  if ($brand) {
+    $g.DrawImage($brand, 0, 0, $sz, $sz)
+    $d = [int][Math]::Round($sz * 0.56); $o = $sz - $d
+    $g.FillEllipse((New-Object Drawing.SolidBrush ([Drawing.Color]::White)), $o - 1, $o - 1, $d + 1, $d + 1)
+    $g.FillEllipse((New-Object Drawing.SolidBrush $colors[$k]), $o, $o, $d - 1, $d - 1)
+  } else {
+    $g.FillEllipse((New-Object Drawing.SolidBrush $colors[$k]), 1, 1, $sz - 3, $sz - 3)
+    $g.DrawEllipse((New-Object Drawing.Pen ([Drawing.Color]::FromArgb(60, 0, 0, 0))), 1, 1, $sz - 3, $sz - 3)
+  }
+  $g.Dispose()
+  $icons[$k] = [Drawing.Icon]::FromHandle($bmp.GetHicon())
+}
+
+$ni = New-Object Windows.Forms.NotifyIcon
+$menu = New-Object Windows.Forms.ContextMenuStrip
+function Add-Item($text, $action, [bool]$bold = $false) {
+  $i = New-Object Windows.Forms.ToolStripMenuItem $text
+  if ($action) { $i.Add_Click($action) } else { $i.Enabled = $false }
+  if ($bold) { $i.Font = New-Object Drawing.Font($i.Font, [Drawing.FontStyle]::Bold) }
+  [void]$menu.Items.Add($i); $i
+}
+$miTitle = Add-Item 'IT-Manager-Agent' $null $true
+$miState = Add-Item '' $null
+$miSeen = Add-Item '' $null
+[void]$menu.Items.Add((New-Object Windows.Forms.ToolStripSeparator))
+$showStatus = {
+  $s = Read-Status; $st = Get-State $s
+  $lines = @("Status: $($st[1])")
+  if ($s) {
+    $lines += "Computer: $($s.computer)", "Server: $($s.server)", "Agent-Version: $($s.version)", "Läuft seit: $(Format-Ts $s.started)",
+      "Letzte Meldung an den Server: $(Format-Ts $s.last_report)"
+    if ($s.last_error) { $lines += '', "Letzter Fehler ($(Format-Ts $s.last_error.ts)):", $s.last_error.msg }
+  }
+  [void][Windows.Forms.MessageBox]::Show(($lines -join "`r`n"), $miTitle.Text, 'OK', $(if ($st[0] -eq 'green') { 'Information' } else { 'Warning' }))
+}
+$miStatus = Add-Item 'Status anzeigen …' $showStatus
+$miStatus.Font = New-Object Drawing.Font($miStatus.Font, [Drawing.FontStyle]::Bold)
+[void](Add-Item 'Agent neu starten' {
+  try {
+    $svc = New-Object -ComObject Schedule.Service; $svc.Connect()
+    [void]$svc.GetFolder('\ITManager').GetTask('AgentRestart').Run($null)
+    $ni.ShowBalloonTip(4000, $miTitle.Text, 'Der Agent wird neu gestartet. Das dauert etwa eine halbe Minute.', 'Info')
+  } catch {
+    [void][Windows.Forms.MessageBox]::Show("Der Agent konnte nicht neu gestartet werden:`r`n$($_.Exception.Message)", $miTitle.Text, 'OK', 'Error')
+  }
+})
+[void](Add-Item 'Fehlerprotokoll anzeigen' {
+  if (Test-Path $logFile) { Start-Process notepad.exe -ArgumentList ('"' + $logFile + '"') }
+  else { [void][Windows.Forms.MessageBox]::Show('Es gibt noch kein Protokoll.', $miTitle.Text, 'OK', 'Information') }
+})
+$miHelp = Add-Item 'Problem melden …' { Start-Process wscript.exe -ArgumentList ('"' + $helpVbs + '"') }
+$ni.ContextMenuStrip = $menu
+$ni.Add_MouseDoubleClick($showStatus)
+
+function Update-Tray {
+  $s = Read-Status; $st = Get-State $s
+  $title = if ($s.company) { "$($s.company) – Agent" } else { 'IT-Manager-Agent' }
+  $miTitle.Text = $title
+  $miState.Text = "Status: $($st[1])"
+  $miSeen.Text = if ($s.last_report) { "Letzte Meldung: $(Format-Ts $s.last_report)" } else { 'Letzte Meldung: –' }
+  $miHelp.Visible = Test-Path $helpVbs
+  $tip = "$title`n$($st[1])"
+  $ni.Text = if ($tip.Length -gt 63) { $tip.Substring(0, 63) } else { $tip }
+  $ni.Icon = $icons[$st[0]]
+}
+Update-Tray
+$ni.Visible = $true
+
+$timer = New-Object Windows.Forms.Timer
+$timer.Interval = 5000
+$timer.Add_Tick({
+  # the agent replaced this script (new version): start the new one and leave
+  $now = (Get-Item $self -ErrorAction SilentlyContinue).LastWriteTimeUtc
+  if ($now -and $now -ne $selfStamp) {
+    $timer.Stop(); $ni.Visible = $false; $ni.Dispose()
+    try { $lock.ReleaseMutex() } catch { }
+    Start-Process wscript.exe -ArgumentList ('"' + (Join-Path $dir 'Tray.vbs') + '"')
+    [Windows.Forms.Application]::Exit(); return
+  }
+  Update-Tray
+})
+$timer.Start()
+[Windows.Forms.Application]::Run()
+'@
+
+function Write-TrayFile($name, $content, $enc) {
+  $p = Join-Path $TrayDir $name
+  if ((Test-Path $p) -and [IO.File]::ReadAllText($p) -eq $content) { return }
+  [IO.File]::WriteAllText($p, $content, $enc)
+}
+
+function Install-Tray {
+  New-Item -ItemType Directory -Force $TrayDir | Out-Null
+  icacls $TrayDir /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-32-545:(OI)(CI)RX' | Out-Null
+  Write-TrayFile 'Tray.ps1' $TrayUi (New-Object Text.UTF8Encoding $true)
+  $ps = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+  Write-TrayFile 'Tray.vbs' ('CreateObject("WScript.Shell").Run """{0}"" -NoProfile -ExecutionPolicy Bypass -STA -WindowStyle Hidden -File ""{1}""", 0, False' -f $ps, (Join-Path $TrayDir 'Tray.ps1')) (New-Object Text.ASCIIEncoding)
+  $run = '"' + (Join-Path $env:SystemRoot 'System32\wscript.exe') + '" "' + (Join-Path $TrayDir 'Tray.vbs') + '"'
+  Set-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run' -Name 'ITManagerTray' -Value $run
+  # restart task: SYSTEM, users may read and run it (GRGX), only SYSTEM/administrators may change it
+  $svc = New-Object -ComObject Schedule.Service; $svc.Connect()
+  $td = $svc.NewTask(0)
+  $td.RegistrationInfo.Description = 'IT-Manager-Agent neu starten (Tray-Symbol)'
+  $td.Principal.UserId = 'S-1-5-18'; $td.Principal.LogonType = 5; $td.Principal.RunLevel = 1
+  $td.Settings.MultipleInstances = 2; $td.Settings.ExecutionTimeLimit = 'PT5M'; $td.Settings.AllowDemandStart = $true
+  $td.Settings.DisallowStartIfOnBatteries = $false; $td.Settings.StopIfGoingOnBatteries = $false
+  $a = $td.Actions.Create(0); $a.Path = $ps
+  $a.Arguments = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + (Join-Path $Base 'itm-agent.ps1') + '" -RestartAgent'
+  [void]$svc.GetFolder('\ITManager').RegisterTaskDefinition('AgentRestart', $td, 6, 'SYSTEM', $null, 5, 'D:(A;;FA;;;SY)(A;;FA;;;BA)(A;;GRGX;;;AU)')
+}
+
+# start the tray in every desktop session that has none (logged on before the install, or the tray ended)
+function Start-TraySessions {
+  $vbs = Join-Path $TrayDir 'Tray.vbs'
+  $have = @(Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" -OperationTimeoutSec 20 |
+    Where-Object { $_.CommandLine -like '*\tray\Tray.ps1*' } | ForEach-Object { $_.SessionId })
+  foreach ($p in @(Get-CimInstance Win32_Process -Filter "Name='explorer.exe'" -OperationTimeoutSec 20)) {
+    if ($have -contains $p.SessionId) { continue }
+    $o = Invoke-CimMethod -InputObject $p -MethodName GetOwner -OperationTimeoutSec 10 -ErrorAction SilentlyContinue
+    if (-not $o -or $o.ReturnValue -ne 0 -or -not $o.User) { continue }
+    $name = "Tray-$($p.SessionId)"
+    try {
+      $a = New-ScheduledTaskAction -Execute (Join-Path $env:SystemRoot 'System32\wscript.exe') -Argument ('"' + $vbs + '"')
+      $pr = New-ScheduledTaskPrincipal -UserId "$($o.Domain)\$($o.User)" -LogonType Interactive -RunLevel Limited
+      Register-ScheduledTask -TaskPath '\ITManager\' -TaskName $name -Action $a -Principal $pr -Force -ErrorAction Stop | Out-Null
+      Start-ScheduledTask -TaskPath '\ITManager\' -TaskName $name -ErrorAction Stop
+      Start-Sleep -Seconds 3
+    } catch { Set-AgentError "Tray-Symbol für $($o.Domain)\$($o.User) nicht gestartet: $($_.Exception.Message)" }
+    finally { Unregister-ScheduledTask -TaskPath '\ITManager\' -TaskName $name -Confirm:$false -ErrorAction SilentlyContinue }
+    $have += $p.SessionId
+  }
+}
+
+function Write-TrayStatus($connected) {
+  $company = $null
+  try { if ('ItmChannel' -as [type]) { $company = ([ItmChannel]::HelpConfig | ConvertFrom-Json).company } } catch { }
+  $st = @{ ts = (Get-Epoch (Get-Date)); version = $VERSION; computer = $env:COMPUTERNAME; server = $script:ServerHost
+           started = $script:Started; connected = [bool]$connected; last_report = $script:LastReport; last_error = $script:LastError
+           company = $company }
+  try { [IO.File]::WriteAllText((Join-Path $TrayDir 'status.json'), ($st | ConvertTo-Json -Compress), (New-Object Text.UTF8Encoding $false)) } catch { }
+}
+
 # One agent per machine (named mutex) plus a heartbeat file the loop touches every round. The scheduled task starts a
 # new instance every 5 minutes: it leaves at once while the running agent is alive, but replaces one whose heartbeat
 # is older than 5 minutes – e.g. hung in WMI right after a Windows update reboot.
@@ -778,7 +985,10 @@ function Enter-AgentLock {
     $hb = Get-Item $Heartbeat -ErrorAction SilentlyContinue
     if (-not $hb -or ((Get-Date) - $hb.LastWriteTime).TotalSeconds -lt 300) { exit 0 }
     $old = 0; [void][int]::TryParse(([IO.File]::ReadAllText($Heartbeat)).Trim(), [ref]$old)
-    if ($old -and $old -ne $PID) { Stop-Process -Id $old -Force -ErrorAction SilentlyContinue }
+    if ($old -and $old -ne $PID) {
+      Write-AgentLog "Agent (PID $old) meldet sich seit $([int]((Get-Date) - $hb.LastWriteTime).TotalMinutes) Minuten nicht – wird beendet und ersetzt"
+      Stop-Process -Id $old -Force -ErrorAction SilentlyContinue
+    }
     try { $got = $m.WaitOne(30000) } catch [Threading.AbandonedMutexException] { $got = $true }
     if (-not $got) { exit 1 }
   }
@@ -808,8 +1018,13 @@ function Restart-Agent($cfgPath) {
 
 function Invoke-Loop($cfgPath) {
   Enter-AgentLock
+  Write-AgentLog "Agent $VERSION gestartet (PID $PID)"
   Repair-AgentTask
   $cfg = Get-Content $cfgPath -Raw | ConvertFrom-Json
+  $script:Started = Get-Epoch (Get-Date); $script:LastReport = $null
+  try { $script:ServerHost = ([uri]$cfg.url).Host } catch { $script:ServerHost = $cfg.url }
+  try { Install-Tray } catch { Set-AgentError "Tray-Symbol konnte nicht eingerichtet werden: $($_.Exception.Message)" }
+  Write-TrayStatus $false
   [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
   $interval = [int]$cfg.interval; if ($interval -lt 5) { $interval = 10 }
   $channel = $false
@@ -820,24 +1035,39 @@ function Invoke-Loop($cfgPath) {
       [ItmChannel]::Start($cfg.url, $cfg.token, ($cfg.verify_tls -ne $false), [string]$cfg.pin, $allow, $VERSION)
       $channel = $true
       for ($i = 0; $i -lt 20 -and -not [ItmChannel]::Connected; $i++) { Start-Sleep -Milliseconds 500 }
-    } catch { Write-Error "Kanal nicht verfügbar: $_" }
+    } catch { Set-AgentError "Kanal nicht verfügbar: $($_.Exception.Message)" }
   } elseif ($cfg.verify_tls -eq $false) { [Net.ServicePointManager]::ServerCertificateValidationCallback = { $true } }
   $prev = Get-NetBytes
   Start-Sleep -Seconds 1
+  $wasConnected = $null
   while ($true) {
     $start = Get-Date
     Write-Heartbeat
+    if ($channel) {
+      $c = [ItmChannel]::Connected
+      if ($c -ne $wasConnected) {
+        if ($c) { Write-AgentLog "Verbunden mit $($script:ServerHost)" }
+        elseif ($wasConnected -ne $null -or [ItmChannel]::LastError) {
+          $why = [ItmChannel]::LastError
+          Write-AgentLog ("Keine Verbindung zum Server" + $(if ($why) { ": $why" } else { "" }))
+          if ($why) { $script:LastError = @{ msg = "Verbindung: $why"; ts = (Get-Epoch (Get-Date)) } }
+        }
+        $wasConnected = $c
+      }
+    }
     try {
       $r = Get-Snapshot $prev
       $prev = $r.net
       $json = $r.snap | ConvertTo-Json -Depth 6 -Compress
       $latest = $null
       if ($channel -and [ItmChannel]::Report($json)) {
+        $script:LastReport = Get-Epoch (Get-Date)
         $interval = [ItmChannel]::Interval; $latest = [ItmChannel]::Latest
         if ([ItmChannel]::Pin -and [ItmChannel]::Pin -ne $cfg.pin) { $cfg | Add-Member -Force pin ([ItmChannel]::Pin); Save-Config $cfgPath $cfg }
       } else {
         $resp = Invoke-RestMethod -Uri ($cfg.url.TrimEnd("/") + "/api/agent/report") -Method Post -Body ([Text.Encoding]::UTF8.GetBytes($json)) `
           -ContentType "application/json; charset=utf-8" -Headers @{ Authorization = "Bearer $($cfg.token)" } -TimeoutSec 20 -UseBasicParsing
+        $script:LastReport = Get-Epoch (Get-Date)
         if ($resp.interval) { $interval = [int]$resp.interval }
         $latest = $resp.agent_version
       }
@@ -846,11 +1076,17 @@ function Invoke-Loop($cfgPath) {
         $new = Invoke-WebRequest -Uri ($cfg.url.TrimEnd("/") + "/api/agent/script?platform=windows") -UseBasicParsing -TimeoutSec 30
         if ($new.Content -match '\$VERSION = "') {
           Set-Content -Path (Join-Path $Base "itm-agent.ps1") -Value $new.Content -Encoding UTF8
+          Write-AgentLog "Update von $VERSION auf $latest – Neustart"
           Restart-Agent $cfgPath
         }
       }
-    } catch { }
+    } catch { Set-AgentError "Meldung an den Server fehlgeschlagen: $($_.Exception.Message)" }
     if ($channel -and [ItmChannel]::Connected) { try { Update-Help; Send-HelpReports } catch { } }
+    Write-TrayStatus ($channel -and [ItmChannel]::Connected)
+    if (((Get-Date) - $script:TrayChecked).TotalMinutes -ge 5) {
+      $script:TrayChecked = Get-Date
+      try { Start-TraySessions } catch { Set-AgentError "Tray-Symbol: $($_.Exception.Message)" }
+    }
     $sleep = $interval - ((Get-Date) - $start).TotalSeconds
     if ($sleep -gt 0) { Start-Sleep -Milliseconds ([int]($sleep * 1000)) }
   }
@@ -888,6 +1124,16 @@ if ($ScanUpdates) {
 }
 if ($InstallUpdates) { $script:rc = 1; Invoke-InstallUpdates $SecurityOnly.IsPresent; exit $script:rc }
 if ($Enroll) { Invoke-Enroll $Enroll $Token $Insecure.IsPresent; exit 0 }
+if ($RestartAgent) {
+  Write-AgentLog "Neustart über das Tray-Symbol angefordert"
+  $old = 0; try { [void][int]::TryParse(([IO.File]::ReadAllText($Heartbeat)).Trim(), [ref]$old) } catch { }
+  if ($old) {
+    $p = Get-CimInstance Win32_Process -Filter "ProcessId=$old" -OperationTimeoutSec 10
+    if ($p -and $p.CommandLine -like '*itm-agent.ps1*-Config*') { Stop-Process -Id $old -Force -ErrorAction SilentlyContinue; Start-Sleep -Seconds 1 }
+  }
+  Start-ScheduledTask -TaskPath '\ITManager\' -TaskName 'Agent'
+  exit 0
+}
 if ($Config) { Invoke-Loop $Config; exit 0 }
 # default / -Once: two network samples one second apart
 $n = Get-NetBytes
