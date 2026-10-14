@@ -10,11 +10,18 @@
 param([switch]$Once, [string]$Config, [switch]$ScanUpdates, [switch]$InstallUpdates, [switch]$SecurityOnly,
       [string]$Enroll, [string]$Token, [switch]$Insecure, [switch]$RestartAgent)
 
-$VERSION = "1.5.1"
+$VERSION = "1.5.2"
 $ErrorActionPreference = "SilentlyContinue"
 $ProgressPreference = "SilentlyContinue"
 try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}
 $Base = Join-Path $env:ProgramData "ITManager"
+# start diagnosis: with a file "debug" in the agent folder every start step is written to start-trace.log
+$TraceStart = Test-Path (Join-Path $Base 'debug')
+function Trace-Start($msg) {
+  if (-not $TraceStart) { return }
+  try { [IO.File]::AppendAllText((Join-Path $Base 'start-trace.log'), ("{0:HH:mm:ss.fff} [{1}] {2}`r`n" -f (Get-Date), $PID, $msg)) } catch { }
+}
+Trace-Start "Skript geladen als $([Security.Principal.WindowsIdentity]::GetCurrent().Name): $($MyInvocation.Line)"
 $UpdCache = Join-Path $Base "updates.json"
 $SecurityCats = @("0fa1201d-4330-4fa8-8ae9-b877473b6441", "e6cf1350-c01b-414d-a61f-263d14d133b4")  # Security / Critical
 
@@ -984,11 +991,13 @@ function Test-AgentProcess([int]$id) {
   return [bool]($p -and $p.CommandLine -like '*itm-agent.ps1*-Config*')
 }
 function Enter-AgentLock {
+  Trace-Start 'Sperre: Mutex anlegen'
   $m = New-Object Threading.Mutex($false, 'Global\ITManagerAgent')
   $got = $false
   try { $got = $m.WaitOne(0) } catch [Threading.AbandonedMutexException] { $got = $true }
+  Trace-Start "Sperre: sofort frei = $got"
   # the previous agent may just be ending (restart, update, installer): give it a moment to release the lock
-  if (-not $got) { try { $got = $m.WaitOne(15000) } catch [Threading.AbandonedMutexException] { $got = $true } }
+  if (-not $got) { try { $got = $m.WaitOne(15000) } catch [Threading.AbandonedMutexException] { $got = $true }; Trace-Start "Sperre: nach Wartezeit frei = $got" }
   if (-not $got) {
     $hb = Get-Item $Heartbeat -ErrorAction SilentlyContinue
     $old = 0; try { [void][int]::TryParse(([IO.File]::ReadAllText($Heartbeat)).Trim(), [ref]$old) } catch { }
@@ -1011,6 +1020,7 @@ function Enter-AgentLock {
   }
   $script:AgentLock = $m
   Write-Heartbeat
+  Trace-Start 'Sperre erhalten, Heartbeat geschrieben'
 }
 function Write-Heartbeat { try { [IO.File]::WriteAllText($Heartbeat, "$PID") } catch { } }
 
@@ -1034,26 +1044,32 @@ function Restart-Agent($cfgPath) {
 }
 
 function Invoke-Loop($cfgPath) {
+  Trace-Start 'Invoke-Loop'
   Enter-AgentLock
   Write-AgentLog "Agent $VERSION gestartet (PID $PID)"
+  Trace-Start 'Protokoll geschrieben, prüfe Aufgabe'
   Repair-AgentTask
+  Trace-Start 'Aufgabe geprüft, lese Konfiguration'
   $cfg = Get-Content $cfgPath -Raw | ConvertFrom-Json
   $script:Started = Get-Epoch (Get-Date); $script:LastReport = $null
   try { $script:ServerHost = ([uri]$cfg.url).Host } catch { $script:ServerHost = $cfg.url }
+  Trace-Start "Konfiguration gelesen (Server $($script:ServerHost)), richte Tray ein"
   try { Install-Tray } catch { Set-AgentError "Tray-Symbol konnte nicht eingerichtet werden: $($_.Exception.Message)" }
   Write-TrayStatus $false
+  Trace-Start 'Tray eingerichtet, starte Kanal'
   [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
   $interval = [int]$cfg.interval; if ($interval -lt 5) { $interval = 10 }
   $channel = $false
   if ($cfg.channel -ne $false) {
     try {
-      if (-not ('ItmChannel' -as [type])) { Add-Type -TypeDefinition $ChannelSource -Language CSharp }
+      if (-not ('ItmChannel' -as [type])) { Trace-Start 'Kanal: C# kompilieren'; Add-Type -TypeDefinition $ChannelSource -Language CSharp; Trace-Start 'Kanal: kompiliert' }
       $allow = -not ($cfg.allow_commands -eq $false)
       [ItmChannel]::Start($cfg.url, $cfg.token, ($cfg.verify_tls -ne $false), [string]$cfg.pin, $allow, $VERSION)
       $channel = $true
       for ($i = 0; $i -lt 20 -and -not [ItmChannel]::Connected; $i++) { Start-Sleep -Milliseconds 500 }
     } catch { Set-AgentError "Kanal nicht verfügbar: $($_.Exception.Message)" }
   } elseif ($cfg.verify_tls -eq $false) { [Net.ServicePointManager]::ServerCertificateValidationCallback = { $true } }
+  Trace-Start "Kanal gestartet (verbunden: $($channel -and [ItmChannel]::Connected)), erste Messung"
   $prev = Get-NetBytes
   Start-Sleep -Seconds 1
   $wasConnected = $null
@@ -1073,7 +1089,9 @@ function Invoke-Loop($cfgPath) {
       }
     }
     try {
+      if ($TraceStart) { Trace-Start 'Messung' }
       $r = Get-Snapshot $prev
+      if ($TraceStart) { Trace-Start 'Messung fertig, sende'; $TraceStart = $false }  # trace only the first round
       $prev = $r.net
       $json = $r.snap | ConvertTo-Json -Depth 6 -Compress
       $latest = $null
