@@ -10,7 +10,7 @@
 param([switch]$Once, [string]$Config, [switch]$ScanUpdates, [switch]$InstallUpdates, [switch]$SecurityOnly,
       [string]$Enroll, [string]$Token, [switch]$Insecure, [switch]$RestartAgent)
 
-$VERSION = "1.5.2"
+$VERSION = "1.6.1"
 $ErrorActionPreference = "SilentlyContinue"
 $ProgressPreference = "SilentlyContinue"
 try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}
@@ -141,6 +141,56 @@ function Get-Users {
   @{ users = $list; last = $last }
 }
 
+# GPUs like the task manager: adapters from the DirectX registry (name, VRAM, LUID), load per engine type and memory from
+# the GPU performance counters (matched by LUID), temperature from nvidia-smi if present. Refreshed every 30 s.
+$script:GpuCache = @{ ts = [datetime]::MinValue; data = @() }
+$GpuVendors = @{ 0x10de = 'NVIDIA'; 0x1002 = 'AMD'; 0x8086 = 'Intel' }
+function Get-Gpus {
+  if (((Get-Date) - $script:GpuCache.ts).TotalSeconds -lt 30) { return $script:GpuCache.data }
+  $util = @{}; $mem = @{}; $shared = @{}
+  foreach ($e in @(Get-CimInstance Win32_PerfFormattedData_GPUPerformanceCounters_GPUEngine -OperationTimeoutSec 20)) {
+    if ($e.Name -match 'luid_(0x[0-9a-f]+_0x[0-9a-f]+)_phys_\d+_eng_\d+_engtype_(.+)$') {
+      $l = $matches[1].ToLower(); $t = $matches[2]
+      if (-not $util[$l]) { $util[$l] = @{} }
+      $util[$l][$t] = [double]$util[$l][$t] + [double]$e.UtilizationPercentage
+    }
+  }
+  foreach ($m in @(Get-CimInstance Win32_PerfFormattedData_GPUPerformanceCounters_GPUAdapterMemory -OperationTimeoutSec 20)) {
+    if ($m.Name -match 'luid_(0x[0-9a-f]+_0x[0-9a-f]+)_phys') {
+      $l = $matches[1].ToLower(); $mem[$l] = [double]$mem[$l] + [double]$m.DedicatedUsage; $shared[$l] = [double]$shared[$l] + [double]$m.SharedUsage
+    }
+  }
+  $temps = @{}
+  $smi = Join-Path $env:SystemRoot 'System32\nvidia-smi.exe'
+  if (Test-Path $smi) {
+    foreach ($line in @(& $smi --query-gpu=name,temperature.gpu --format=csv,noheader,nounits 2>$null)) {
+      $f = "$line".Split(','); if ($f.Count -ge 2) { $temps[$f[0].Trim()] = [double]$f[1].Trim() }
+    }
+  }
+  $out = @()
+  foreach ($k in @(Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\DirectX' -ErrorAction SilentlyContinue)) {
+    $p = Get-ItemProperty $k.PSPath
+    if (-not $p.Description -or $null -eq $p.AdapterLuid -or $p.VendorId -eq 0x1414) { continue }  # 0x1414 = Microsoft (Basic Render, Hyper-V)
+    $luid = [int64]$p.AdapterLuid
+    $key = '0x{0:x8}_0x{1:x8}' -f (($luid -shr 32) -band 0xffffffffL), ($luid -band 0xffffffffL)
+    if (-not $util.ContainsKey($key) -and -not $mem.ContainsKey($key)) { continue }  # not present in this boot (old registry entry)
+    $u = $null
+    if ($util[$key]) { $u = [math]::Min(100, [math]::Round((@($util[$key].Values) | Measure-Object -Maximum).Maximum, 1)) }
+    $t = $null; foreach ($n in $temps.Keys) { if ($p.Description -like "*$n*" -or $n -like "*$($p.Description)*") { $t = $temps[$n] } }
+    $out += @{ name = $p.Description; vendor = $GpuVendors[[int]$p.VendorId]; util = $u; mem_used = $mem[$key]
+               mem_total = $(if ($p.DedicatedVideoMemory) { [double]$p.DedicatedVideoMemory } else { $null }); shared_used = $shared[$key]; temp = $t }
+  }
+  if (-not $out.Count) {  # no GPU counters (older Windows): names only
+    foreach ($v in @(Get-CimInstance Win32_VideoController -OperationTimeoutSec 20)) {
+      if ($v.Name -and $v.AdapterCompatibility -notmatch 'Microsoft' -and $v.PNPDeviceID -notmatch 'VMBUS|ROOT\\') {
+        $out += @{ name = $v.Name; vendor = $v.AdapterCompatibility; util = $null; mem_used = $null; mem_total = $null; temp = $null }
+      }
+    }
+  }
+  $script:GpuCache = @{ ts = (Get-Date); data = $out }
+  return $out
+}
+
 function Get-Snapshot($prevNet) {
   $os = Get-CimInstance Win32_OperatingSystem -OperationTimeoutSec 20
   $cs = Get-CimInstance Win32_ComputerSystem -OperationTimeoutSec 20
@@ -169,6 +219,7 @@ function Get-Snapshot($prevNet) {
     Where-Object { $_.ExitCode -ne 0 -and $_.ExitCode -ne 1077 } | ForEach-Object { $_.Name })
   $uptime = ((Get-Date) - $os.LastBootUpTime).TotalSeconds
   $u = try { Get-Users } catch { @{ users = @(); last = $null } }
+  $gpus = @(try { Get-Gpus } catch { })  # @() outside: a try expression unrolls a one-element list
   $snap = @{
     agent_version = $VERSION; platform = "windows"; hostname = $env:COMPUTERNAME
     os = "$($os.Caption) ($($os.Version))".Replace("Microsoft ", ""); kernel = "Build $($os.BuildNumber)"; arch = $os.OSArchitecture
@@ -178,7 +229,7 @@ function Get-Snapshot($prevNet) {
              swap_total = $swapT; swap_used = $swapU }
     disks = $disks; net = $rate; temp = $null
     docker = @{ containers = @() }; failed_units = $failed; updates = (Get-Updates)
-    users = $u.users; last_user = $u.last
+    users = $u.users; last_user = $u.last; gpus = $gpus
     domain = $cs.Domain; manufacturer = $cs.Manufacturer; model = $cs.Model
     ts = (Get-Epoch (Get-Date))
   }

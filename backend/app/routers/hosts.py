@@ -449,6 +449,28 @@ async def list_services(hid: int, db: Session = Depends(get_db), _=Depends(requi
     return services
 
 
+@router.get("/hosts/{hid}/software")
+async def list_software(hid: int, db: Session = Depends(get_db), _=Depends(require("operator"))):
+    from ..services import software
+    h = _host(db, hid)
+    win = (h.platform or "linux") == "windows"
+    try:
+        if win:
+            from ..services import windows
+            r = await windows.run_ps(h, software.WINDOWS_SCRIPT, timeout=120)
+        else:
+            r = await run(h, software.LINUX_SCRIPT, timeout=120)
+    except SSHError as e:
+        raise HTTPException(400, str(e))
+    try:
+        items = software.parse(r.stdout, win)
+    except ValueError as e:
+        raise HTTPException(500, f"Liste nicht lesbar: {e} {(r.stderr or '')[-300:]}")
+    if not items and r.exit_status != 0:
+        raise HTTPException(500, f"Abfrage fehlgeschlagen: {(r.stderr or r.stdout)[-400:]}")
+    return {"items": items, "ts": datetime.now(timezone.utc).isoformat()}
+
+
 @router.post("/hosts/{hid}/services/{unit}/{action}")
 async def service_action(hid: int, unit: str, action: str, db: Session = Depends(get_db),
                          user=Depends(require("operator"))):

@@ -56,6 +56,12 @@ watch(hours, loadMetrics)
 watch(() => store.hosts[props.id]?.last_seen, (n, o) => { if (o && n !== o) load() })
 
 const snap = computed(() => host.value?.snapshot || {})
+// dedicated VRAM; integrated GPUs (little dedicated memory) use shared system memory like in the task manager
+function gpuMem(g) {
+  if (g.mem_total && g.mem_total >= 512 * 1048576) return `Speicher ${bytes(g.mem_used || 0)} / ${bytes(g.mem_total)}`
+  if (g.shared_used) return `geteilter Speicher ${bytes(g.shared_used)}`
+  return g.mem_used ? `Speicher ${bytes(g.mem_used)}` : ''
+}
 const users = computed(() => { const u = snap.value.users; return (Array.isArray(u) ? u : u ? [u] : []).filter(x => x?.name) })
 const KIND = { wayland: 'Desktop', x11: 'Desktop', console: 'lokal', ssh: 'SSH', remote: 'Remotedesktop' }
 const isWin = computed(() => host.value?.platform === 'windows')
@@ -95,6 +101,19 @@ async function compose(p, action) {
 const services = ref([])
 const svcFilter = ref('')
 const svcFailedOnly = ref(false)
+// installed software (read on demand)
+const software = ref(null)
+const swFilter = ref('')
+const swManual = ref(true)
+async function loadSoftware() { software.value = await act('software', () => get(`/hosts/${props.id}/software`)) }
+const swHasManual = computed(() => (software.value?.items || []).some(i => i.manual !== null))
+const swItems = computed(() => {
+  const q = swFilter.value.trim().toLowerCase()
+  return (software.value?.items || []).filter(i => !(swHasManual.value && swManual.value && i.manual === false))
+    .filter(i => !q || `${i.name} ${i.publisher} ${i.description} ${i.version}`.toLowerCase().includes(q))
+})
+function swDate(d) { return d ? new Date(d + 'T00:00:00').toLocaleDateString('de-DE') : '–' }
+watch(tab, t => { if (t === 'software' && !software.value && busy.value !== 'software') loadSoftware().catch(() => {}) }, { immediate: true })
 async function loadServices() { services.value = await act('services', () => get(`/hosts/${props.id}/services`)) }
 const filteredServices = computed(() => services.value
   .filter(s => !svcFailedOnly.value || s.active === 'failed')
@@ -286,7 +305,7 @@ const tabs = computed(() => [
   ...(host.value?.hyperv?.installed ? [['hyperv', `Hyper-V (${host.value.hyperv.running}/${host.value.hyperv.vms})`]] : []),
   ...unifis.value.map(u => [`unifi${u.id}`, unifis.value.length > 1 ? `UniFi · ${u.unifi?.site || u.name}` : 'UniFi']), ['checks', `Checks${checkRows.value.length ? ` (${checkRows.value.length})` : ''}`],
   ...(hasDocker.value ? [['docker', `Docker (${containers.value.length})`]] : []),
-  ...(can('operator') ? [['services', 'Dienste'], ['logs', isWin.value ? 'Ereignisanzeige' : 'Logs'], ['updates', 'Updates'],
+  ...(can('operator') ? [['software', 'Programme'], ['services', 'Dienste'], ['logs', isWin.value ? 'Ereignisanzeige' : 'Logs'], ['updates', 'Updates'],
     ['exec', isWin.value ? 'PowerShell' : 'Befehl'], ['terminal', 'Terminal']] : []),
   ...(desk.value?.enabled || desk.value?.assist?.installed ? [['desktop', 'Bildschirm']] : []),
   ...(can('admin') ? [['settings', 'Einstellungen']] : []),
@@ -335,6 +354,17 @@ const tabs = computed(() => [
           <div class="sub">↑ {{ rate(snap.net?.tx) }}</div></div>
         <div class="card stat"><div class="label">Uptime</div><div class="value" style="font-size:20px">{{ duration(snap.uptime) }}</div>
           <div class="sub">{{ snap.temp ? `${snap.temp.toFixed(0)} °C` : '' }}</div></div>
+      </div>
+      <div v-if="snap.gpus?.length" class="card mb">
+        <h2>{{ snap.gpus.length > 1 ? 'Grafikkarten' : 'Grafikkarte' }}</h2>
+        <table>
+          <tr v-for="(g, i) in snap.gpus" :key="i">
+            <td><strong>{{ g.name }}</strong></td>
+            <td style="width:180px"><Bar v-if="g.util != null" :value="g.util" /><span v-else class="muted small">Auslastung nicht messbar</span></td>
+            <td class="small nowrap">{{ gpuMem(g) }}</td>
+            <td class="small nowrap">{{ g.temp != null ? `${Math.round(g.temp)} °C` : '' }}</td>
+          </tr>
+        </table>
       </div>
       <div class="grid g2 mb">
         <div class="card">
@@ -474,6 +504,29 @@ const tabs = computed(() => [
     </template>
 
     <!-- SERVICES -->
+    <template v-if="tab === 'software'">
+      <div class="row mb">
+        <button :disabled="busy === 'software'" @click="loadSoftware"><span v-if="busy === 'software'" class="spin"></span>{{ software ? 'Neu laden' : 'Programme laden' }}</button>
+        <input v-model="swFilter" placeholder="Filter (Name, Hersteller, Version)" style="max-width:280px" />
+        <label v-if="swHasManual" class="check" title="Pakete, die von Hand installiert wurden (ohne automatisch mitinstallierte Abhängigkeiten)">
+          <input v-model="swManual" type="checkbox" /> nur von Hand installierte</label>
+        <span v-if="software" class="muted small">{{ swItems.length }} von {{ software.items.length }} · Stand {{ new Date(software.ts).toLocaleTimeString('de-DE') }}</span>
+      </div>
+      <div v-if="software" class="card table-wrap"><table>
+        <thead><tr><th>Name</th><th>Version</th><th>Hersteller</th><th>Installiert</th><th class="right">Größe</th><th>{{ isWin ? 'Bereich' : 'Quelle' }}</th></tr></thead>
+        <tr v-for="i in swItems" :key="`${i.source}|${i.name}|${i.version}`">
+          <td><strong>{{ i.name }}</strong><div v-if="i.description" class="muted small">{{ i.description }}</div></td>
+          <td class="mono small">{{ i.version || '–' }}</td>
+          <td class="small">{{ i.publisher || '–' }}</td>
+          <td class="small nowrap">{{ swDate(i.installed) }}</td>
+          <td class="small nowrap right">{{ i.size ? bytes(i.size) : '–' }}</td>
+          <td class="small muted">{{ i.source }}</td>
+        </tr>
+        <tr v-if="!swItems.length"><td colspan="6" class="empty">Keine Programme gefunden</td></tr>
+      </table></div>
+      <p v-if="software && isWin" class="muted small">Programme wie in „Programme und Features“. Für Benutzer installierte Programme erscheinen nur bei angemeldeten Benutzern.</p>
+    </template>
+
     <template v-if="tab === 'services'">
       <div class="row mb">
         <button :disabled="busy === 'services'" @click="loadServices"><span v-if="busy === 'services'" class="spin"></span>Dienste laden</button>

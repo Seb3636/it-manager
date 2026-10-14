@@ -16,7 +16,7 @@ import time
 import http.client
 import urllib.request
 
-VERSION = "1.6.1"
+VERSION = "1.7.0"
 IDLE_TIMEOUT = 50  # seconds without any frame from the server -> reconnect
 REAL_FS = {"ext2", "ext3", "ext4", "xfs", "btrfs", "zfs", "vfat", "f2fs", "reiserfs", "jfs", "ntfs", "ntfs3", "exfat", "nfs", "nfs4", "cifs", "fuse.mergerfs"}
 SKIP_NET = ("lo", "veth", "docker", "br-", "virbr", "vnet", "tap", "fwpr", "fwln", "fwbr", "cali", "flannel", "cni")
@@ -222,6 +222,68 @@ def logged_users():
             u["kind"], u["from"] = kind, s.get("REMOTE_HOST")
     local = ("x11", "wayland", "console")
     return sorted(users.values(), key=lambda u: (u["kind"] not in local, -(u["since"] or 0)))
+
+
+# ------------------------------------------------------------------ GPUs: NVIDIA via nvidia-smi, AMD/Intel via sysfs
+VIRTUAL_GPU_VENDORS = {"0x1af4", "0x1b36", "0x15ad", "0x1234", "0x1013", "0x1414", "0x80ee"}  # virtio, QXL, VMware, bochs, cirrus, Hyper-V, VirtualBox
+GPU_VENDORS = {"0x10de": "NVIDIA", "0x1002": "AMD", "0x8086": "Intel"}
+_gpu_names = {"ts": 0, "data": {}}
+
+
+def _gpu_name_map():
+    """PCI slot -> readable name from lspci (cached for an hour)."""
+    import re
+    if time.time() - _gpu_names["ts"] < 3600:
+        return _gpu_names["data"]
+    names = {}
+    for line in sh("lspci -mm -D 2>/dev/null", timeout=10).splitlines():
+        f = re.findall(r'"([^"]*)"', line)
+        if len(f) >= 3 and any(x in f[0] for x in ("VGA", "3D", "Display")):
+            vendor = "NVIDIA" if "NVIDIA" in f[1] else "AMD" if ("AMD" in f[1] or "ATI" in f[1]) else "Intel" if "Intel" in f[1] else f[1]
+            m = re.search(r"\[([^\]]+)\]", f[2])
+            names[line.split()[0]] = "%s %s" % (vendor, m.group(1) if m else f[2])
+    _gpu_names.update(ts=time.time(), data=names)
+    return names
+
+
+def _num(x):
+    try:
+        return float(x)
+    except (TypeError, ValueError):
+        return None
+
+
+def gpus():
+    import glob
+    out = []
+    if os.path.exists("/usr/bin/nvidia-smi") or sh("command -v nvidia-smi", timeout=5).strip():
+        q = "nvidia-smi --query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu --format=csv,noheader,nounits"
+        for line in sh(q + " 2>/dev/null", timeout=10).splitlines():
+            f = [x.strip() for x in line.split(",")]
+            if len(f) >= 5 and f[0]:
+                used, total = _num(f[2]), _num(f[3])
+                out.append({"name": f[0] if f[0].startswith("NVIDIA") else "NVIDIA " + f[0], "vendor": "NVIDIA", "util": _num(f[1]),
+                            "mem_used": used * 1048576 if used is not None else None,
+                            "mem_total": total * 1048576 if total is not None else None, "temp": _num(f[4])})
+    have_nvidia = bool(out)
+    for card in sorted(glob.glob("/sys/class/drm/card[0-9]*")):
+        if "-" in os.path.basename(card):
+            continue  # connectors (card0-HDMI-A-1)
+        dev = card + "/device"
+        vendor = read(dev + "/vendor").strip()
+        if not vendor or vendor in VIRTUAL_GPU_VENDORS or (vendor == "0x10de" and have_nvidia):
+            continue
+        slot = os.path.basename(os.path.realpath(dev))
+        g = {"name": _gpu_name_map().get(slot) or "%s GPU" % GPU_VENDORS.get(vendor, ""), "vendor": GPU_VENDORS.get(vendor, vendor),
+             "util": _num(read(dev + "/gpu_busy_percent").strip()), "mem_used": _num(read(dev + "/mem_info_vram_used").strip()),
+             "mem_total": _num(read(dev + "/mem_info_vram_total").strip()), "temp": None}
+        for t in glob.glob(dev + "/hwmon/hwmon*/temp1_input"):
+            v = _num(read(t).strip())
+            if v:
+                g["temp"] = v / 1000
+                break
+        out.append(g)
+    return out
 
 
 _last_cache = {"ts": 0, "data": None}
@@ -514,7 +576,7 @@ class Sampler:
             "uptime": up, "cpu": cpu, "load": [round(x, 2) for x in load],
             "mem": meminfo(), "disks": disks(), "net": net, "temp": temperature(),
             "docker": docker(), "failed_units": failed_units(),
-            "users": users, "last_user": last,
+            "users": users, "last_user": last, "gpus": gpus(),
             "updates": with_release_dates(updates(), background=self.background),
             "ts": now,
         }

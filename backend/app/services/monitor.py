@@ -151,6 +151,9 @@ async def ingest(host_id: int, snap: dict, via: str):
             snap["updates"] = prev["updates"]
         _mark_first_seen(snap.get("updates"), prev.get("updates"), now)
         _track_last_user(snap, prev, now)
+        g = snap.get("gpus")
+        if isinstance(g, dict):  # PowerShell turns a one-element list into an object (and an empty one into {})
+            snap["gpus"] = [g] if g.get("name") else []
         h.snapshot = snap
         came_online = h.status != "online"
         h.status = "online"
