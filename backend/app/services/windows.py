@@ -298,6 +298,7 @@ $t2 = New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-Tim
 $s = New-ScheduledTaskSettingsSet -MultipleInstances Parallel -ExecutionTimeLimit (New-TimeSpan -Seconds 0) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1)
 Register-ScheduledTask -TaskPath '\\ITManager\\' -TaskName 'Agent' -Action $a -Trigger $t1,$t2 -Settings $s -User 'SYSTEM' -RunLevel Highest -Force | Out-Null
 Stop-ScheduledTask -TaskPath '\\ITManager\\' -TaskName 'Agent' -ErrorAction SilentlyContinue
+Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" | Where-Object {{ $_.CommandLine -like '*itm-agent.ps1*-Config*' }} | ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }}
 Start-ScheduledTask -TaskPath '\\ITManager\\' -TaskName 'Agent'; 'installed'""", timeout=120)
         if "installed" not in r.stdout:
             raise SSHError(f"Installation fehlgeschlagen (Administratorrechte nötig): {r.stderr or r.stdout}")
