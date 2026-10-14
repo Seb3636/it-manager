@@ -33,6 +33,19 @@ def agent_version() -> str | None:
     return m.group(1) if m else None
 
 
+SERVICE_EXE = AGENT_FILE.parent / "win" / "ITManagerAgent.exe"
+_SERVICE_VER = AGENT_FILE.parent / "win" / "Version.cs"
+
+
+def service_version() -> str | None:
+    """Version of the compiled service agent (ITManagerAgent.exe)."""
+    try:
+        m = re.search(r'const string V = "([^"]+)"', _SERVICE_VER.read_text())
+        return m.group(1) if m else None
+    except OSError:
+        return None
+
+
 def q(s: str) -> str:
     """PowerShell single-quoted literal."""
     return "'" + str(s).replace("'", "''") + "'"
@@ -305,6 +318,70 @@ Start-ScheduledTask -TaskPath '\\ITManager\\' -TaskName 'Agent'; 'installed'""",
         return "Agent als geplante Aufgabe \\ITManager\\Agent installiert (läuft als SYSTEM, startet automatisch)."
     finally:
         conn.close()
+
+
+SERVICE_EXE_PATH = r"C:\Program Files\ITManager\ITManagerAgent.exe"
+
+
+async def migrate_to_service(host: Host, dry_run: bool = False) -> str:
+    """Install the compiled service agent (reuses the existing agent.json/token). dry_run only runs it once (read-only).
+    The real migration removes the PowerShell scheduled task, its processes and the tray afterwards."""
+    if not SERVICE_EXE.is_file():
+        raise SSHError("Dienst-Agent (ITManagerAgent.exe) ist nicht verfügbar")
+    data = SERVICE_EXE.read_bytes()
+    conn = await connect(host)
+    try:
+        if dry_run:
+            tmp = r"C:\Windows\Temp\itm-svc-test\ITManagerAgent.exe"
+            await write_file_bytes(conn, tmp, data)
+            r = await ps(conn, f'"version: " + (& "{tmp}" version); "---"; (& "{tmp}" once); '
+                               f'Remove-Item (Split-Path "{tmp}") -Recurse -Force -ErrorAction SilentlyContinue', timeout=90)
+            return r.stdout + (("\n" + r.stderr) if r.stderr else "")
+        running = (await ps(conn, "(Get-Service ITManagerAgent -ErrorAction SilentlyContinue).Status", timeout=30)).stdout.strip()
+        if running != "Running":  # a running service holds the exe open – leave it to self-update then
+            await write_file_bytes(conn, SERVICE_EXE_PATH, data)
+        # install + start the service; it reuses the existing agent.json (same token) and, once it is reporting,
+        # stands the PowerShell agent down itself. The PowerShell agent keeps running meanwhile, so if the service
+        # never comes up the host stays managed.
+        r = await ps(conn, f'& "{SERVICE_EXE_PATH}" install 2>&1 | Out-String', timeout=120)
+        out = r.stdout + (("\n" + r.stderr) if r.stderr else "")
+        state = ""
+        for _ in range(6):
+            await asyncio.sleep(4)
+            sc = await ps(conn, "(Get-Service ITManagerAgent -ErrorAction SilentlyContinue).Status", timeout=30)
+            state = (sc.stdout or "").strip()
+            if state == "Running":
+                break
+        if state != "Running":
+            raise SSHError(f"Dienst startet nicht (Status: {state or 'unbekannt'}). Der PowerShell-Agent läuft weiter.\n{out}")
+        # retire the PowerShell agent from a detached process, so killing it does not cut this channel
+        await write_file_bytes(conn, BASE + r"\retire-inner.ps1", RETIRE_PS1.encode("utf-8-sig"))
+        await ps(conn, "Start-Process powershell.exe -WindowStyle Hidden -ArgumentList "
+                       rf"'-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-WindowStyle','Hidden','-File','{BASE}\retire-inner.ps1'", timeout=30)
+        return out + "\nDienst läuft (Status: Running). Der PowerShell-Agent wird abgelöst."
+    finally:
+        conn.close()
+
+
+RETIRE_PS1 = r"""Start-Sleep -Seconds 4
+Stop-ScheduledTask -TaskPath '\ITManager\' -TaskName 'Agent' -ErrorAction SilentlyContinue
+Disable-ScheduledTask -TaskPath '\ITManager\' -TaskName 'Agent' -ErrorAction SilentlyContinue | Out-Null
+Disable-ScheduledTask -TaskPath '\ITManager\' -TaskName 'AgentRestart' -ErrorAction SilentlyContinue | Out-Null
+Remove-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run' -Name 'ITManagerTray' -ErrorAction SilentlyContinue
+Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" | Where-Object { $_.CommandLine -like '*itm-agent.ps1*-Config*' -or $_.CommandLine -like '*\tray\Tray.ps1*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+Remove-Item "$env:ProgramData\ITManager\retire-inner.ps1" -Force -ErrorAction SilentlyContinue
+"""
+
+
+async def write_file_bytes(conn, path: str, data: bytes):
+    """Write raw bytes to the host (native over the agent channel; chunked base64 over SSH otherwise)."""
+    if hasattr(conn, "write_file"):
+        await conn.write_file(path, data)
+        return
+    b64 = base64.b64encode(data).decode()
+    await ps(conn, f"$p={q(path)}; New-Item -ItemType Directory -Force -Path (Split-Path $p) | Out-Null; "
+                   "$b=[Console]::In.ReadToEnd(); [IO.File]::WriteAllBytes($p, [Convert]::FromBase64String($b))",
+             input=b64, timeout=120)
 
 
 async def uninstall_agent(host: Host) -> str:

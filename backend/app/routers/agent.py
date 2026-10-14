@@ -39,10 +39,16 @@ async def report(request: Request):
         raise HTTPException(401, "Unbekannter Agent")
     snap = await request.json()
     await monitor.ingest(host.id, snap, "agent")
-    if snap.get("platform") == "windows":
-        from ..services import windows
-        return {"ok": True, "interval": monitor.AGENT_INTERVAL, "agent_version": windows.agent_version()}
-    return {"ok": True, "interval": monitor.AGENT_INTERVAL, "agent_version": agent_version()}
+    return {"ok": True, "interval": monitor.AGENT_INTERVAL, "agent_version": _latest_for(snap)}
+
+
+def _latest_for(hello_or_snap: dict) -> str | None:
+    """Latest version to offer this agent: the compiled service and the PowerShell agent are separate tracks,
+    so a PS1 host is never told to 'update' to the service (migration is a deliberate, per-host action)."""
+    if hello_or_snap.get("platform") != "windows":
+        return agent_version()
+    from ..services import windows
+    return windows.service_version() if hello_or_snap.get("agent") == "service" else windows.agent_version()
 
 
 def _agent_host(request: Request) -> Host:
@@ -109,6 +115,14 @@ def script(platform: str = "linux"):
     return AGENT_FILE.read_text()
 
 
+@router.get("/win-agent.exe")
+def win_agent_exe():
+    from ..services import windows
+    if not windows.SERVICE_EXE.is_file():
+        raise HTTPException(404, "Dienst-Agent nicht verfügbar")
+    return FileResponse(windows.SERVICE_EXE, media_type="application/octet-stream", filename="ITManagerAgent.exe")
+
+
 # ------------------------------------------------------------------ channel, enrollment, installer
 
 
@@ -143,12 +157,7 @@ async def channel(ws: WebSocket):
                 h.agent_version = hello["version"]
             db.commit()
             hub.publish("host", monitor.host_summary(h))
-        if hello.get("platform") == "windows":
-            from ..services.windows import agent_version as win_version
-            latest = win_version()
-        else:
-            latest = agent_version()
-        await link.send(t="welcome", interval=monitor.AGENT_INTERVAL, agent_version=latest)
+        await link.send(t="welcome", interval=monitor.AGENT_INTERVAL, agent_version=_latest_for(hello))
         if hello.get("platform") == "windows":
             from ..services import helpdesk
             await link.send(t="help_config", **helpdesk.agent_config())

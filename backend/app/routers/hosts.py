@@ -330,6 +330,25 @@ async def agent_install(hid: int, request: Request, db: Session = Depends(get_db
     return {"ok": True, "output": out, "url": url}
 
 
+class ServiceMigrateIn(BaseModel):
+    dry_run: bool = False
+
+
+@router.post("/hosts/{hid}/agent/service")
+async def agent_to_service(hid: int, data: ServiceMigrateIn, db: Session = Depends(get_db), user=Depends(require("admin"))):
+    from ..services import windows
+    h = _host(db, hid)
+    if (h.platform or "linux") != "windows" or (h.transport or "ssh") != "agent":
+        raise HTTPException(400, "Nur für Windows-Hosts mit installiertem Agent")
+    try:
+        out = await windows.migrate_to_service(h, dry_run=data.dry_run)
+    except SSHError as e:
+        raise HTTPException(400, str(e))
+    if not data.dry_run:
+        audit(user, "agent_service_migrate", h.name, f"Dienst-Agent {windows.service_version()}")
+    return {"ok": True, "output": out}
+
+
 @router.post("/hosts/{hid}/agent/uninstall")
 async def agent_uninstall(hid: int, db: Session = Depends(get_db), user=Depends(require("admin"))):
     h = _host(db, hid)

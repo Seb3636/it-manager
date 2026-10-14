@@ -1,0 +1,220 @@
+// System snapshot via WMI / performance counters – same JSON shape as the PowerShell agent's Get-Snapshot.
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Management;
+using System.Runtime.InteropServices;
+using System.Text;
+using Microsoft.Win32;
+
+namespace ItmAgent {
+
+public static class Snapshot {
+    static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
+    [DllImport("kernel32.dll")] static extern uint WTSGetActiveConsoleSessionId();
+
+    static long _prevRx, _prevTx; static double _prevT = -1;  // net rate state between samples
+
+    // --- JSON building (small, no dependency) -----------------------------------------------------
+    class J {
+        StringBuilder sb = new StringBuilder("{"); bool first = true;
+        void Key(string k) { if (!first) sb.Append(','); first = false; sb.Append(Channel.J(k)).Append(':'); }
+        public J S(string k, string v) { Key(k); sb.Append(v == null ? "null" : Channel.J(v)); return this; }
+        public J N(string k, double? v) { Key(k); sb.Append(v == null ? "null" : ((double)v).ToString("R", Inv)); return this; }
+        public J I(string k, long? v) { Key(k); sb.Append(v == null ? "null" : v.ToString()); return this; }
+        public J B(string k, bool v) { Key(k); sb.Append(v ? "true" : "false"); return this; }
+        public J Raw(string k, string json) { Key(k); sb.Append(json ?? "null"); return this; }
+        public override string ToString() { return sb.Append('}').ToString(); }
+    }
+
+    static IEnumerable<ManagementObject> Query(string wql, string scope = "root\\cimv2") {
+        try {
+            var s = new ManagementObjectSearcher(scope, wql);
+            return s.Get().Cast<ManagementObject>().ToList();
+        } catch { return new List<ManagementObject>(); }
+    }
+    static double D(ManagementObject o, string p) { try { var v = o[p]; return v == null ? 0 : Convert.ToDouble(v, Inv); } catch { return 0; } }
+    static string Str(ManagementObject o, string p) { try { var v = o[p]; return v == null ? null : v.ToString(); } catch { return null; } }
+    static long Epoch(DateTime d) { return (long)(d.ToUniversalTime() - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalSeconds; }
+
+    public static string Build(string version) {
+        var os = Query("SELECT * FROM Win32_OperatingSystem").FirstOrDefault();
+        var cs = Query("SELECT Domain,Manufacturer,Model,UserName FROM Win32_ComputerSystem").FirstOrDefault();
+        var cpus = Query("SELECT Name,LoadPercentage,NumberOfLogicalProcessors FROM Win32_Processor").ToList();
+
+        double load = cpus.Count > 0 ? cpus.Average(c => D(c, "LoadPercentage")) : 0;
+        int cores = (int)cpus.Sum(c => D(c, "NumberOfLogicalProcessors"));
+        string cpuModel = cpus.Count > 0 ? System.Text.RegularExpressions.Regex.Replace(Str(cpus[0], "Name") ?? "", "\\s+", " ").Trim() : "";
+        double queue = 0;
+        var perfSys = Query("SELECT ProcessorQueueLength FROM Win32_PerfFormattedData_PerfOS_System").FirstOrDefault();
+        if (perfSys != null) queue = D(perfSys, "ProcessorQueueLength");
+
+        double totalMem = os != null ? D(os, "TotalVisibleMemorySize") * 1024 : 0;
+        double freeMem = os != null ? D(os, "FreePhysicalMemory") * 1024 : 0;
+        double swapT = 0, swapU = 0;
+        foreach (var pf in Query("SELECT AllocatedBaseSize,CurrentUsage FROM Win32_PageFileUsage")) { swapT += D(pf, "AllocatedBaseSize") * 1048576; swapU += D(pf, "CurrentUsage") * 1048576; }
+
+        var disks = new StringBuilder("[");
+        foreach (var d in Query("SELECT DeviceID,FileSystem,Size,FreeSpace FROM Win32_LogicalDisk WHERE DriveType=3")) {
+            double size = D(d, "Size"), free = D(d, "FreeSpace"); if (size <= 0) continue;
+            double used = size - free;
+            if (disks.Length > 1) disks.Append(',');
+            disks.Append(new J().S("mount", Str(d, "DeviceID")).S("fs", Str(d, "FileSystem")).N("total", size).N("used", used).N("free", free)
+                                .N("percent", Math.Round(used / size * 100, 1)).ToString());
+        }
+        disks.Append(']');
+
+        // network rate (bytes/s) from raw perf counters
+        long rx = 0, tx = 0;
+        foreach (var n in Query("SELECT BytesReceivedPersec,BytesSentPersec FROM Win32_PerfRawData_Tcpip_NetworkInterface")) {
+            rx += (long)D(n, "BytesReceivedPersec"); tx += (long)D(n, "BytesSentPersec");
+        }
+        double now = Epoch(DateTime.UtcNow) + DateTime.UtcNow.Millisecond / 1000.0;
+        double netRx = 0, netTx = 0;
+        if (_prevT > 0) { double dt = Math.Max(now - _prevT, 0.001); netRx = Math.Max(0, (rx - _prevRx) / dt); netTx = Math.Max(0, (tx - _prevTx) / dt); }
+        _prevRx = rx; _prevTx = tx; _prevT = now;
+
+        var failed = Query("SELECT Name,State,StartMode,ExitCode FROM Win32_Service WHERE StartMode='Auto' AND State='Stopped'")
+            .Where(s => { double ec = D(s, "ExitCode"); return ec != 0 && ec != 1077; }).Select(s => Str(s, "Name")).Where(x => x != null).ToList();
+
+        double uptime = 0;
+        if (os != null) { try { var boot = ManagementDateTimeConverter.ToDateTime(Str(os, "LastBootUpTime")); uptime = (DateTime.Now - boot).TotalSeconds; } catch {} }
+        string osName = (Str(os, "Caption") + " (" + Str(os, "Version") + ")").Replace("Microsoft ", "");
+
+        var j = new J();
+        j.S("agent_version", version); j.S("agent", "service"); j.S("platform", "windows"); j.S("hostname", Environment.MachineName);
+        j.S("os", osName); j.S("kernel", "Build " + Str(os, "BuildNumber")); j.S("arch", Str(os, "OSArchitecture"));
+        j.S("cpu_model", cpuModel); j.I("cpu_count", cores);
+        j.N("uptime", uptime); j.N("cpu", Math.Round(load, 1));
+        j.Raw("load", "[" + queue.ToString(Inv) + "," + queue.ToString(Inv) + "," + queue.ToString(Inv) + "]");
+        j.Raw("mem", new J().N("total", totalMem).N("used", totalMem - freeMem).N("available", freeMem)
+                            .N("percent", totalMem > 0 ? Math.Round((totalMem - freeMem) / totalMem * 100, 1) : (double?)null)
+                            .N("swap_total", swapT).N("swap_used", swapU).ToString());
+        j.Raw("disks", disks.ToString());
+        j.Raw("net", new J().N("rx", netRx).N("tx", netTx).ToString());
+        j.S("temp", null);
+        j.Raw("docker", "{\"containers\":[]}");
+        j.Raw("failed_units", "[" + string.Join(",", failed.Select(Channel.J)) + "]");
+        j.Raw("updates", ReadUpdateCache());
+        var users = Users();
+        j.Raw("users", "[" + string.Join(",", users.Item1) + "]");
+        j.Raw("last_user", users.Item2);
+        j.Raw("gpus", "[" + string.Join(",", Gpus()) + "]");
+        j.S("domain", Str(cs, "Domain")); j.S("manufacturer", Str(cs, "Manufacturer")); j.S("model", Str(cs, "Model"));
+        j.I("ts", Epoch(DateTime.UtcNow));
+        return j.ToString();
+    }
+
+    static string ReadUpdateCache() {
+        try {
+            string p = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "ITManager", "updates.json");
+            if (File.Exists(p)) return File.ReadAllText(p, new UTF8Encoding(true)).Trim();
+        } catch {}
+        return "null";
+    }
+
+    // --- logged-on / last user (same logic as the PS agent) -------------------------------------
+    static Tuple<List<string>, string> Users() {
+        uint console = 0; try { console = WTSGetActiveConsoleSessionId(); } catch {}
+        var users = new Dictionary<string, object[]>();  // name -> {since, kind}
+        foreach (var p in Query("SELECT * FROM Win32_Process WHERE Name='explorer.exe'")) {
+            string domain = null, user = null;
+            try { var r = p.InvokeMethod("GetOwner", null, null); if (Convert.ToUInt32(r["ReturnValue"]) == 0) { user = r["User"] as string; domain = r["Domain"] as string; } } catch {}
+            if (string.IsNullOrEmpty(user)) continue;
+            string name = (!string.IsNullOrEmpty(domain) && domain != Environment.MachineName) ? domain + "\\" + user : user;
+            long since = 0; try { since = Epoch(ManagementDateTimeConverter.ToDateTime(Str(p, "CreationDate"))); } catch {}
+            uint sid = 0; try { sid = Convert.ToUInt32(p["SessionId"]); } catch {}
+            string kind = sid == console ? "console" : "remote";
+            object[] prev; if (!users.TryGetValue(name, out prev) || since < (long)prev[0]) users[name] = new object[] { since, kind };
+        }
+        var list = users.OrderBy(u => (string)u.Value[1] != "console").ThenByDescending(u => (long)u.Value[0])
+            .Select(u => new J().S("name", u.Key).I("since", (long)u.Value[0] == 0 ? (long?)null : (long)u.Value[0]).S("kind", (string)u.Value[1]).S("from", null).ToString()).ToList();
+        string last = "null";
+        if (list.Count == 0) {
+            try {
+                using (var k = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\Windows\CurrentVersion\Authentication\LogonUI")) {
+                    string n = k != null ? k.GetValue("LastLoggedOnSAMUser") as string : null;
+                    if (!string.IsNullOrEmpty(n)) {
+                        if (n.StartsWith(".\\")) n = n.Substring(2);
+                        if (n.StartsWith(Environment.MachineName + "\\", StringComparison.OrdinalIgnoreCase)) n = n.Substring(Environment.MachineName.Length + 1);
+                        long? ts = null; string sid = k.GetValue("LastLoggedOnUserSID") as string;
+                        if (!string.IsNullOrEmpty(sid)) {
+                            using (var pl = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\" + sid)) {
+                                if (pl != null && pl.GetValue("LocalProfileUnloadTimeHigh") != null) {
+                                    long ft = ((long)(uint)(int)pl.GetValue("LocalProfileUnloadTimeHigh") << 32) | (uint)(int)pl.GetValue("LocalProfileUnloadTimeLow");
+                                    try { ts = Epoch(DateTime.FromFileTimeUtc(ft)); } catch {}
+                                }
+                            }
+                        }
+                        last = new J().S("name", n).I("ts", ts).ToString();
+                    }
+                }
+            } catch {}
+        }
+        return Tuple.Create(list, last);
+    }
+
+    // --- GPUs (same logic as the PS agent: DirectX adapters + GPU perf counters) -----------------
+    static readonly Dictionary<int, string> GpuVendors = new Dictionary<int, string> { { 0x10de, "NVIDIA" }, { 0x1002, "AMD" }, { 0x8086, "Intel" } };
+    static List<string> Gpus() {
+        var util = new Dictionary<string, double>(); var mem = new Dictionary<string, double>(); var shared = new Dictionary<string, double>();
+        foreach (var e in Query("SELECT Name,UtilizationPercentage FROM Win32_PerfFormattedData_GPUPerformanceCounters_GPUEngine")) {
+            var mm = System.Text.RegularExpressions.Regex.Match(Str(e, "Name") ?? "", "luid_(0x[0-9a-f]+_0x[0-9a-f]+)_phys_\\d+_eng_\\d+_engtype_(.+)$");
+            if (!mm.Success) continue; string l = mm.Groups[1].Value.ToLowerInvariant();
+            double v = D(e, "UtilizationPercentage"); if (!util.ContainsKey(l) || v > util[l]) util[l] = util.ContainsKey(l) ? Math.Max(util[l], v) : v;
+        }
+        foreach (var mo in Query("SELECT Name,DedicatedUsage,SharedUsage FROM Win32_PerfFormattedData_GPUPerformanceCounters_GPUAdapterMemory")) {
+            var mm = System.Text.RegularExpressions.Regex.Match(Str(mo, "Name") ?? "", "luid_(0x[0-9a-f]+_0x[0-9a-f]+)_phys");
+            if (!mm.Success) continue; string l = mm.Groups[1].Value.ToLowerInvariant();
+            mem[l] = (mem.ContainsKey(l) ? mem[l] : 0) + D(mo, "DedicatedUsage");
+            shared[l] = (shared.ContainsKey(l) ? shared[l] : 0) + D(mo, "SharedUsage");
+        }
+        var temps = NvidiaTemps();
+        var outl = new List<string>();
+        try {
+            using (var dx = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\DirectX")) {
+                if (dx != null) foreach (var sub in dx.GetSubKeyNames()) {
+                    using (var k = dx.OpenSubKey(sub)) {
+                        if (k == null) continue;
+                        string desc = k.GetValue("Description") as string; object luidO = k.GetValue("AdapterLuid"); object vid = k.GetValue("VendorId");
+                        if (string.IsNullOrEmpty(desc) || luidO == null) continue;
+                        int vendor = 0; try { vendor = Convert.ToInt32(vid); } catch {}
+                        if (vendor == 0x1414) continue;  // Microsoft (Basic Render / Hyper-V)
+                        long luid = Convert.ToInt64(luidO);
+                        string key = string.Format("0x{0:x8}_0x{1:x8}", (luid >> 32) & 0xffffffffL, luid & 0xffffffffL);
+                        if (!util.ContainsKey(key) && !mem.ContainsKey(key)) continue;
+                        double? u = util.ContainsKey(key) ? (double?)Math.Round(Math.Min(100, util[key]), 1) : null;
+                        double? t = null; foreach (var nm in temps.Keys) if (desc.IndexOf(nm, StringComparison.OrdinalIgnoreCase) >= 0 || nm.IndexOf(desc, StringComparison.OrdinalIgnoreCase) >= 0) t = temps[nm];
+                        double dvm = 0; try { dvm = Convert.ToInt64(k.GetValue("DedicatedVideoMemory") ?? 0L); } catch {}
+                        outl.Add(new J().S("name", desc).S("vendor", GpuVendors.ContainsKey(vendor) ? GpuVendors[vendor] : null)
+                            .N("util", u).N("mem_used", mem.ContainsKey(key) ? (double?)mem[key] : null).N("mem_total", dvm > 0 ? (double?)dvm : null)
+                            .N("shared_used", shared.ContainsKey(key) && shared[key] > 0 ? (double?)shared[key] : null).N("temp", t).ToString());
+                    }
+                }
+            }
+        } catch {}
+        if (outl.Count == 0) {  // fallback: names only
+            foreach (var v in Query("SELECT Name,AdapterCompatibility,PNPDeviceID FROM Win32_VideoController")) {
+                string name = Str(v, "Name"), compat = Str(v, "AdapterCompatibility") ?? "", pnp = Str(v, "PNPDeviceID") ?? "";
+                if (string.IsNullOrEmpty(name) || compat.IndexOf("Microsoft", StringComparison.OrdinalIgnoreCase) >= 0 || pnp.StartsWith("VMBUS") || pnp.StartsWith("ROOT\\")) continue;
+                outl.Add(new J().S("name", name).S("vendor", compat).N("util", null).N("mem_used", null).N("mem_total", null).N("temp", null).ToString());
+            }
+        }
+        return outl;
+    }
+
+    static Dictionary<string, double> NvidiaTemps() {
+        var t = new Dictionary<string, double>();
+        try {
+            string smi = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "nvidia-smi.exe");
+            if (!File.Exists(smi)) return t;
+            var psi = new System.Diagnostics.ProcessStartInfo(smi, "--query-gpu=name,temperature.gpu --format=csv,noheader,nounits") { UseShellExecute = false, RedirectStandardOutput = true, CreateNoWindow = true };
+            var p = System.Diagnostics.Process.Start(psi); string outp = p.StandardOutput.ReadToEnd(); p.WaitForExit(5000);
+            foreach (var line in outp.Split('\n')) { var f = line.Split(','); double tv; if (f.Length >= 2 && double.TryParse(f[1].Trim(), NumberStyles.Any, Inv, out tv)) t[f[0].Trim()] = tv; }
+        } catch {}
+        return t;
+    }
+}
+}

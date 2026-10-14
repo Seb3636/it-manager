@@ -6,6 +6,15 @@ RUN npm install --no-audit --no-fund
 COPY frontend/ ./
 RUN npm run build
 
+# ---------- Windows agent (compiled .NET Framework exe, built with Mono)
+FROM mono:6.12.0.182 AS winagent
+WORKDIR /w
+COPY backend/agent/win/ ./
+RUN mcs -sdk:4.5 -target:exe -platform:anycpu -optimize+ -out:ITManagerAgent.exe \
+    -r:System.dll -r:System.Core.dll -r:System.ServiceProcess.dll -r:System.Management.dll \
+    Version.cs Channel.cs Snapshot.cs Agent.cs \
+ && ls -l ITManagerAgent.exe
+
 # ---------- Runtime
 FROM python:3.13-slim
 ARG LEGO_VERSION=5.5.2
@@ -21,6 +30,7 @@ COPY backend/requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 COPY backend/app ./app
 COPY backend/agent ./agent
+COPY --from=winagent /w/ITManagerAgent.exe ./agent/win/ITManagerAgent.exe
 COPY --from=ui /ui/dist ./static
 USER itm
 EXPOSE 8000

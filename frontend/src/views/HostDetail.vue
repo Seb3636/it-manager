@@ -207,6 +207,14 @@ async function installAgent() {
   toast(`Agent installiert, meldet an ${r.url}`, 'success')
   load()
 }
+async function toService(dry) {
+  if (!dry && !confirm(`${host.value.name} auf den kompilierten Dienst-Agent umstellen?\n\nDer Dienst wird installiert und übernimmt; der PowerShell-Agent wird danach abgeschaltet. Läuft der Dienst nicht an, bleibt der PowerShell-Agent aktiv.`)) return
+  try {
+    const r = await act('svc', () => post(`/hosts/${props.id}/agent/service`, { dry_run: dry }))
+    output.value = { title: dry ? 'Dienst-Agent – Test' : 'Auf Dienst umgestellt', text: r.output }
+    if (!dry) setTimeout(load, 8000)
+  } catch (e) { output.value = { title: 'Dienst-Agent', text: String(e?.response?.data?.detail || e) } }
+}
 async function uninstallAgent() {
   if (!confirm('Agent deinstallieren? Monitoring fällt auf SSH-Polling zurück.')) return
   await act('agent', () => post(`/hosts/${props.id}/agent/uninstall`))
@@ -694,6 +702,18 @@ const tabs = computed(() => [
             <h2>Monitoring-Agent</h2>
             <p class="small">Per Registrierungs-Token installiert · Version {{ host.agent_version || '?' }}. Der Agent aktualisiert sich selbst.
               Entfernen auf dem Host: <code>systemctl disable --now itm-agent</code></p>
+          </div>
+          <div v-if="isWin && host.transport === 'agent'" class="card">
+            <h2>Agent-Typ</h2>
+            <p v-if="snap.agent === 'service'" class="small">Läuft als Windows-Dienst <code>ITManagerAgent</code> (kompiliert, kein PowerShell-Skript) · Version {{ host.agent_version }}.</p>
+            <template v-else>
+              <p class="muted small">Läuft derzeit als PowerShell-Skript (geplante Aufgabe). Der Dienst ist ein kompiliertes Programm –
+                einfacher im Virenschutz freizugeben und robuster. Die Umstellung nutzt die vorhandene Registrierung; der PowerShell-Agent läuft weiter, bis der Dienst meldet.</p>
+              <div class="row">
+                <button :disabled="busy === 'svc'" @click="toService(true)"><span v-if="busy === 'svc'" class="spin"></span>Testen (nichts ändern)</button>
+                <button class="primary" :disabled="busy === 'svc'" @click="toService(false)">Auf Dienst umstellen</button>
+              </div>
+            </template>
           </div>
           <div v-else class="card">
             <h2>Monitoring-Agent</h2>

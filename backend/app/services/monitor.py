@@ -233,10 +233,10 @@ async def poll_all_ssh():
 UPDATE_GRACE = 600  # seconds an agent may be silent while it replaces itself with a newer version
 
 
-def _latest_agent(platform: str | None) -> str | None:
+def _latest_agent(h: Host) -> str | None:
     from . import windows
-    if platform == "windows":
-        return windows.agent_version()
+    if (h.platform or "linux") == "windows":
+        return windows.service_version() if (h.snapshot or {}).get("agent") == "service" else windows.agent_version()
     import re
     m = re.search(r'^VERSION = "([^"]+)"', AGENT_FILE.read_text(), re.M)
     return m.group(1) if m else None
@@ -246,10 +246,9 @@ async def check_agent_timeouts():
     """No report for 40 s = offline. An agent that is older than the server's copy is (most likely) just updating
     itself and restarting – it gets UPDATE_GRACE before it counts as offline, so a rollout sends no alert flood."""
     now = datetime.now(timezone.utc)
-    latest = {p: _latest_agent(p) for p in ("linux", "windows")}
 
     def allowed(h: Host) -> int:
-        if h.agent_version and h.agent_version != latest.get("windows" if h.platform == "windows" else "linux"):
+        if h.agent_version and h.agent_version != _latest_agent(h):
             return UPDATE_GRACE
         # channel up but no report yet: a freshly (re)started agent announces itself (and its new version) first
         return AGENT_INTERVAL * 12 if _agent_connected(h.id) else AGENT_INTERVAL * 4
