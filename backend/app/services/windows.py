@@ -363,12 +363,11 @@ async def migrate_to_service(host: Host, dry_run: bool = False) -> str:
         conn.close()
 
 
+# only the PowerShell agent is stood down; the tray (run key, Tray.ps1, AgentRestart) now belongs to the service
 RETIRE_PS1 = r"""Start-Sleep -Seconds 4
 Stop-ScheduledTask -TaskPath '\ITManager\' -TaskName 'Agent' -ErrorAction SilentlyContinue
 Disable-ScheduledTask -TaskPath '\ITManager\' -TaskName 'Agent' -ErrorAction SilentlyContinue | Out-Null
-Disable-ScheduledTask -TaskPath '\ITManager\' -TaskName 'AgentRestart' -ErrorAction SilentlyContinue | Out-Null
-Remove-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run' -Name 'ITManagerTray' -ErrorAction SilentlyContinue
-Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" | Where-Object { $_.CommandLine -like '*itm-agent.ps1*-Config*' -or $_.CommandLine -like '*\tray\Tray.ps1*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" | Where-Object { $_.CommandLine -like '*itm-agent.ps1*-Config*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 Remove-Item "$env:ProgramData\ITManager\retire-inner.ps1" -Force -ErrorAction SilentlyContinue
 """
 

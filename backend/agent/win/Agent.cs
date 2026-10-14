@@ -29,17 +29,17 @@ public class Agent : ServiceBase {
     volatile bool _stop;
     Dictionary<string, string> _cfg;
     DateTime _connectedSince = DateTime.MinValue; bool _retiredPs;
+    long _started, _lastReport; DateTime _trayCheck = DateTime.MinValue;
 
     // once the service is reporting, stand the old PowerShell agent down (idempotent). A service that never connects
     // leaves it running, so a failed migration can't leave the host unmanaged.
     void RetirePowerShellAgent() {
         try {
+            // only the PowerShell *agent* is stood down; the tray stays (the service now owns it via \ITManager\AgentRestart)
             Ps(@"Stop-ScheduledTask -TaskPath '\ITManager\' -TaskName 'Agent' -ErrorAction SilentlyContinue
 Disable-ScheduledTask -TaskPath '\ITManager\' -TaskName 'Agent' -ErrorAction SilentlyContinue | Out-Null
-Disable-ScheduledTask -TaskPath '\ITManager\' -TaskName 'AgentRestart' -ErrorAction SilentlyContinue | Out-Null
-Remove-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run' -Name 'ITManagerTray' -ErrorAction SilentlyContinue
-Get-CimInstance Win32_Process -Filter ""Name='powershell.exe'"" | Where-Object { $_.CommandLine -like '*itm-agent.ps1*-Config*' -or $_.CommandLine -like '*\tray\Tray.ps1*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }");
-            Log("PowerShell-Agent abgelöst (Aufgaben deaktiviert, Prozesse beendet)");
+Get-CimInstance Win32_Process -Filter ""Name='powershell.exe'"" | Where-Object { $_.CommandLine -like '*itm-agent.ps1*-Config*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }");
+            Log("PowerShell-Agent abgelöst (Aufgabe deaktiviert)");
         } catch (Exception e) { Error("Ablösung des PowerShell-Agents: " + e.Message); }
     }
     static void Ps(string script) {
@@ -70,8 +70,10 @@ Get-CimInstance Win32_Process -Filter ""Name='powershell.exe'"" | Where-Object {
         Log("Agent " + Ver.V + " gestartet (Dienst)");
         _cfg = ReadConfig();
         if (_cfg == null || !_cfg.ContainsKey("url") || !_cfg.ContainsKey("token")) { Log("FEHLER: keine Konfiguration (agent.json)"); return; }
+        _started = Epoch();
         int interval = CfgInt("interval", 10); if (interval < 5) interval = 10;
         bool channel = CfgBool("channel", true);
+        try { Tray.Install(); } catch (Exception e) { Error("Tray einrichten: " + e.Message); }
         Snapshot.Build(Ver.V);  // prime the net-rate counter
         if (channel) {
             Channel.Snapshot = () => { try { return Snapshot.Build(Ver.V); } catch (Exception e) { Error("Snapshot: " + e.Message); return null; } };
@@ -90,12 +92,14 @@ Get-CimInstance Win32_Process -Filter ""Name='powershell.exe'"" | Where-Object {
                     }
                     string snap = Channel.Snapshot();
                     if (Channel.Report(snap)) {
+                        _lastReport = Epoch();
                         if (Channel.Interval >= 5) interval = Channel.Interval;
                         CheckUpdate(Channel.Latest);
                         if (_connectedSince == DateTime.MinValue) _connectedSince = DateTime.Now;
                         else if (!_retiredPs && (DateTime.Now - _connectedSince).TotalSeconds > 10) { _retiredPs = true; RetirePowerShellAgent(); }
                     }
-                    WriteStatus(c, snap);
+                    WriteStatus(c);
+                    if ((DateTime.Now - _trayCheck).TotalMinutes >= 5) { _trayCheck = DateTime.Now; try { Tray.StartSessions(); } catch (Exception e) { Error("Tray starten: " + e.Message); } }
                     // pin learned on first TLS handshake (self-signed): persist it
                     if (Channel.Pin != null && (!_cfg.ContainsKey("pin") || _cfg["pin"] != Channel.Pin)) { _cfg["pin"] = Channel.Pin; WriteConfig(_cfg); }
                 } else {
@@ -134,19 +138,25 @@ Get-CimInstance Win32_Process -Filter ""Name='powershell.exe'"" | Where-Object {
     }
 
     // ---- status file for the tray (phase 2) -------------------------------------------------------
-    void WriteStatus(bool connected, string snap) {
+    void WriteStatus(bool connected) {
         try {
             string dir = Path.Combine(Base, "tray"); Directory.CreateDirectory(dir);
-            long now = (long)(DateTime.UtcNow - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalSeconds;
+            long now = Epoch();
+            string company = null;
+            try { if (Channel.HelpConfig != null) company = Channel.Json.Parse(Channel.HelpConfig).Get("company"); } catch {}
             var sb = new StringBuilder("{");
             sb.Append("\"ts\":").Append(now).Append(",\"version\":").Append(Channel.J(Ver.V));
             sb.Append(",\"computer\":").Append(Channel.J(Environment.MachineName)).Append(",\"server\":").Append(Channel.J(Host(_cfg["url"])));
             sb.Append(",\"connected\":").Append(connected ? "true" : "false");
+            sb.Append(",\"started\":").Append(_started).Append(",\"last_report\":").Append(_lastReport == 0 ? "null" : _lastReport.ToString());
+            sb.Append(",\"company\":").Append(Channel.J(company));
             sb.Append(",\"last_error\":").Append(Channel.LastError == null ? "null" : "{\"msg\":" + Channel.J(Channel.LastError) + ",\"ts\":" + now + "}");
             sb.Append("}");
             File.WriteAllText(Path.Combine(dir, "status.json"), sb.ToString(), new UTF8Encoding(false));
         } catch {}
     }
+
+    static long Epoch() { return (long)(DateTime.UtcNow - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalSeconds; }
 
     // ---- enrollment -------------------------------------------------------------------------------
     static int Enroll(string[] args) {
