@@ -88,7 +88,15 @@ Invoke-WebRequest -Uri $url -OutFile $setup -UseBasicParsing -TimeoutSec 300
 $hash = (Get-FileHash $setup -Algorithm SHA256).Hash
 if ($hash -ne $sha) {{ Remove-Item $setup -Force; throw "Prüfsumme stimmt nicht ($hash) – Installation abgebrochen" }}
 Write-Output "Prüfsumme ok, installiere UltraVNC {VERSION} (Server + Sprachdateien)"
-$p = Start-Process $setup -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-', '/COMPONENTS="UltraVNC_Server,UltraVNC_Viewer"', '/TASKS="installservice"' -Wait -PassThru
+$setuplog = Join-Path $work 'uvnc-setup.log'
+$p = Start-Process $setup -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-', "/LOG=$setuplog", '/COMPONENTS="UltraVNC_Server,UltraVNC_Viewer"', '/TASKS="installservice"' -PassThru
+# bounded wait: a silent installer that hangs (e.g. GUI init in session 0 on some servers) must not block for ever
+if (-not $p.WaitForExit(240000)) {{
+  try {{ Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }} catch {{}}
+  Get-Process uvnc_setup -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+  Remove-Item $setup -Force -ErrorAction SilentlyContinue
+  throw "Installer reagiert nicht (nach 240 s abgebrochen). Letzte Logzeile: " + ((Get-Content $setuplog -ErrorAction SilentlyContinue | Select-Object -Last 1))
+}}
 Remove-Item $setup -Force -ErrorAction SilentlyContinue
 if ($p.ExitCode -ne 0) {{ throw "Installer beendet mit Code $($p.ExitCode)" }}
 }} # end of download/install
