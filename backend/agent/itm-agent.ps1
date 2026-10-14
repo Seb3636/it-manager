@@ -10,7 +10,7 @@
 param([switch]$Once, [string]$Config, [switch]$ScanUpdates, [switch]$InstallUpdates, [switch]$SecurityOnly,
       [string]$Enroll, [string]$Token, [switch]$Insecure, [switch]$RestartAgent)
 
-$VERSION = "1.5.0"
+$VERSION = "1.5.1"
 $ErrorActionPreference = "SilentlyContinue"
 $ProgressPreference = "SilentlyContinue"
 try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}
@@ -977,20 +977,37 @@ function Write-TrayStatus($connected) {
 # new instance every 5 minutes: it leaves at once while the running agent is alive, but replaces one whose heartbeat
 # is older than 5 minutes – e.g. hung in WMI right after a Windows update reboot.
 $Heartbeat = Join-Path $Base 'agent.heartbeat'
+function Test-AgentProcess([int]$id) {
+  # the PID in the heartbeat file may belong to another program after a reboot – only ever touch a running agent
+  if (-not $id -or $id -eq $PID) { return $false }
+  $p = Get-CimInstance Win32_Process -Filter "ProcessId=$id" -OperationTimeoutSec 15
+  return [bool]($p -and $p.CommandLine -like '*itm-agent.ps1*-Config*')
+}
 function Enter-AgentLock {
   $m = New-Object Threading.Mutex($false, 'Global\ITManagerAgent')
   $got = $false
   try { $got = $m.WaitOne(0) } catch [Threading.AbandonedMutexException] { $got = $true }
+  # the previous agent may just be ending (restart, update, installer): give it a moment to release the lock
+  if (-not $got) { try { $got = $m.WaitOne(15000) } catch [Threading.AbandonedMutexException] { $got = $true } }
   if (-not $got) {
     $hb = Get-Item $Heartbeat -ErrorAction SilentlyContinue
-    if (-not $hb -or ((Get-Date) - $hb.LastWriteTime).TotalSeconds -lt 300) { exit 0 }
-    $old = 0; [void][int]::TryParse(([IO.File]::ReadAllText($Heartbeat)).Trim(), [ref]$old)
-    if ($old -and $old -ne $PID) {
-      Write-AgentLog "Agent (PID $old) meldet sich seit $([int]((Get-Date) - $hb.LastWriteTime).TotalMinutes) Minuten nicht – wird beendet und ersetzt"
+    $old = 0; try { [void][int]::TryParse(([IO.File]::ReadAllText($Heartbeat)).Trim(), [ref]$old) } catch { }
+    $age = if ($hb) { ((Get-Date) - $hb.LastWriteTime).TotalSeconds } else { 99999 }
+    $alive = Test-AgentProcess $old
+    if ($alive -and $age -lt 300) { exit 0 }  # normal case: the agent is running – this was just the 5-minute check
+    if ($alive) {
+      Write-AgentLog "Agent (PID $old) meldet sich seit $([int]($age / 60)) Minuten nicht – wird beendet und ersetzt"
       Stop-Process -Id $old -Force -ErrorAction SilentlyContinue
+    } else {
+      Write-AgentLog "Sperre belegt, aber kein laufender Agent gefunden (Heartbeat-PID $old, Alter $([int]$age) s) – warte auf Freigabe"
     }
     try { $got = $m.WaitOne(30000) } catch [Threading.AbandonedMutexException] { $got = $true }
-    if (-not $got) { exit 1 }
+    if (-not $got) {
+      $holders = @(Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" -OperationTimeoutSec 15 |
+        Where-Object { $_.CommandLine -like '*itm-agent*' -and $_.ProcessId -ne $PID } | ForEach-Object { "$($_.ProcessId): $($_.CommandLine)" })
+      Write-AgentLog ("Sperre nicht frei – Start abgebrochen. Weitere Agent-Prozesse: " + $(if ($holders) { $holders -join ' | ' } else { 'keine' }))
+      exit 1
+    }
   }
   $script:AgentLock = $m
   Write-Heartbeat
@@ -1127,10 +1144,7 @@ if ($Enroll) { Invoke-Enroll $Enroll $Token $Insecure.IsPresent; exit 0 }
 if ($RestartAgent) {
   Write-AgentLog "Neustart über das Tray-Symbol angefordert"
   $old = 0; try { [void][int]::TryParse(([IO.File]::ReadAllText($Heartbeat)).Trim(), [ref]$old) } catch { }
-  if ($old) {
-    $p = Get-CimInstance Win32_Process -Filter "ProcessId=$old" -OperationTimeoutSec 10
-    if ($p -and $p.CommandLine -like '*itm-agent.ps1*-Config*') { Stop-Process -Id $old -Force -ErrorAction SilentlyContinue; Start-Sleep -Seconds 1 }
-  }
+  if (Test-AgentProcess $old) { Stop-Process -Id $old -Force -ErrorAction SilentlyContinue; Wait-Process -Id $old -Timeout 15 -ErrorAction SilentlyContinue }
   Start-ScheduledTask -TaskPath '\ITManager\' -TaskName 'Agent'
   exit 0
 }
