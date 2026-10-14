@@ -105,13 +105,24 @@ const svcFailedOnly = ref(false)
 const software = ref(null)
 const swFilter = ref('')
 const swManual = ref(true)
+const swUpdOnly = ref(false)
 async function loadSoftware() { software.value = await act('software', () => get(`/hosts/${props.id}/software`)) }
 const swHasManual = computed(() => (software.value?.items || []).some(i => i.manual !== null))
+const swUpdates = computed(() => (software.value?.items || []).filter(i => i.update))
 const swItems = computed(() => {
   const q = swFilter.value.trim().toLowerCase()
-  return (software.value?.items || []).filter(i => !(swHasManual.value && swManual.value && i.manual === false))
+  // „nur mit Update“ also shows automatically installed packages (libraries) that have an update
+  return (software.value?.items || []).filter(i => swUpdOnly.value ? i.update : !(swHasManual.value && swManual.value && i.manual === false))
     .filter(i => !q || `${i.name} ${i.publisher} ${i.description} ${i.version}`.toLowerCase().includes(q))
 })
+async function updateSoftware(list) {
+  const names = list.map(i => i.name)
+  const what = list.length === 1 ? `„${names[0]}“ auf ${list[0].update.version}` : `${list.length} Programme`
+  if (!confirm(`${what} auf ${host.value.name} aktualisieren?\n\nDas Update läuft im Hintergrund als Lauf mit Protokoll. Laufende Programme werden dabei unter Umständen beendet.`)) return
+  const r = await act('sw-update', () => post(`/hosts/${props.id}/software/update`,
+    { items: list.map(i => ({ via: i.update.via, id: i.update.id, name: i.name })) }))
+  showRun(r.run_id)
+}
 function swDate(d) { return d ? new Date(d + 'T00:00:00').toLocaleDateString('de-DE') : '–' }
 watch(tab, t => { if (t === 'software' && !software.value && busy.value !== 'software') loadSoftware().catch(() => {}) }, { immediate: true })
 async function loadServices() { services.value = await act('services', () => get(`/hosts/${props.id}/services`)) }
@@ -510,21 +521,34 @@ const tabs = computed(() => [
         <input v-model="swFilter" placeholder="Filter (Name, Hersteller, Version)" style="max-width:280px" />
         <label v-if="swHasManual" class="check" title="Pakete, die von Hand installiert wurden (ohne automatisch mitinstallierte Abhängigkeiten)">
           <input v-model="swManual" type="checkbox" /> nur von Hand installierte</label>
+        <label v-if="swUpdates.length" class="check"><input v-model="swUpdOnly" type="checkbox" /> nur mit Update</label>
         <span v-if="software" class="muted small">{{ swItems.length }} von {{ software.items.length }} · Stand {{ new Date(software.ts).toLocaleTimeString('de-DE') }}</span>
+        <div class="spacer"></div>
+        <template v-if="swUpdates.length">
+          <span class="badge warn">{{ swUpdates.length }} {{ swUpdates.length === 1 ? 'Update' : 'Updates' }} verfügbar</span>
+          <button :disabled="busy === 'sw-update'" @click="updateSoftware(swUpdates)">Alle aktualisieren</button>
+        </template>
+        <span v-else-if="software" class="badge ok">alles aktuell</span>
       </div>
       <div v-if="software" class="card table-wrap"><table>
-        <thead><tr><th>Name</th><th>Version</th><th>Hersteller</th><th>Installiert</th><th class="right">Größe</th><th>{{ isWin ? 'Bereich' : 'Quelle' }}</th></tr></thead>
+        <thead><tr><th>Name</th><th>Version</th><th>Update</th><th>Hersteller</th><th>Installiert</th><th class="right">Größe</th><th>{{ isWin ? 'Bereich' : 'Quelle' }}</th></tr></thead>
         <tr v-for="i in swItems" :key="`${i.source}|${i.name}|${i.version}`">
           <td><strong>{{ i.name }}</strong><div v-if="i.description" class="muted small">{{ i.description }}</div></td>
           <td class="mono small">{{ i.version || '–' }}</td>
+          <td class="nowrap"><template v-if="i.update">
+            <span class="badge" :class="i.update.security ? 'crit' : 'warn'" :title="i.update.security ? 'Sicherheitsupdate' : `über ${i.update.via}`">{{ i.update.version || 'neu' }}</span>
+            <button class="sm" :disabled="busy === 'sw-update'" @click="updateSoftware([i])">Aktualisieren</button></template>
+            <span v-else class="muted small">–</span></td>
           <td class="small">{{ i.publisher || '–' }}</td>
           <td class="small nowrap">{{ swDate(i.installed) }}</td>
           <td class="small nowrap right">{{ i.size ? bytes(i.size) : '–' }}</td>
           <td class="small muted">{{ i.source }}</td>
         </tr>
-        <tr v-if="!swItems.length"><td colspan="6" class="empty">Keine Programme gefunden</td></tr>
+        <tr v-if="!swItems.length"><td colspan="7" class="empty">Keine Programme gefunden</td></tr>
       </table></div>
-      <p v-if="software && isWin" class="muted small">Programme wie in „Programme und Features“. Für Benutzer installierte Programme erscheinen nur bei angemeldeten Benutzern.</p>
+      <p v-if="software && isWin" class="muted small">Programme wie in „Programme und Features“. Für Benutzer installierte Programme erscheinen nur bei angemeldeten Benutzern.
+        Updates kommen aus winget und werden als SYSTEM installiert; Programme, die winget nicht kennt, zeigen kein Update.</p>
+      <p v-else-if="software" class="muted small">Paket-Updates (apt/dnf) aus der stündlichen Prüfung des Agents, Snap und Flatpak live abgefragt.</p>
     </template>
 
     <template v-if="tab === 'services'">

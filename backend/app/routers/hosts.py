@@ -463,12 +463,35 @@ async def list_software(hid: int, db: Session = Depends(get_db), _=Depends(requi
     except SSHError as e:
         raise HTTPException(400, str(e))
     try:
-        items = software.parse(r.stdout, win)
+        items = software.parse(r.stdout, win, ((h.snapshot or {}).get("updates") or {}).get("items"))
     except ValueError as e:
         raise HTTPException(500, f"Liste nicht lesbar: {e} {(r.stderr or '')[-300:]}")
     if not items and r.exit_status != 0:
         raise HTTPException(500, f"Abfrage fehlgeschlagen: {(r.stderr or r.stdout)[-400:]}")
     return {"items": items, "ts": datetime.now(timezone.utc).isoformat()}
+
+
+class SoftwareUpdateIn(BaseModel):
+    items: list[dict]  # [{via, id, name}]
+
+
+@router.post("/hosts/{hid}/software/update")
+async def update_software(hid: int, data: SoftwareUpdateIn, db: Session = Depends(get_db), user=Depends(require("operator"))):
+    from ..services import software
+    h = _host(db, hid)
+    win = (h.platform or "linux") == "windows"
+    try:
+        cmd, lock = software.update_command(win, data.items)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    if lock and busy_hosts([h.id]):
+        raise HTTPException(409, f"Auf {h.name} läuft bereits eine Paketverwaltung (Lauf #{busy_hosts([h.id])[h.id]})")
+    names = [str(i.get("name") or i.get("id")) for i in data.items]
+    label = names[0] if len(names) == 1 else f"{len(names)} Programme"
+    audit(user, "software_update", h.name, ", ".join(names)[:500])
+    run_id = await execute(f"Programm-Update: {label} @ {h.name}", [h], user.username, command=cmd, sudo=True,
+                           timeout=2 * 3600, exclusive=lock)
+    return {"run_id": run_id}
 
 
 @router.post("/hosts/{hid}/services/{unit}/{action}")
