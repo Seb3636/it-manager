@@ -303,19 +303,35 @@ $ev | Sort-Object TimeCreated | ForEach-Object {{
 async def install_agent(host: Host, cfg: dict) -> str:
     conn = await connect(host)
     try:
-        await ensure_agent(conn)
         await write_file(conn, BASE + r"\agent.json", json.dumps(cfg), private=True)
+        # default: the compiled service (reads the agent.json we just wrote)
+        if SERVICE_EXE.is_file():
+            try:
+                await write_file_bytes(conn, SERVICE_EXE_PATH, SERVICE_EXE.read_bytes())
+                await ps(conn, f'& "{SERVICE_EXE_PATH}" install 2>&1 | Out-String', timeout=120)
+                state = ""
+                for _ in range(6):
+                    await asyncio.sleep(4)
+                    state = (await ps(conn, "(Get-Service ITManagerAgent -ErrorAction SilentlyContinue).Status", timeout=30)).stdout.strip()
+                    if state == "Running":
+                        break
+                if state == "Running":
+                    return "Agent als Windows-Dienst ITManagerAgent installiert (läuft als SYSTEM, startet automatisch)."
+            except SSHError:
+                pass  # fall back to the PowerShell agent below
+        await ensure_agent(conn)
         r = await ps(conn, f"""$a = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument ('-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{AGENT}" -Config "{BASE}\\agent.json"')
 $t1 = New-ScheduledTaskTrigger -AtStartup
 $t2 = New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes 5) -RepetitionDuration (New-TimeSpan -Days 3650)
 $s = New-ScheduledTaskSettingsSet -MultipleInstances Parallel -ExecutionTimeLimit (New-TimeSpan -Seconds 0) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1)
 Register-ScheduledTask -TaskPath '\\ITManager\\' -TaskName 'Agent' -Action $a -Trigger $t1,$t2 -Settings $s -User 'SYSTEM' -RunLevel Highest -Force | Out-Null
+Enable-ScheduledTask -TaskPath '\\ITManager\\' -TaskName 'Agent' -ErrorAction SilentlyContinue | Out-Null
 Stop-ScheduledTask -TaskPath '\\ITManager\\' -TaskName 'Agent' -ErrorAction SilentlyContinue
 Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" | Where-Object {{ $_.CommandLine -like '*itm-agent.ps1*-Config*' }} | ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }}
 Start-ScheduledTask -TaskPath '\\ITManager\\' -TaskName 'Agent'; 'installed'""", timeout=120)
         if "installed" not in r.stdout:
             raise SSHError(f"Installation fehlgeschlagen (Administratorrechte nötig): {r.stderr or r.stdout}")
-        return "Agent als geplante Aufgabe \\ITManager\\Agent installiert (läuft als SYSTEM, startet automatisch)."
+        return "Agent als geplante Aufgabe \\ITManager\\Agent installiert (Dienst nicht möglich, PowerShell-Agent verwendet)."
     finally:
         conn.close()
 

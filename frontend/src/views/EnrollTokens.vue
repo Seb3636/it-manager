@@ -117,7 +117,7 @@ const stateClass = s => ({ aktiv: 'ok', aufgebraucht: '', abgelaufen: '', widerr
     <div class="field mt"><span>Token</span>
       <div class="row" style="flex-wrap:nowrap"><code style="flex:1">{{ created.token }}</code><button @click="copy(created.token)">Kopieren</button></div></div>
     <p class="hint">Die Hosts müssen <span class="mono">{{ created.commands.server_url }}</span> erreichen (Einstellung „URL, unter der Agenten den Server erreichen“).
-      Linux: benötigt python3 (wird bei Bedarf installiert) und systemd. Windows: läuft als geplante Aufgabe unter SYSTEM, ohne Zusatzsoftware.</p>
+      Linux: benötigt python3 (wird bei Bedarf installiert) und systemd. Windows: wird als Dienst <span class="mono">ITManagerAgent</span> installiert (kompiliert, läuft als SYSTEM); klappt der Dienst nicht, weicht der Installer automatisch auf den PowerShell-Agent aus.</p>
     <template #foot><button class="primary" @click="created = null">Fertig</button></template>
   </Modal>
 </template>

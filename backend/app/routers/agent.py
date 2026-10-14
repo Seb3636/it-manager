@@ -282,8 +282,9 @@ def install_ps1(request: Request):
     """Windows installer (PowerShell as administrator):
     & ([scriptblock]::Create((irm <url>/api/agent/install.ps1))) -Token <TOKEN> [-Insecure]"""
     url = _server_url(request)
-    return f"""param([Parameter(Mandatory=$true)][string]$Token, [switch]$Insecure)
-# IT-Manager agent installer for Windows – registers this computer with an enrollment token
+    return rf"""param([Parameter(Mandatory=$true)][string]$Token, [switch]$Insecure, [switch]$Script)
+# IT-Manager agent installer for Windows. Default: the compiled service agent. Falls back to the PowerShell agent
+# if the service does not come up, or install it directly with -Script.
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $Url = '{url}'
@@ -293,25 +294,48 @@ if (-not $admin) {{ Write-Host 'Bitte PowerShell als Administrator ausführen' -
 if ($Insecure) {{ [Net.ServicePointManager]::ServerCertificateValidationCallback = {{ $true }} }}
 $Base = Join-Path $env:ProgramData 'ITManager'
 New-Item -ItemType Directory -Force -Path $Base | Out-Null
-$agent = Join-Path $Base 'itm-agent.ps1'
-$code = (Invoke-WebRequest -Uri "$Url/api/agent/script?platform=windows" -UseBasicParsing).Content
-if ($code -notmatch '\$VERSION = "') {{ Write-Host 'Agent konnte nicht geladen werden' -ForegroundColor Red; return }}
-[IO.File]::WriteAllText($agent, $code, (New-Object Text.UTF8Encoding $true))
-$args2 = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $agent, '-Enroll', $Url, '-Token', $Token)
-if ($Insecure) {{ $args2 += '-Insecure' }}
-& powershell.exe @args2
-if ($LASTEXITCODE -ne 0) {{ return }}
-$cfg = Join-Path $Base 'agent.json'
-$a = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument ('-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + $agent + '" -Config "' + $cfg + '"')
-$t1 = New-ScheduledTaskTrigger -AtStartup
-$t2 = New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes 5) -RepetitionDuration (New-TimeSpan -Days 3650)
-$s = New-ScheduledTaskSettingsSet -MultipleInstances Parallel -ExecutionTimeLimit (New-TimeSpan -Seconds 0) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1)
-Register-ScheduledTask -TaskPath '\ITManager\' -TaskName 'Agent' -Action $a -Trigger $t1,$t2 -Settings $s -User 'SYSTEM' -RunLevel Highest -Force | Out-Null
-Stop-ScheduledTask -TaskPath '\ITManager\' -TaskName 'Agent' -ErrorAction SilentlyContinue
-# also agents started outside the task (after a self-update) – they still use the old token
-Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" | Where-Object {{ $_.CommandLine -like '*itm-agent.ps1*-Config*' }} | ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }}
-Start-ScheduledTask -TaskPath '\ITManager\' -TaskName 'Agent'
-Write-Host '>>> IT-Manager-Agent installiert und gestartet (geplante Aufgabe \ITManager\Agent)' -ForegroundColor Green
+
+function Install-ScriptAgent {{
+  $agent = Join-Path $Base 'itm-agent.ps1'
+  $code = (Invoke-WebRequest -Uri "$Url/api/agent/script?platform=windows" -UseBasicParsing).Content
+  if ($code -notmatch '\$VERSION = "') {{ Write-Host 'Agent konnte nicht geladen werden' -ForegroundColor Red; return $false }}
+  [IO.File]::WriteAllText($agent, $code, (New-Object Text.UTF8Encoding $true))
+  $cfg = Join-Path $Base 'agent.json'
+  if (-not (Test-Path $cfg)) {{
+    $a = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $agent, '-Enroll', $Url, '-Token', $Token)
+    if ($Insecure) {{ $a += '-Insecure' }}
+    & powershell.exe @a
+    if ($LASTEXITCODE -ne 0) {{ return $false }}
+  }}
+  $act = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument ('-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + $agent + '" -Config "' + $cfg + '"')
+  $t1 = New-ScheduledTaskTrigger -AtStartup
+  $t2 = New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes 5) -RepetitionDuration (New-TimeSpan -Days 3650)
+  $set = New-ScheduledTaskSettingsSet -MultipleInstances Parallel -ExecutionTimeLimit (New-TimeSpan -Seconds 0) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1)
+  Register-ScheduledTask -TaskPath '\ITManager\' -TaskName 'Agent' -Action $act -Trigger $t1,$t2 -Settings $set -User 'SYSTEM' -RunLevel Highest -Force | Out-Null
+  Enable-ScheduledTask -TaskPath '\ITManager\' -TaskName 'Agent' -ErrorAction SilentlyContinue | Out-Null
+  Start-ScheduledTask -TaskPath '\ITManager\' -TaskName 'Agent'
+  Write-Host '>>> IT-Manager-Agent (PowerShell) installiert und gestartet' -ForegroundColor Green
+  return $true
+}}
+
+if ($Script) {{ [void](Install-ScriptAgent); return }}
+
+# default: compiled service agent (enroll writes agent.json and installs+starts the service)
+$exe = Join-Path (Join-Path $env:ProgramFiles 'ITManager') 'ITManagerAgent.exe'
+New-Item -ItemType Directory -Force -Path (Split-Path $exe) | Out-Null
+try {{
+  Invoke-WebRequest -Uri "$Url/api/agent/win-agent.exe" -OutFile $exe -UseBasicParsing
+  Unblock-File $exe -ErrorAction SilentlyContinue
+  $a = @('enroll', $Url, $Token); if ($Insecure) {{ $a += '--insecure' }}
+  & $exe @a
+}} catch {{ Write-Host "Dienst-Agent: $($_.Exception.Message)" -ForegroundColor Yellow }}
+Start-Sleep -Seconds 8
+if ((Get-Service ITManagerAgent -ErrorAction SilentlyContinue).Status -eq 'Running') {{
+  Write-Host '>>> IT-Manager-Agent als Dienst installiert und gestartet (ITManagerAgent)' -ForegroundColor Green
+}} else {{
+  Write-Host 'Dienst nicht gestartet – weiche auf den PowerShell-Agent aus' -ForegroundColor Yellow
+  [void](Install-ScriptAgent)
+}}
 """
 
 
