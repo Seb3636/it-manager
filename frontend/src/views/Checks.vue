@@ -57,7 +57,7 @@ const PRESETS = [
 ]
 
 function triggerBlank(source) {
-  const base = { source, severity: 'warn', cooldown: 60, auto_resolve: 900, match: '', match_mode: 'sub' }
+  const base = { source, severity: 'warn', cooldown: 60, auto_resolve: 900, match: '', match_mode: 'sub', notify: true }
   if (source === 'winevent') return { ...base, channel: 'System', providers: [], event_ids: [], levels: [] }
   if (source === 'journal') return { ...base, unit: '', priority: '' }
   if (source === 'logfile') return { ...base, path: '' }
@@ -104,7 +104,7 @@ watch(() => edit.value?.config.source, (s, old) => {
   if (!edit.value || edit.value.type !== 'trigger' || !old || s === old) return
   if (edit.value._preset) return
   const keep = { severity: edit.value.config.severity, cooldown: edit.value.config.cooldown, auto_resolve: edit.value.config.auto_resolve,
-    match: edit.value.config.match, match_mode: edit.value.config.match_mode }
+    match: edit.value.config.match, match_mode: edit.value.config.match_mode, notify: edit.value.config.notify }
   edit.value.config = { ...triggerBlank(s), ...keep }
 })
 const isTrigger = computed(() => edit.value?.type === 'trigger')
@@ -262,14 +262,18 @@ const fmt = fmtValue
           <label class="field"><span>Textvergleich</span><select v-model="edit.config.match_mode">
             <option value="sub">enthält Text</option><option value="re">regulärer Ausdruck</option></select></label>
         </div>
+        <label class="field"><span>Bei Auslösung</span><select v-model="edit.config.notify">
+          <option :value="true">Alarm &amp; Benachrichtigung (Regel „Trigger auf einem Client ausgelöst“)</option>
+          <option :value="false">nur protokollieren – kein Alarm, keine Mail</option></select></label>
         <div class="form" style="grid-template-columns:repeat(3,1fr);display:grid;gap:10px">
           <label class="field"><span>Wichtigkeit</span><select v-model="edit.config.severity">
             <option value="warn">Warnung</option><option value="crit">Kritisch</option></select></label>
           <label class="field"><span>Mindestabstand (Sek.)</span><input v-model.number="edit.config.cooldown" type="number" min="0" title="Gleiches Ereignis innerhalb dieser Zeit nur einmal melden" /></label>
-          <label class="field"><span>Automatisch beruhigen nach (Sek.)</span><input v-model.number="edit.config.auto_resolve" type="number" min="0" title="0 = bleibt offen bis bestätigt" /></label>
+          <label v-if="edit.config.notify" class="field"><span>Automatisch beruhigen nach (Sek.)</span><input v-model.number="edit.config.auto_resolve" type="number" min="0" title="0 = bleibt offen bis bestätigt" /></label>
         </div>
-        <span class="hint">Der Alarm läuft über die Alarmregel „Trigger auf einem Client ausgelöst“. „Automatisch beruhigen“ schließt den Alarm nach
-          der Zeit still (ohne Behoben-Mail); 0 lässt ihn offen, bis er bestätigt wird.</span>
+        <span class="hint">„Nur protokollieren“ schreibt jede Auslösung in der Host-Ansicht unter „Checks“ mit, löst aber keinen Alarm aus und
+          verschickt keine Mail. Bei „Alarm &amp; Benachrichtigung“ läuft alles über die Alarmregel „Trigger auf einem Client ausgelöst“;
+          „Automatisch beruhigen“ schließt den Alarm nach der Zeit still (ohne Behoben-Mail), 0 lässt ihn offen bis er bestätigt wird.</span>
       </template>
 
       <label v-if="sshType" class="check"><input v-model="edit.sudo" type="checkbox" /> mit sudo ausführen</label>

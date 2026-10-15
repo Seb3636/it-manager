@@ -483,10 +483,12 @@ async def record_event(host_id: int, data: dict) -> dict:
         cr.status, cr.value, cr.output, cr.duration_ms, cr.ts = status, float(count), title, None, now
         db.add(CheckMetric(check_id=cid, host_id=host_id, ts=now, status=status, value=float(count)))
         db.commit()
-        name, cust = check.name, host.customer_id
+        name = check.name
+        notify = cfg.get("notify") is not False  # "nur protokollieren": no alert, no mail
         te_id, hname = te.id, host.name
-    from .alerts import fire_trigger
-    await fire_trigger(host_id, cid, name, hname, sev, title, detail, te_id)
+    if notify:
+        from .alerts import fire_trigger
+        await fire_trigger(host_id, cid, name, hname, sev, title, detail, te_id)
     hub.publish("check", {"host_id": host_id, "check_id": cid, "status": status})
     log.info("Trigger „%s“ auf Host %s ausgelöst: %s", name, host_id, title)
     return {"ok": True, "id": te_id}
