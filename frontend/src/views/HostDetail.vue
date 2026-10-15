@@ -73,6 +73,14 @@ const isWin = computed(() => host.value?.platform === 'windows')
 const disks = computed(() => snap.value.disks || [])
 const diskTotal = computed(() => disks.value.reduce((a, d) => a + (d.total || 0), 0))
 const diskFree = computed(() => disks.value.reduce((a, d) => a + (d.free != null ? d.free : (d.total || 0) - (d.used || 0)), 0))
+// the PowerShell agent turns a one-element list into an object (and an empty one into "") – normalise to an array
+const asArray = v => Array.isArray(v) ? v : (v && typeof v === 'object' ? [v] : [])
+const pdisks = computed(() => asArray(snap.value.pdisks))
+const licenses = computed(() => (snap.value.licenses && typeof snap.value.licenses === 'object') ? snap.value.licenses : null)
+const licenseProducts = computed(() => asArray(licenses.value?.products))
+const hasLicenses = computed(() => !!(licenses.value?.oem_key || licenseProducts.value.length))
+const MEDIA_LABEL = { SSD: 'SSD', HDD: 'HDD', SCM: 'NVMe/SCM' }
+const HEALTH_LABEL = { ok: 'gesund', warn: 'Warnung', crit: 'kritisch' }
 const bootDate = computed(() => snap.value.uptime ? Date.now() - snap.value.uptime * 1000 : null)
 const cpuShort = computed(() => (snap.value.cpu_model || '').replace(/\((R|TM)\)/g, '').replace(/\s+CPU/i, '').replace(/\s+/g, ' ').trim())
 const agentKind = computed(() => snap.value.agent === 'service' ? 'Dienst' : host.value?.transport === 'agent' ? 'Skript' : null)
@@ -466,7 +474,8 @@ const tabs = computed(() => [
           <h2>Dateisysteme</h2>
           <table>
             <tr v-for="d in snap.disks" :key="d.mount">
-              <td><span class="mono">{{ d.mount }}</span><div class="muted small">{{ d.fs }} · {{ bytes(d.used) }} / {{ bytes(d.total) }}</div></td>
+              <td><span class="mono">{{ d.mount }}</span><span v-if="d.label" class="muted"> {{ d.label }}</span>
+                <div class="muted small">{{ d.fs }} · {{ bytes(d.used) }} / {{ bytes(d.total) }}</div></td>
               <td style="width:45%"><Bar :value="d.percent" :warn="80" /></td>
             </tr>
           </table>
@@ -503,6 +512,42 @@ const tabs = computed(() => [
             </td>
           </tr>
         </table></div>
+      </div>
+      <div v-if="pdisks.length" class="card mb">
+        <h2>Physische Datenträger</h2>
+        <div class="table-wrap"><table>
+          <thead><tr><th>Datenträger</th><th>Typ</th><th>Größe</th><th>Zustand</th><th>Laufwerke</th></tr></thead>
+          <tr v-for="(p, i) in pdisks" :key="i">
+            <td><strong>{{ p.model || p.name || 'Datenträger ' + i }}</strong>
+              <div v-if="p.serial" class="muted small mono">S/N {{ p.serial }}</div></td>
+            <td class="nowrap">{{ MEDIA_LABEL[p.media] || p.media || '–' }}<span v-if="p.bus" class="muted small"> · {{ p.bus }}</span></td>
+            <td class="nowrap">{{ bytes(p.size) || '–' }}<span v-if="p.partitions" class="muted small"> · {{ p.partitions }} Part.</span></td>
+            <td class="nowrap">
+              <span v-if="p.health" class="badge" :class="p.health">{{ HEALTH_LABEL[p.health] || p.health }}</span>
+              <span v-else-if="p.status" class="badge" :class="p.status === 'OK' ? 'ok' : 'crit'">{{ p.status === 'OK' ? 'gesund' : p.status }}</span>
+              <span v-else class="muted">–</span>
+            </td>
+            <td class="small"><span v-for="m in p.mounts" :key="m" class="mono" style="margin-right:6px">{{ m }}</span>
+              <span v-if="!p.mounts?.length" class="muted">–</span></td>
+          </tr>
+        </table></div>
+      </div>
+      <div v-if="hasLicenses" class="card mb">
+        <h2>Lizenzschlüssel</h2>
+        <div v-if="licenses.oem_key" class="kv" style="margin-bottom:8px">
+          <span class="k">Windows OEM-Schlüssel (BIOS)</span>
+          <span class="v mono">{{ licenses.oem_key }}</span>
+        </div>
+        <div class="table-wrap" v-if="licenseProducts.length"><table>
+          <thead><tr><th>Produkt</th><th>Schlüssel</th><th>Kanal</th><th>Status</th></tr></thead>
+          <tr v-for="(l, i) in licenseProducts" :key="i">
+            <td>{{ l.name }}<span class="muted small"> · {{ l.kind === 'office' ? 'Office' : 'Windows' }}</span></td>
+            <td class="mono">{{ l.partial ? '•••••-•••••-•••••-•••••-' + l.partial : '–' }}</td>
+            <td>{{ l.channel || '–' }}</td>
+            <td><span class="badge" :class="l.status === 'aktiviert' ? 'ok' : l.status === 'nicht lizenziert' ? 'crit' : ''">{{ l.status || '–' }}</span></td>
+          </tr>
+        </table></div>
+        <p class="muted small" style="margin:6px 0 0">Windows gibt für installierte Produkte nur die letzten 5 Zeichen des Schlüssels preis; der volle OEM-Schlüssel stammt aus dem BIOS.</p>
       </div>
       <ConnectedTo :host-id="host.id" :customer-id="host.customer_id" class="mb" />
       <LinkedDocs :host-id="host.id" class="mb" />

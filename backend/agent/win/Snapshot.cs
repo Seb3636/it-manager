@@ -57,11 +57,12 @@ public static class Snapshot {
         foreach (var pf in Query("SELECT AllocatedBaseSize,CurrentUsage FROM Win32_PageFileUsage")) { swapT += D(pf, "AllocatedBaseSize") * 1048576; swapU += D(pf, "CurrentUsage") * 1048576; }
 
         var disks = new StringBuilder("[");
-        foreach (var d in Query("SELECT DeviceID,FileSystem,Size,FreeSpace FROM Win32_LogicalDisk WHERE DriveType=3")) {
+        foreach (var d in Query("SELECT DeviceID,VolumeName,FileSystem,Size,FreeSpace FROM Win32_LogicalDisk WHERE DriveType=3")) {
             double size = D(d, "Size"), free = D(d, "FreeSpace"); if (size <= 0) continue;
             double used = size - free;
             if (disks.Length > 1) disks.Append(',');
-            disks.Append(new J().S("mount", Str(d, "DeviceID")).S("fs", Str(d, "FileSystem")).N("total", size).N("used", used).N("free", free)
+            disks.Append(new J().S("mount", Str(d, "DeviceID")).S("label", Str(d, "VolumeName")).S("fs", Str(d, "FileSystem"))
+                                .N("total", size).N("used", used).N("free", free)
                                 .N("percent", Math.Round(used / size * 100, 1)).ToString());
         }
         disks.Append(']');
@@ -104,6 +105,8 @@ public static class Snapshot {
         j.Raw("gpus", "[" + string.Join(",", Gpus()) + "]");
         j.S("domain", Str(cs, "Domain")); j.S("manufacturer", Str(cs, "Manufacturer")); j.S("model", Str(cs, "Model"));
         j.Raw("nics", "[" + string.Join(",", Nics()) + "]");
+        j.Raw("pdisks", "[" + string.Join(",", Pdisks()) + "]");
+        j.Raw("licenses", Licenses());
         var id = Identity();
         j.S("serial", id[0]); j.S("board", id[1]); j.S("bios", id[2]); j.S("tz", id[3]);
         j.I("ts", Epoch(DateTime.UtcNow));
@@ -161,6 +164,70 @@ public static class Snapshot {
             }
         } catch {}
         return outl;
+    }
+
+    // physical disks: model, serial, size, bus, SSD/HDD, health and the drive letters that live on each one
+    static List<string> Pdisks() {
+        var outl = new List<string>();
+        var media = new Dictionary<string, int>(); var health = new Dictionary<string, int>();
+        // MediaType (3=HDD, 4=SSD, 5=SCM) and HealthStatus (0=ok, 1=warn, else bad) – Win8/2012+ Storage namespace
+        foreach (var p in Query("SELECT DeviceId,MediaType,HealthStatus FROM MSFT_PhysicalDisk", "root\\Microsoft\\Windows\\Storage")) {
+            string did = Str(p, "DeviceId"); if (did == null) continue;
+            try { media[did] = Convert.ToInt32(p["MediaType"]); } catch {}
+            try { health[did] = Convert.ToInt32(p["HealthStatus"]); } catch {}
+        }
+        foreach (var d in Query("SELECT Index,DeviceID,Model,SerialNumber,Size,InterfaceType,Partitions,Status FROM Win32_DiskDrive")) {
+            string idx = Str(d, "Index");
+            var letters = new List<string>();
+            try {
+                string esc = (Str(d, "DeviceID") ?? "").Replace("\\", "\\\\");
+                foreach (var part in Query("ASSOCIATORS OF {Win32_DiskDrive.DeviceID='" + esc + "'} WHERE AssocClass=Win32_DiskDriveToDiskPartition")) {
+                    string pesc = (Str(part, "DeviceID") ?? "").Replace("\\", "\\\\");
+                    foreach (var ld in Query("ASSOCIATORS OF {Win32_DiskPartition.DeviceID='" + pesc + "'} WHERE AssocClass=Win32_LogicalDiskToPartition")) {
+                        string dev = Str(ld, "DeviceID"); if (!string.IsNullOrEmpty(dev)) letters.Add(dev);
+                    }
+                }
+            } catch {}
+            string mt = null; if (idx != null && media.ContainsKey(idx)) { int m = media[idx]; mt = m == 4 ? "SSD" : m == 3 ? "HDD" : m == 5 ? "SCM" : null; }
+            string hs = null; if (idx != null && health.ContainsKey(idx)) { int h = health[idx]; hs = h == 0 ? "ok" : h == 1 ? "warn" : "crit"; }
+            var sb = new StringBuilder(); foreach (var l in letters) { if (sb.Length > 0) sb.Append(','); sb.Append(Channel.J(l)); }
+            outl.Add(new J().S("name", Clean(Str(d, "Model"))).S("serial", Clean(Str(d, "SerialNumber")))
+                .N("size", D(d, "Size") > 0 ? (double?)D(d, "Size") : null).S("bus", Str(d, "InterfaceType"))
+                .S("media", mt).S("health", hs).S("status", Str(d, "Status"))
+                .I("partitions", (long)D(d, "Partitions")).Raw("mounts", "[" + sb + "]").ToString());
+        }
+        return outl;
+    }
+
+    // license keys in use on this host: the OEM key embedded in the BIOS (full) plus the installed Windows/Office
+    // products with their partial key, channel and activation status (full key is not exposed by Windows for those)
+    static string Licenses() {
+        string oem = null;
+        try { var s = Query("SELECT OA3xOriginalProductKey FROM SoftwareLicensingService").FirstOrDefault();
+              if (s != null) oem = Clean(Str(s, "OA3xOriginalProductKey")); } catch {}
+        var products = new StringBuilder("[");
+        try {
+            foreach (var p in Query("SELECT Name,PartialProductKey,LicenseStatus,ProductKeyChannel,ApplicationID FROM SoftwareLicensingProduct WHERE PartialProductKey IS NOT NULL")) {
+                string app = Str(p, "ApplicationID") ?? "";
+                string kind = app == "55c92734-d682-4d71-983e-d6ec3f16059f" ? "windows"
+                            : app == "0ff1ce15-a989-479d-af46-f275c6370663" ? "office" : null;
+                if (kind == null) continue;  // only Windows and Office, skip background component SKUs
+                int ls = 0; try { ls = Convert.ToInt32(p["LicenseStatus"]); } catch {}
+                if (products.Length > 1) products.Append(',');
+                products.Append(new J().S("name", Str(p, "Name")).S("kind", kind).S("partial", Str(p, "PartialProductKey"))
+                    .S("channel", Str(p, "ProductKeyChannel")).S("status", LicStatus(ls)).ToString());
+            }
+        } catch {}
+        products.Append(']');
+        return new J().S("oem_key", oem).Raw("products", products.ToString()).ToString();
+    }
+
+    static string LicStatus(int s) {
+        switch (s) {
+            case 0: return "nicht lizenziert"; case 1: return "aktiviert"; case 2: return "Testzeitraum";
+            case 3: return "Testzeitraum abgelaufen"; case 4: return "nicht genuine";
+            case 5: return "Benachrichtigung"; case 6: return "verlängerte Frist"; default: return null;
+        }
     }
 
     static string ReadUpdateCache() {

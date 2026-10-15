@@ -18,7 +18,7 @@ import time
 import http.client
 import urllib.request
 
-VERSION = "1.11.0"
+VERSION = "1.12.0"
 IDLE_TIMEOUT = 50  # seconds without any frame from the server -> reconnect
 REAL_FS = {"ext2", "ext3", "ext4", "xfs", "btrfs", "zfs", "vfat", "f2fs", "reiserfs", "jfs", "ntfs", "ntfs3", "exfat", "nfs", "nfs4", "cifs", "fuse.mergerfs"}
 SKIP_NET = ("lo", "veth", "docker", "br-", "virbr", "vnet", "tap", "fwpr", "fwln", "fwbr", "cali", "flannel", "cni")
@@ -182,6 +182,41 @@ def nics():
         out.append({"name": n, "desc": None, "mac": mac.lower(),
                     "up": read(f"{base}/{n}/operstate").strip() == "up", "speed": spd,
                     "ips": ips_by.get(n, []), "gateway": gw_by.get(n), "dhcp": None})
+    return out
+
+
+def pdisks():
+    """Physical disks (model, serial, size, SSD/HDD, mount points) via lsblk."""
+    if not shutil.which("lsblk"):
+        return []
+    try:
+        r = subprocess.run(["lsblk", "-bJ", "-o", "NAME,TYPE,MODEL,SERIAL,SIZE,ROTA,TRAN,MOUNTPOINT"],
+                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=8, universal_newlines=True)
+        data = json.loads(r.stdout or "{}")
+    except Exception:  # noqa: BLE001
+        return []
+
+    def mounts(node):
+        m = [node["mountpoint"]] if node.get("mountpoint") else []
+        for ch in node.get("children") or []:
+            m += mounts(ch)
+        return m
+
+    out = []
+    for d in data.get("blockdevices") or []:
+        name = d.get("name") or ""
+        if d.get("type") != "disk" or name.startswith(("loop", "ram", "sr", "zram", "fd")):
+            continue
+        rota = d.get("rota")
+        media = "HDD" if rota in (True, 1, "1") else ("SSD" if rota in (False, 0, "0") else None)
+        try:
+            size = int(d.get("size"))
+        except (TypeError, ValueError):
+            size = None
+        out.append({"name": "/dev/" + name, "model": (d.get("model") or "").strip() or None,
+                    "serial": (d.get("serial") or "").strip() or None, "size": size, "media": media,
+                    "bus": (d.get("tran") or "").upper() or None, "health": None, "status": None,
+                    "partitions": len(d.get("children") or []), "mounts": [m for m in mounts(d) if m]})
     return out
 
 
@@ -658,6 +693,7 @@ class Sampler:
             "users": users, "last_user": last, "gpus": gpus(),
             "updates": with_release_dates(updates(), background=self.background),
             "nics": nics(),
+            "pdisks": pdisks(),
             **identity(),
             "ts": now,
         }

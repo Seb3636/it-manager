@@ -10,7 +10,7 @@
 param([switch]$Once, [string]$Config, [switch]$ScanUpdates, [switch]$InstallUpdates, [switch]$SecurityOnly,
       [string]$Enroll, [string]$Token, [switch]$Insecure, [switch]$RestartAgent)
 
-$VERSION = "1.10.0"
+$VERSION = "1.11.0"
 $ErrorActionPreference = "SilentlyContinue"
 $ProgressPreference = "SilentlyContinue"
 try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}
@@ -223,6 +223,52 @@ function Get-Nics {
   return @($out)
 }
 
+function Get-Pdisks {
+  # physical disks: model, serial, size, bus, SSD/HDD, health and the drive letters on each one
+  $bad = @('', 'To be filled by O.E.M.', 'Default string', 'None', 'System Serial Number', 'Not Specified', 'Unknown')
+  $cl = { param($v) $v = "$v".Trim(); if ($bad -contains $v) { $null } else { $v } }
+  $media = @{}; $health = @{}
+  try {
+    foreach ($p in (Get-CimInstance -Namespace root/Microsoft/Windows/Storage -ClassName MSFT_PhysicalDisk -OperationTimeoutSec 20)) {
+      $media["$($p.DeviceId)"] = [int]$p.MediaType; $health["$($p.DeviceId)"] = [int]$p.HealthStatus
+    }
+  } catch { }
+  return @(foreach ($d in (Get-CimInstance Win32_DiskDrive -OperationTimeoutSec 20)) {
+    $idx = "$($d.Index)"; $letters = @()
+    try {
+      foreach ($part in (Get-CimAssociatedInstance $d -ResultClassName Win32_DiskPartition -ErrorAction SilentlyContinue)) {
+        foreach ($ld in (Get-CimAssociatedInstance $part -ResultClassName Win32_LogicalDisk -ErrorAction SilentlyContinue)) {
+          if ($ld.DeviceID) { $letters += $ld.DeviceID }
+        }
+      }
+    } catch { }
+    $mt = $null; if ($media.ContainsKey($idx)) { $m = $media[$idx]; $mt = if ($m -eq 4) { 'SSD' } elseif ($m -eq 3) { 'HDD' } elseif ($m -eq 5) { 'SCM' } else { $null } }
+    $hs = $null; if ($health.ContainsKey($idx)) { $h = $health[$idx]; $hs = if ($h -eq 0) { 'ok' } elseif ($h -eq 1) { 'warn' } else { 'crit' } }
+    @{ name = (& $cl $d.Model); serial = (& $cl $d.SerialNumber); size = $(if ($d.Size) { [double]$d.Size } else { $null })
+       bus = "$($d.InterfaceType)"; media = $mt; health = $hs; status = "$($d.Status)"; partitions = [int]$d.Partitions
+       mounts = @($letters) }
+  })
+}
+
+function Lic-Status($s) { switch ([int]$s) { 0 { 'nicht lizenziert' } 1 { 'aktiviert' } 2 { 'Testzeitraum' } 3 { 'Testzeitraum abgelaufen' } 4 { 'nicht genuine' } 5 { 'Benachrichtigung' } 6 { 'verlängerte Frist' } default { $null } } }
+
+function Get-Licenses {
+  # license keys in use: the OEM key embedded in the BIOS (full) plus installed Windows/Office products (partial key,
+  # channel and activation status – Windows does not expose the full key for those)
+  $bad = @('', 'None', 'Unknown')
+  $oem = $null
+  try { $s = Get-CimInstance SoftwareLicensingService -OperationTimeoutSec 20; $k = "$($s.OA3xOriginalProductKey)".Trim(); if ($bad -notcontains $k) { $oem = $k } } catch { }
+  $apps = @{ '55c92734-d682-4d71-983e-d6ec3f16059f' = 'windows'; '0ff1ce15-a989-479d-af46-f275c6370663' = 'office' }
+  $prods = @(try {
+    foreach ($p in (Get-CimInstance SoftwareLicensingProduct -OperationTimeoutSec 30 -Filter "PartialProductKey IS NOT NULL")) {
+      $kind = $apps["$($p.ApplicationID)"]
+      if (-not $kind) { continue }
+      @{ name = "$($p.Name)"; kind = $kind; partial = "$($p.PartialProductKey)"; channel = "$($p.ProductKeyChannel)"; status = (Lic-Status $p.LicenseStatus) }
+    }
+  } catch { })
+  @{ oem_key = $oem; products = @($prods) }
+}
+
 function Get-Snapshot($prevNet) {
   $os = Get-CimInstance Win32_OperatingSystem -OperationTimeoutSec 20
   $cs = Get-CimInstance Win32_ComputerSystem -OperationTimeoutSec 20
@@ -236,7 +282,7 @@ function Get-Snapshot($prevNet) {
   $disks = @(foreach ($d in (Get-CimInstance Win32_LogicalDisk -OperationTimeoutSec 20 -Filter "DriveType=3")) {
     if ($d.Size -gt 0) {
       $used = [double]$d.Size - [double]$d.FreeSpace
-      @{ mount = $d.DeviceID; fs = $d.FileSystem; total = [double]$d.Size; used = $used; free = [double]$d.FreeSpace
+      @{ mount = $d.DeviceID; label = "$($d.VolumeName)"; fs = $d.FileSystem; total = [double]$d.Size; used = $used; free = [double]$d.FreeSpace
          percent = [math]::Round($used / $d.Size * 100, 1) }
     }
   })
@@ -264,6 +310,8 @@ function Get-Snapshot($prevNet) {
     users = $u.users; last_user = $u.last; gpus = $gpus
     domain = $cs.Domain; manufacturer = $cs.Manufacturer; model = $cs.Model
     nics = @(try { Get-Nics } catch { })
+    pdisks = @(try { Get-Pdisks } catch { })
+    licenses = (try { Get-Licenses } catch { $null })
     ts = (Get-Epoch (Get-Date))
   }
   foreach ($kv in (Get-Identity).GetEnumerator()) { $snap[$kv.Key] = $kv.Value }
