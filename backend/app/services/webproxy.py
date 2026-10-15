@@ -140,11 +140,32 @@ def _friendly(err: str | None, host: str) -> str:
     return err or f"„{host}“ ist vom gewählten Client nicht erreichbar."
 
 
-async def preflight(s: "Session") -> None:
-    """Test that the vantage client can reach the target; raise ProxyError with a clear reason if not."""
-    ok, err = await probe.tcp_check(s.host_id, s.host, s.port)
-    if not ok:
-        raise ProxyError(_friendly(err, s.host))
+async def open_reachable(customer_id: int, preferred: int | None, url: str, user: str | None):
+    """Create a session on a client that can actually reach the target. Tries the preferred/default client first,
+    then falls back to the customer's other online clients (so a vantage point that can't resolve the name does not
+    make the whole thing fail). Raises ProxyError with a clear reason if none can reach it."""
+    scheme, host, port, _ = _parse(url)  # validate early
+    candidates: list[int] = []
+    if preferred:
+        candidates.append(preferred)
+    for c in clients_for(customer_id):
+        if c["online"] and c["id"] not in candidates:
+            candidates.append(c["id"])
+    if not candidates:
+        raise ProxyError("Kein online Client für diesen Kunden verfügbar.")
+    last_err = None
+    for hid in candidates:
+        if not probe_connected(hid):
+            continue
+        try:
+            ok, err = await probe.tcp_check(hid, host, port)
+        except Exception as e:  # noqa: BLE001
+            last_err = str(e)
+            continue
+        if ok:
+            return create(customer_id, hid, url, user), (hid != (preferred or candidates[0]))
+        last_err = err
+    raise ProxyError(_friendly(last_err, host))
 
 
 async def close(sid: str) -> None:

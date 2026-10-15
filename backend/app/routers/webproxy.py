@@ -65,20 +65,19 @@ def clients(customer_id: int, request: Request, db: Session = Depends(get_db), u
 async def open_session(data: OpenIn, request: Request, db: Session = Depends(get_db), user=Depends(require("operator"))):
     _check_customer(db, request, user, data.customer_id)
     host_id = data.host_id or webproxy.default_client(data.customer_id)
-    if not host_id:
-        raise HTTPException(400, "Kein Client ausgewählt und kein Standard-Client hinterlegt")
-    h = _check_client(db, data.customer_id, host_id)
+    if host_id:
+        h = db.get(Host, host_id)
+        if not h or h.customer_id != data.customer_id or (h.transport or "ssh") != "agent" or h.monitor_only:
+            host_id = None  # ignore an unusable preferred client; fall back to the customer's other clients
     try:
-        s = webproxy.create(data.customer_id, host_id, data.url, getattr(user, "username", None))
+        s, fell_back = await webproxy.open_reachable(data.customer_id, host_id, data.url,
+                                                     getattr(user, "username", None))
     except webproxy.ProxyError as e:
-        raise HTTPException(400, str(e)) from e
-    try:
-        await webproxy.preflight(s)
-    except webproxy.ProxyError as e:
-        await webproxy.close(s.sid)
         raise HTTPException(502, str(e)) from e
-    audit(user, "webproxy_open", f"{h.name} → {s.host}:{s.port}", detail=f"Kunde {data.customer_id}")
-    return {"sid": s.sid, "entry": s.entry, "origin": s.origin, "host_id": host_id, "client_name": h.name,
+    used = db.get(Host, s.host_id)
+    audit(user, "webproxy_open", f"{used.name} → {s.host}:{s.port}", detail=f"Kunde {data.customer_id}")
+    return {"sid": s.sid, "entry": s.entry, "origin": s.origin, "host_id": s.host_id,
+            "client_name": used.name if used else None, "fell_back": fell_back,
             "clients": webproxy.clients_for(data.customer_id)}
 
 

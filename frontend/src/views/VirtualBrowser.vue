@@ -41,6 +41,7 @@ async function openSession() {
     sid.value = r.sid; entry.value = r.entry; origin.value = r.origin
     clients.value = r.clients; clientId.value = r.host_id
     address.value = url.value
+    if (r.fell_back) toast(`Über „${r.client_name}" geöffnet – der gewählte Client konnte das Ziel nicht erreichen.`, 'info', 7000)
   } catch (e) { err.value = e.message } finally { busy.value = false }
 }
 
