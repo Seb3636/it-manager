@@ -441,35 +441,55 @@ const tabs = computed(() => [
       </div>
 
       <div class="card mb">
-          <h2>Geräteinformationen</h2>
-          <div class="info-grid">
-            <div class="kv"><span class="k">Status</span><span class="v"><span class="badge" :class="host.status">{{ host.status }}</span></span></div>
-            <div class="kv"><span class="k">IP-Adresse</span><span class="v mono">{{ host.address }}</span></div>
-            <div class="kv"><span class="k">Hostname</span><span class="v">{{ snap.hostname || '–' }}</span></div>
-            <div v-if="snap.domain" class="kv"><span class="k">{{ isWin ? 'Domäne / Gruppe' : 'Domäne' }}</span><span class="v">{{ snap.domain }}</span></div>
-            <div class="kv"><span class="k">Betriebssystem</span><span class="v">{{ snap.os || '–' }}</span></div>
-            <div class="kv"><span class="k">{{ isWin ? 'Build' : 'Kernel' }}</span><span class="v">{{ snap.kernel }} ({{ snap.arch }})</span></div>
-            <div v-if="snap.tz" class="kv"><span class="k">Zeitzone</span><span class="v">{{ snap.tz }}</span></div>
-            <div class="kv"><span class="k">CPU</span><span class="v" :title="snap.cpu_model">{{ cpuShort || '–' }}</span></div>
-            <div v-if="snap.manufacturer || snap.model" class="kv"><span class="k">Gerät</span><span class="v">{{ [snap.manufacturer, snap.model].filter(Boolean).join(' · ') }}</span></div>
-            <div v-if="snap.serial" class="kv"><span class="k">Seriennummer</span><span class="v mono">{{ snap.serial }}</span></div>
-            <div v-if="snap.bios" class="kv"><span class="k">BIOS</span><span class="v">{{ snap.bios }}</span></div>
-            <div v-if="bootDate" class="kv"><span class="k">Systemstart</span><span class="v">{{ dt(bootDate) }}</span></div>
-            <div class="kv"><span class="k">Benutzer</span><span class="v" :title="usersLine">{{ usersLine }}</span></div>
-            <div class="kv"><span class="k">Monitoring</span><span class="v">{{ host.monitor_mode === 'agent' ? 'Agent' : host.monitor_mode === 'ssh' ? 'SSH-Polling' : 'kein Monitoring' }}{{ agentKind ? ` (${agentKind})` : '' }}</span></div>
-            <div v-if="host.agent_version" class="kv"><span class="k">Agent-Version</span><span class="v mono">{{ host.agent_version }}</span></div>
-            <div class="kv"><span class="k">Zuletzt gesehen</span><span class="v">{{ ago(host.last_seen) }}</span></div>
-            <div v-if="host.created" class="kv"><span class="k">Registriert am</span><span class="v">{{ dt(host.created) }}</span></div>
-            <div class="kv"><span class="k">Updates</span><span class="v">
-              <template v-if="snap.updates?.count"><span class="badge warn">{{ snap.updates.count }} ausstehend</span>
-                <span v-if="snap.updates?.security" class="badge crit">{{ snap.updates.security }} Security</span>
-                <span v-if="snap.updates?.reboot_required" class="badge crit">Neustart</span></template>
-              <span v-else class="muted">keine</span></span></div>
-            <div class="kv"><span class="k">{{ isWin ? 'Gestoppte Dienste' : 'Fehlgeschl. Dienste' }}</span><span class="v">
-              <template v-if="snap.failed_units?.length"><span v-for="u in snap.failed_units" :key="u" class="badge crit">{{ u }}</span></template>
-              <span v-else class="muted">keine</span></span></div>
-            <div v-if="host.description" class="kv"><span class="k">Beschreibung</span><span class="v">{{ host.description }}</span></div>
-          </div>
+        <h2>Geräteinformationen</h2>
+        <div class="info-sections">
+          <section>
+            <h3>System</h3>
+            <div class="info-grid">
+              <div class="kv"><span class="k">Status</span><span class="v"><span class="badge" :class="host.status">{{ host.status }}</span></span></div>
+              <div class="kv"><span class="k">Betriebssystem</span><span class="v">{{ snap.os || '–' }}</span></div>
+              <div class="kv"><span class="k">{{ isWin ? 'Build' : 'Kernel' }}</span><span class="v">{{ snap.kernel }} ({{ snap.arch }})</span></div>
+              <div v-if="bootDate" class="kv"><span class="k">Systemstart</span><span class="v">{{ dt(bootDate) }}</span></div>
+              <div v-if="snap.tz" class="kv"><span class="k">Zeitzone</span><span class="v">{{ snap.tz }}</span></div>
+              <div class="kv"><span class="k">Zuletzt gesehen</span><span class="v">{{ ago(host.last_seen) }}</span></div>
+            </div>
+          </section>
+          <section>
+            <h3>Hardware</h3>
+            <div class="info-grid">
+              <div v-if="snap.manufacturer || snap.model" class="kv"><span class="k">Gerät</span><span class="v">{{ [snap.manufacturer, snap.model].filter(Boolean).join(' · ') }}</span></div>
+              <div class="kv"><span class="k">CPU</span><span class="v" :title="snap.cpu_model">{{ cpuShort || '–' }}</span></div>
+              <div v-if="snap.serial" class="kv"><span class="k">Seriennummer</span><span class="v mono">{{ snap.serial }}</span></div>
+              <div v-if="snap.bios" class="kv"><span class="k">BIOS</span><span class="v">{{ snap.bios }}</span></div>
+            </div>
+          </section>
+          <section>
+            <h3>Netzwerk &amp; Identität</h3>
+            <div class="info-grid">
+              <div class="kv"><span class="k">IP-Adresse</span><span class="v mono">{{ host.address }}</span></div>
+              <div class="kv"><span class="k">Hostname</span><span class="v">{{ snap.hostname || '–' }}</span></div>
+              <div v-if="snap.domain" class="kv"><span class="k">{{ isWin ? 'Domäne / Gruppe' : 'Domäne' }}</span><span class="v">{{ snap.domain }}</span></div>
+              <div class="kv"><span class="k">Angemeldete Benutzer</span><span class="v" :title="usersLine">{{ usersLine }}</span></div>
+            </div>
+          </section>
+          <section>
+            <h3>Monitoring &amp; Wartung</h3>
+            <div class="info-grid">
+              <div class="kv"><span class="k">Monitoring</span><span class="v">{{ host.monitor_mode === 'agent' ? 'Agent' : host.monitor_mode === 'ssh' ? 'SSH-Polling' : 'kein Monitoring' }}{{ agentKind ? ` (${agentKind})` : '' }}</span></div>
+              <div v-if="host.agent_version" class="kv"><span class="k">Agent-Version</span><span class="v mono">{{ host.agent_version }}</span></div>
+              <div v-if="host.created" class="kv"><span class="k">Registriert am</span><span class="v">{{ dt(host.created) }}</span></div>
+              <div class="kv"><span class="k">Updates</span><span class="v">
+                <template v-if="snap.updates?.count"><span class="badge warn">{{ snap.updates.count }} ausstehend</span>
+                  <span v-if="snap.updates?.security" class="badge crit">{{ snap.updates.security }} Security</span>
+                  <span v-if="snap.updates?.reboot_required" class="badge crit">Neustart</span></template>
+                <span v-else class="muted">keine</span></span></div>
+              <div class="kv"><span class="k">{{ isWin ? 'Gestoppte Dienste' : 'Fehlgeschl. Dienste' }}</span><span class="v">
+                <template v-if="snap.failed_units?.length"><span v-for="u in snap.failed_units" :key="u" class="badge crit">{{ u }}</span></template>
+                <span v-else class="muted">keine</span></span></div>
+              <div v-if="host.description" class="kv wide"><span class="k">Beschreibung</span><span class="v">{{ host.description }}</span></div>
+            </div>
+          </section>
+        </div>
         </div>
       <div class="card mb">
         <h2>Dateisysteme</h2>
@@ -993,8 +1013,11 @@ const tabs = computed(() => [
 .ov-tile .t-label { font-size: 11px; letter-spacing: .03em; text-transform: uppercase; color: var(--muted); }
 .ov-tile .t-value { font-size: 15px; font-weight: 600; margin-top: 3px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ov-tile .t-sub { font-size: 12px; color: var(--muted); margin-top: 1px; min-height: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.info-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 0 28px; }
-.info-grid .kv { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; padding: 6px 0; border-bottom: 1px solid var(--border); font-size: 13px; }
-.info-grid .kv .k { color: var(--muted); white-space: nowrap; }
-.info-grid .kv .v { text-align: right; overflow-wrap: anywhere; display: flex; gap: 4px; flex-wrap: wrap; justify-content: flex-end; }
+.info-sections { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 18px 32px; }
+.info-sections section h3 { margin: 0 0 8px; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); border-bottom: 1px solid var(--border); padding-bottom: 5px; }
+.info-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 10px 20px; }
+.info-grid .kv { display: flex; flex-direction: column; gap: 2px; font-size: 13px; min-width: 0; }
+.info-grid .kv.wide { grid-column: 1 / -1; }
+.info-grid .kv .k { color: var(--muted); font-size: 11px; white-space: nowrap; }
+.info-grid .kv .v { font-weight: 500; overflow-wrap: anywhere; display: flex; gap: 4px; flex-wrap: wrap; }
 </style>
