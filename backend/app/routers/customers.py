@@ -19,10 +19,12 @@ class CustomerIn(BaseModel):
     color: str | None = None
     notes: str | None = None
     own: bool = False
+    proxy_client_id: int | None = None
 
 
 def customer_dict(c: Customer, counts: dict | None = None) -> dict:
     return {"id": c.id, "name": c.name, "short": c.short, "color": c.color, "notes": c.notes, "own": c.own,
+            "proxy_client_id": c.proxy_client_id,
             **({"counts": counts} if counts is not None else {})}
 
 
@@ -93,6 +95,11 @@ def update_customer(cid: int, data: CustomerIn, db: Session = Depends(get_db), u
     if not c:
         raise HTTPException(404)
     _validate(db, data, cid)
+    if data.proxy_client_id is not None:
+        from ..models import Host
+        h = db.get(Host, data.proxy_client_id)
+        if not h or h.customer_id != cid:
+            raise HTTPException(400, "Standard-Client gehört nicht zu diesem Kunden")
     for k, v in data.model_dump().items():
         setattr(c, k, v)
     _single_own(db, c)

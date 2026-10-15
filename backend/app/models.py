@@ -36,6 +36,7 @@ class Customer(Base):
     color: Mapped[str | None] = mapped_column(String(16))
     notes: Mapped[str | None] = mapped_column(Text)
     own: Mapped[bool] = mapped_column(Boolean, default=False)  # own company: default for new objects
+    proxy_client_id: Mapped[int | None] = mapped_column(ForeignKey("hosts.id", ondelete="SET NULL"))  # default client (vantage point) for the virtual browser
     created: Mapped[datetime] = mapped_column(TS(), default=utcnow)
 
 

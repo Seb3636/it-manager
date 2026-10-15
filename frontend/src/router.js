@@ -12,6 +12,7 @@ const routes = [
   { path: '/hosts/:id', component: () => import('./views/HostDetail.vue'), props: true },
   { path: '/discovery', component: () => import('./views/Discovery.vue') },
   { path: '/network', component: () => import('./views/NetworkDevices.vue') },
+  { path: '/webproxy', component: () => import('./views/VirtualBrowser.vue') },
   { path: '/network/:id', component: () => import('./views/DeviceDetail.vue'), props: true },
   { path: '/switches', redirect: '/network' },
   { path: '/switches/:id', redirect: to => `/network/${to.params.id}` },

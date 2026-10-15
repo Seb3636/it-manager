@@ -23,7 +23,15 @@ function open(c) {
   setCustomer(c.id)
   router.push('/')
 }
-function openEdit(c) { edit.value = c ? { ...c } : { name: '', short: '', color: '', notes: '', own: !customers.value.length } }
+const proxyHosts = ref([])
+async function openEdit(c) {
+  edit.value = c ? { ...c } : { name: '', short: '', color: '', notes: '', own: !customers.value.length }
+  proxyHosts.value = []
+  if (c?.id) {
+    const hosts = await get('/hosts', { allCustomers: true }).catch(() => [])
+    proxyHosts.value = hosts.filter(h => h.customer_id === c.id && h.transport === 'agent' && !h.monitor_only)
+  }
+}
 async function save() {
   const c = edit.value
   c.id ? await put(`/customers/${c.id}`, c) : await post('/customers', c)
@@ -128,6 +136,13 @@ async function doAssign() {
         <div class="row"><button v-for="col in COLORS" :key="col" type="button" class="swatch" :class="{ on: (edit.color || '') === col }"
           :style="{ background: col || 'transparent' }" :title="col || 'keine'" @click="edit.color = col">{{ col ? '' : '–' }}</button></div></div>
       <label class="field"><span>Notizen</span><textarea v-model="edit.notes" rows="3" placeholder="Ansprechpartner, Adresse, Vertrag …"></textarea></label>
+      <label v-if="edit.id" class="field"><span>Standard-Client für den virtuellen Browser</span>
+        <select v-model="edit.proxy_client_id">
+          <option :value="null">– keiner –</option>
+          <option v-for="h in proxyHosts" :key="h.id" :value="h.id">{{ h.name }}</option>
+        </select>
+        <small class="muted">Netz-Standpunkt, über dessen Agent Geräte-Weboberflächen dieses Kunden geöffnet werden.</small>
+      </label>
       <label class="check"><input v-model="edit.own" type="checkbox" /> Eigene Firma (Standard für neue Objekte, wenn oben „Alle Kunden“ gewählt ist)</label>
     </form>
     <template #foot><button @click="edit = null">Abbrechen</button><button class="primary" @click="save">Speichern</button></template>

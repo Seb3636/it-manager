@@ -67,6 +67,7 @@ const NAV = [
   { section: 'Infrastruktur' },
   { to: '/hosts', label: 'Hosts', ico: '▤', module: 'hosts' },
   { to: '/network', label: 'Netzwerkgeräte', ico: '⇄', module: 'network' },
+  { to: '/webproxy', label: 'Virtueller Browser', ico: '◱', role: 'operator', module: 'network' },
   { to: '/certificates', label: 'Zertifikate', ico: '⛨', module: 'certificates' },
   { to: '/discovery', label: 'Netzwerk-Scan', ico: '⌕', role: 'admin' },
   { section: 'Überwachung' },
@@ -88,7 +89,7 @@ const NAV = [
 ]
 // hidden modules and missing roles remove items; a section without visible items disappears too
 // users limited to customers only get the customer-specific pages
-const SCOPED = ['/', '/customers', '/documents', '/hosts', '/network', '/certificates', '/alerts', '/docs']
+const SCOPED = ['/', '/customers', '/documents', '/hosts', '/network', '/webproxy', '/certificates', '/alerts', '/docs']
 const nav = computed(() => {
   const items = NAV.filter(n => n.section || ((!n.module || !(branding.hidden_modules || []).includes(n.module)) && (!n.role || can(n.role))
     && (!restricted() || SCOPED.includes(n.to))))

@@ -56,6 +56,8 @@ def start():
     from .services import checks
     scheduler.add_job(checks.run_due, "interval", seconds=15, id="host-checks")
     scheduler.add_job(checks.cool_triggers, "interval", seconds=60, id="trigger-cooldown")
+    from .services import webproxy
+    scheduler.add_job(webproxy.sweep, "interval", minutes=5, id="webproxy-sweep")
     from .services import hyperv
     scheduler.add_job(hyperv.poll_all, "interval", seconds=20, id="hyperv-poll", max_instances=1, coalesce=True)
     scheduler.add_job(checks.prune, "cron", hour=4, minute=40, id="host-checks-prune")
