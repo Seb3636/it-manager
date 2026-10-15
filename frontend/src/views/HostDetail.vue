@@ -1,7 +1,7 @@
 <script setup>
 import Tag from '../components/Tag.vue'
 import RefreshButton from '../components/RefreshButton.vue'
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, h, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { del, get, post, put } from '../api'
 import Activity from '../components/Activity.vue'
@@ -83,6 +83,26 @@ const licenseProducts = computed(() => asArray(licenses.value?.products))
 const hasLicenses = computed(() => !!(licenses.value?.oem_key || licenseProducts.value.length))
 const MEDIA_LABEL = { SSD: 'SSD', HDD: 'HDD', SCM: 'NVMe/SCM' }
 const HEALTH_LABEL = { ok: 'gesund', warn: 'Warnung', crit: 'kritisch' }
+
+// small inline icons (feather/lucide style) for the host-page section and card headings
+const ICONS = {
+  info: [['circle', { cx: 12, cy: 12, r: 9 }], ['path', { d: 'M12 11v5M12 8h.01' }]],
+  system: [['rect', { x: 3, y: 4, width: 18, height: 12, rx: 2 }], ['path', { d: 'M8 20h8M12 16v4' }]],
+  hardware: [['rect', { x: 6, y: 6, width: 12, height: 12, rx: 1.5 }], ['rect', { x: 9.5, y: 9.5, width: 5, height: 5, rx: 0.5 }],
+    ['path', { d: 'M9 3v3M15 3v3M9 18v3M15 18v3M3 9h3M3 15h3M18 9h3M18 15h3' }]],
+  identity: [['circle', { cx: 12, cy: 12, r: 9 }], ['path', { d: 'M3 12h18M12 3a15 15 0 0 1 0 18M12 3a15 15 0 0 0 0 18' }]],
+  monitoring: [['path', { d: 'M3 12h4l3 8 4-16 3 8h4' }]],
+  filesystem: [['ellipse', { cx: 12, cy: 6, rx: 8, ry: 3 }], ['path', { d: 'M4 6v6c0 1.7 3.6 3 8 3s8-1.3 8-3V6M4 12v6c0 1.7 3.6 3 8 3s8-1.3 8-3v-6' }]],
+  disk: [['rect', { x: 2, y: 6, width: 20, height: 12, rx: 2 }], ['circle', { cx: 7, cy: 12, r: 1.3 }], ['path', { d: 'M11 12h7' }]],
+  adapter: [['rect', { x: 3, y: 9, width: 18, height: 10, rx: 2 }], ['path', { d: 'M7 9V6M12 9V6M17 9V6M8 14h.01M12 14h.01M16 14h.01' }]],
+  netdrive: [['path', { d: 'M9 17H7A5 5 0 0 1 7 7h2M15 7h2a5 5 0 0 1 0 10h-2M8 12h8' }]],
+  share: [['circle', { cx: 18, cy: 5, r: 2.5 }], ['circle', { cx: 6, cy: 12, r: 2.5 }], ['circle', { cx: 18, cy: 19, r: 2.5 }],
+    ['path', { d: 'M8.1 10.7 15.9 6.3M8.1 13.3 15.9 17.7' }]],
+  key: [['circle', { cx: 8, cy: 15, r: 4 }], ['path', { d: 'M10.8 12.2 20 3M16 7l3 3' }]],
+}
+const Icon = (p) => h('svg', { viewBox: '0 0 24 24', width: 16, height: 16, fill: 'none', stroke: 'currentColor',
+  'stroke-width': 1.8, 'stroke-linecap': 'round', 'stroke-linejoin': 'round', class: 'hicon' },
+  (ICONS[p.name] || []).map(([t, a]) => h(t, a)))
 const bootDate = computed(() => snap.value.uptime ? Date.now() - snap.value.uptime * 1000 : null)
 const cpuShort = computed(() => (snap.value.cpu_model || '').replace(/\((R|TM)\)/g, '').replace(/\s+CPU/i, '').replace(/\s+/g, ' ').trim())
 const agentKind = computed(() => snap.value.agent === 'service' ? 'Dienst' : host.value?.transport === 'agent' ? 'Skript' : null)
@@ -441,10 +461,10 @@ const tabs = computed(() => [
       </div>
 
       <div class="card mb">
-        <h2>Geräteinformationen</h2>
+        <h2><Icon name="info" />Geräteinformationen</h2>
         <div class="info-sections">
           <section>
-            <h3>System</h3>
+            <h3><Icon name="system" />System</h3>
             <div class="info-grid">
               <div class="kv"><span class="k">Status</span><span class="v"><span class="badge" :class="host.status">{{ host.status }}</span></span></div>
               <div class="kv"><span class="k">Betriebssystem</span><span class="v">{{ snap.os || '–' }}</span></div>
@@ -455,7 +475,7 @@ const tabs = computed(() => [
             </div>
           </section>
           <section>
-            <h3>Hardware</h3>
+            <h3><Icon name="hardware" />Hardware</h3>
             <div class="info-grid">
               <div v-if="snap.manufacturer || snap.model" class="kv"><span class="k">Gerät</span><span class="v">{{ [snap.manufacturer, snap.model].filter(Boolean).join(' · ') }}</span></div>
               <div class="kv"><span class="k">CPU</span><span class="v" :title="snap.cpu_model">{{ cpuShort || '–' }}</span></div>
@@ -464,7 +484,7 @@ const tabs = computed(() => [
             </div>
           </section>
           <section>
-            <h3>Netzwerk &amp; Identität</h3>
+            <h3><Icon name="identity" />Netzwerk &amp; Identität</h3>
             <div class="info-grid">
               <div class="kv"><span class="k">IP-Adresse</span><span class="v mono">{{ host.address }}</span></div>
               <div class="kv"><span class="k">Hostname</span><span class="v">{{ snap.hostname || '–' }}</span></div>
@@ -473,7 +493,7 @@ const tabs = computed(() => [
             </div>
           </section>
           <section>
-            <h3>Monitoring &amp; Wartung</h3>
+            <h3><Icon name="monitoring" />Monitoring &amp; Wartung</h3>
             <div class="info-grid">
               <div class="kv"><span class="k">Monitoring</span><span class="v">{{ host.monitor_mode === 'agent' ? 'Agent' : host.monitor_mode === 'ssh' ? 'SSH-Polling' : 'kein Monitoring' }}{{ agentKind ? ` (${agentKind})` : '' }}</span></div>
               <div v-if="host.agent_version" class="kv"><span class="k">Agent-Version</span><span class="v mono">{{ host.agent_version }}</span></div>
@@ -492,7 +512,7 @@ const tabs = computed(() => [
         </div>
         </div>
       <div class="card mb">
-        <h2>Dateisysteme</h2>
+        <h2><Icon name="filesystem" />Dateisysteme</h2>
         <table>
           <tr v-for="d in snap.disks" :key="d.mount">
             <td><span class="mono">{{ d.mount }}</span><span v-if="d.label" class="muted"> {{ d.label }}</span>
@@ -502,7 +522,7 @@ const tabs = computed(() => [
         </table>
       </div>
       <div v-if="pdisks.length" class="card mb">
-        <h2>Physische Datenträger</h2>
+        <h2><Icon name="disk" />Physische Datenträger</h2>
         <div class="table-wrap"><table>
           <thead><tr><th>Datenträger</th><th>Typ</th><th>Größe</th><th>Zustand</th><th>Laufwerke</th></tr></thead>
           <tr v-for="(p, i) in pdisks" :key="i">
@@ -521,7 +541,7 @@ const tabs = computed(() => [
         </table></div>
       </div>
       <div v-if="nics.length" class="card mb">
-        <div class="row between mb"><h2 style="margin:0">Netzwerkadapter</h2>
+        <div class="row between mb"><h2 style="margin:0"><Icon name="adapter" />Netzwerkadapter</h2>
           <span class="muted small">Switch-Port automatisch über die MAC-Tabelle der überwachten Switches</span></div>
         <div class="table-wrap"><table>
           <thead><tr><th>Adapter</th><th>Status</th><th>IP-Adressen</th><th>Switch-Port</th></tr></thead>
@@ -553,7 +573,7 @@ const tabs = computed(() => [
         </table></div>
       </div>
       <div v-if="netdrives.length" class="card mb">
-        <h2>Netzwerklaufwerke</h2>
+        <h2><Icon name="netdrive" />Netzwerklaufwerke</h2>
         <div class="table-wrap"><table>
           <thead><tr><th>Laufwerk</th><th>Verbunden mit</th><th>Typ</th><th v-if="isWin">Benutzer</th></tr></thead>
           <tr v-for="(d, i) in netdrives" :key="i">
@@ -565,7 +585,7 @@ const tabs = computed(() => [
         </table></div>
       </div>
       <div v-if="shares.length" class="card mb">
-        <h2>Netzwerkfreigaben</h2>
+        <h2><Icon name="share" />Netzwerkfreigaben</h2>
         <div class="table-wrap"><table>
           <thead><tr><th>Freigabe</th><th>Pfad</th><th>Beschreibung</th></tr></thead>
           <tr v-for="(s, i) in shares" :key="i">
@@ -576,7 +596,7 @@ const tabs = computed(() => [
         </table></div>
       </div>
       <div v-if="hasLicenses" class="card mb">
-        <h2>Lizenzschlüssel</h2>
+        <h2><Icon name="key" />Lizenzschlüssel</h2>
         <div v-if="licenses.oem_key" class="kv" style="margin-bottom:8px">
           <span class="k">Windows OEM-Schlüssel (BIOS)</span>
           <span class="v mono">{{ licenses.oem_key }}</span>
@@ -1013,6 +1033,8 @@ const tabs = computed(() => [
 .ov-tile .t-label { font-size: 11px; letter-spacing: .03em; text-transform: uppercase; color: var(--muted); }
 .ov-tile .t-value { font-size: 15px; font-weight: 600; margin-top: 3px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ov-tile .t-sub { font-size: 12px; color: var(--muted); margin-top: 1px; min-height: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hicon { color: var(--accent); margin-right: 7px; vertical-align: -3px; flex: none; }
+h3 .hicon { vertical-align: -2px; opacity: .9; }
 .info-sections { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 18px 32px; }
 .info-sections section h3 { margin: 0 0 8px; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); border-bottom: 1px solid var(--border); padding-bottom: 5px; }
 .info-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 10px 20px; }
