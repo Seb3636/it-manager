@@ -215,7 +215,11 @@ async def fetch(s: "Session", path: str, method: str, headers: dict, query: str,
     fwd = {k: v for k, v in headers.items() if k.lower() not in _DROP_REQ}
     fwd["host"] = s.host if s.port in (80, 443) else f"{s.host}:{s.port}"
     try:
-        r = await s.client.request(method, target, headers=fwd, content=body or None)
+        # connection goes to the local forwarder (127.0.0.1); send the device's real name as TLS SNI, otherwise
+        # name-based TLS servers answer "unrecognized_name" for DNS-named devices
+        req = s.client.build_request(method, target, headers=fwd, content=body or None)
+        req.extensions["sni_hostname"] = s.host
+        r = await s.client.send(req)
     except httpx.HTTPError as e:
         raise ProxyError(f"Zielgerät nicht erreichbar: {e}") from e
     ctype = r.headers.get("content-type", "")
