@@ -103,8 +103,29 @@ public static class Snapshot {
         j.Raw("last_user", users.Item2);
         j.Raw("gpus", "[" + string.Join(",", Gpus()) + "]");
         j.S("domain", Str(cs, "Domain")); j.S("manufacturer", Str(cs, "Manufacturer")); j.S("model", Str(cs, "Model"));
+        var id = Identity();
+        j.S("serial", id[0]); j.S("board", id[1]); j.S("bios", id[2]); j.S("tz", id[3]);
         j.I("ts", Epoch(DateTime.UtcNow));
         return j.ToString();
+    }
+
+    // static hardware identity – queried once and cached (these never change at runtime)
+    static string[] _identity;
+    static string[] Identity() {
+        if (_identity != null) return _identity;
+        string serial = null, board = null, bios = null, tz = null;
+        try { var b = Query("SELECT SerialNumber,SMBIOSBIOSVersion,ReleaseDate FROM Win32_BIOS").FirstOrDefault();
+              if (b != null) { serial = Clean(Str(b, "SerialNumber")); bios = Clean(Str(b, "SMBIOSBIOSVersion")); } } catch {}
+        try { var bb = Query("SELECT Product,Manufacturer FROM Win32_BaseBoard").FirstOrDefault();
+              if (bb != null) board = Clean((Str(bb, "Manufacturer") + " " + Str(bb, "Product")).Trim()); } catch {}
+        try { var t = Query("SELECT Caption FROM Win32_TimeZone").FirstOrDefault(); if (t != null) tz = Str(t, "Caption"); } catch {}
+        _identity = new[] { serial, board, bios, tz };
+        return _identity;
+    }
+    static string Clean(string s) {
+        if (string.IsNullOrEmpty(s)) return null;
+        s = s.Trim();
+        return (s.Length == 0 || s == "To be filled by O.E.M." || s == "Default string" || s == "None" || s == "System Serial Number") ? null : s;
     }
 
     static string ReadUpdateCache() {

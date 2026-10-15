@@ -146,6 +146,7 @@ def get_host(hid: int, db: Session = Depends(get_db), _=Depends(current_user)):
     return {**monitor.host_summary(h), "port": h.port, "credential_id": h.credential_id,
             "description": h.description, "host_key": h.host_key, "agent_version": h.agent_version,
             "agent_installed": bool(h.agent_token_hash), "snapshot": h.snapshot,
+            "created": h.created, "machine_id": h.machine_id,
             "is_self": monitor.self_host_id() == h.id}
 
 

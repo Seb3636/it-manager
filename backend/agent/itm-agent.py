@@ -17,7 +17,7 @@ import time
 import http.client
 import urllib.request
 
-VERSION = "1.8.0"
+VERSION = "1.9.0"
 IDLE_TIMEOUT = 50  # seconds without any frame from the server -> reconnect
 REAL_FS = {"ext2", "ext3", "ext4", "xfs", "btrfs", "zfs", "vfat", "f2fs", "reiserfs", "jfs", "ntfs", "ntfs3", "exfat", "nfs", "nfs4", "cifs", "fuse.mergerfs"}
 SKIP_NET = ("lo", "veth", "docker", "br-", "virbr", "vnet", "tap", "fwpr", "fwln", "fwbr", "cali", "flannel", "cni")
@@ -105,6 +105,37 @@ def cpu_model():
         if line.startswith("model name"):
             return line.split(":", 1)[1].strip()
     return platform.machine()
+
+
+_IDENT = None
+
+
+def identity():
+    """Static hardware identity (DMI) and timezone – read once and cached."""
+    global _IDENT
+    if _IDENT is not None:
+        return _IDENT
+    bad = ("", "To be filled by O.E.M.", "Default string", "None", "System Serial Number", "Not Specified", "Unknown", "Not Applicable")
+
+    def dmi(n):
+        v = read("/sys/class/dmi/id/" + n).strip()
+        return None if v in bad else v
+
+    board = dmi("board_name")
+    bvendor = dmi("board_vendor")
+    if board and bvendor and bvendor not in board:
+        board = f"{bvendor} {board}"
+    bios = " ".join(x for x in (dmi("bios_version"), dmi("bios_date")) if x) or None
+    tz = None
+    try:
+        rp = os.path.realpath("/etc/localtime")
+        tz = rp.split("/zoneinfo/", 1)[1] if "/zoneinfo/" in rp else None
+    except OSError:
+        tz = None
+    tz = tz or (read("/etc/timezone").strip() or None)
+    _IDENT = {"manufacturer": dmi("sys_vendor"), "model": dmi("product_name"), "serial": dmi("product_serial"),
+              "board": board, "bios": bios, "tz": tz}
+    return _IDENT
 
 
 def temperature():
@@ -579,6 +610,7 @@ class Sampler:
             "docker": docker(), "failed_units": failed_units(),
             "users": users, "last_user": last, "gpus": gpus(),
             "updates": with_release_dates(updates(), background=self.background),
+            **identity(),
             "ts": now,
         }
 

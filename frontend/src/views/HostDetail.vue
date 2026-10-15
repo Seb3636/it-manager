@@ -7,6 +7,7 @@ import { del, get, post, put } from '../api'
 import Activity from '../components/Activity.vue'
 import Bar from '../components/Bar.vue'
 import MetricChart from '../components/MetricChart.vue'
+import Sparkline from '../components/Sparkline.vue'
 import Modal from '../components/Modal.vue'
 import TagInput from '../components/TagInput.vue'
 import Terminal from '../components/Terminal.vue'
@@ -65,6 +66,18 @@ function gpuMem(g) {
 const users = computed(() => { const u = snap.value.users; return (Array.isArray(u) ? u : u ? [u] : []).filter(x => x?.name) })
 const KIND = { wayland: 'Desktop', x11: 'Desktop', console: 'lokal', ssh: 'SSH', remote: 'Remotedesktop' }
 const isWin = computed(() => host.value?.platform === 'windows')
+// compact overview helpers
+const disks = computed(() => snap.value.disks || [])
+const diskTotal = computed(() => disks.value.reduce((a, d) => a + (d.total || 0), 0))
+const diskFree = computed(() => disks.value.reduce((a, d) => a + (d.free != null ? d.free : (d.total || 0) - (d.used || 0)), 0))
+const bootDate = computed(() => snap.value.uptime ? Date.now() - snap.value.uptime * 1000 : null)
+const cpuShort = computed(() => (snap.value.cpu_model || '').replace(/\((R|TM)\)/g, '').replace(/\s+CPU/i, '').replace(/\s+/g, ' ').trim())
+const agentKind = computed(() => snap.value.agent === 'service' ? 'Dienst' : host.value?.transport === 'agent' ? 'Skript' : null)
+const usersLine = computed(() => {
+  if (users.value.length) return users.value.map(u => `${u.name} (${KIND[u.kind] || u.kind})`).join(', ')
+  const lu = snap.value.last_user
+  return lu ? `niemand · zuletzt ${lu.name}${lu.ts ? ` (${dt(lu.ts * 1000)})` : ''}` : 'niemand angemeldet'
+})
 const containers = computed(() => snap.value.docker?.containers || [])
 // Docker tab only where Docker is installed: the Linux agent reports docker=null without a Docker socket;
 // Windows agents always send an empty list, so there it needs actual containers
@@ -370,16 +383,38 @@ const tabs = computed(() => [
     <!-- OVERVIEW -->
     <template v-if="tab === 'overview'">
       <UserReports :host-id="host.id" />
+
+      <!-- live metrics with sparklines -->
       <div class="grid g4 mb">
-        <div class="card stat"><div class="label">CPU ({{ snap.cpu_count }} Kerne)</div><div class="value">{{ snap.cpu ?? '–' }}%</div>
-          <div class="sub">Load {{ snap.load?.join(' / ') }}</div></div>
-        <div class="card stat"><div class="label">RAM</div><div class="value">{{ snap.mem?.percent ?? '–' }}%</div>
-          <div class="sub">{{ bytes(snap.mem?.used) }} / {{ bytes(snap.mem?.total) }} · Swap {{ bytes(snap.mem?.swap_used) }}</div></div>
-        <div class="card stat"><div class="label">Netzwerk</div><div class="value" style="font-size:18px">↓ {{ rate(snap.net?.rx) }}</div>
-          <div class="sub">↑ {{ rate(snap.net?.tx) }}</div></div>
-        <div class="card stat"><div class="label">Uptime</div><div class="value" style="font-size:20px">{{ duration(snap.uptime) }}</div>
-          <div class="sub">{{ snap.temp ? `${snap.temp.toFixed(0)} °C` : '' }}</div></div>
+        <div class="card stat ov-metric"><div class="label">CPU · {{ snap.cpu_count || '?' }} Kerne</div>
+          <div class="value">{{ snap.cpu ?? '–' }}%</div>
+          <Sparkline class="ov-spark" :data="metrics" field="cpu" :max="100" color="#3b82f6" />
+          <div class="sub">Load {{ snap.load?.join(' / ') || '–' }}</div></div>
+        <div class="card stat ov-metric"><div class="label">RAM</div>
+          <div class="value">{{ snap.mem?.percent ?? '–' }}%</div>
+          <Sparkline class="ov-spark" :data="metrics" field="mem" :max="100" color="#a855f7" />
+          <div class="sub">{{ bytes(snap.mem?.used) }} / {{ bytes(snap.mem?.total) }}{{ snap.mem?.swap_used ? ` · Swap ${bytes(snap.mem.swap_used)}` : '' }}</div></div>
+        <div class="card stat ov-metric"><div class="label">Netzwerk</div>
+          <div class="value" style="font-size:18px">↓ {{ rate(snap.net?.rx) }} <span class="muted" style="font-size:14px">↑ {{ rate(snap.net?.tx) }}</span></div>
+          <Sparkline class="ov-spark" :data="metrics" field="rx" field2="tx" color="#22c55e" color2="#38bdf8" />
+          <div class="sub">Disk {{ snap.disk != null ? snap.disk + '% belegt' : '–' }}</div></div>
+        <div class="card stat ov-metric"><div class="label">Betriebszeit</div>
+          <div class="value" style="font-size:20px">{{ duration(snap.uptime) }}</div>
+          <div class="sub" style="margin-top:auto">{{ bootDate ? `seit ${dt(bootDate)}` : '' }}{{ snap.temp ? ` · ${snap.temp.toFixed(0)} °C` : '' }}</div></div>
       </div>
+
+      <!-- hardware / identity tiles -->
+      <div class="grid ov-tiles mb">
+        <div class="card ov-tile"><div class="t-label">Betriebssystem</div><div class="t-value" :title="snap.os">{{ snap.os || '–' }}</div><div class="t-sub">{{ snap.arch }}{{ snap.kernel ? ` · ${snap.kernel}` : '' }}</div></div>
+        <div class="card ov-tile"><div class="t-label">Prozessor</div><div class="t-value" :title="snap.cpu_model">{{ cpuShort || '–' }}</div><div class="t-sub">{{ snap.cpu_count ? `${snap.cpu_count} Kerne` : '' }}</div></div>
+        <div class="card ov-tile"><div class="t-label">Arbeitsspeicher</div><div class="t-value">{{ bytes(snap.mem?.total) || '–' }}</div><div class="t-sub">{{ snap.mem?.swap_total ? `Swap ${bytes(snap.mem.swap_total)}` : '' }}</div></div>
+        <div class="card ov-tile"><div class="t-label">Laufwerke</div><div class="t-value">{{ disks.length }} · {{ bytes(diskTotal) }}</div><div class="t-sub">{{ bytes(diskFree) }} frei</div></div>
+        <div v-if="snap.domain" class="card ov-tile"><div class="t-label">{{ isWin ? 'Domäne / Gruppe' : 'Domäne' }}</div><div class="t-value" :title="snap.domain">{{ snap.domain }}</div><div class="t-sub">{{ snap.hostname }}</div></div>
+        <div v-if="snap.manufacturer || snap.model" class="card ov-tile"><div class="t-label">Gerät</div><div class="t-value" :title="`${snap.manufacturer || ''} ${snap.model || ''}`">{{ snap.model || snap.manufacturer }}</div><div class="t-sub">{{ snap.model ? snap.manufacturer : '' }}</div></div>
+        <div v-if="snap.serial" class="card ov-tile"><div class="t-label">Seriennummer</div><div class="t-value mono" :title="snap.serial">{{ snap.serial }}</div><div class="t-sub">{{ snap.board || '' }}</div></div>
+        <div v-if="snap.bios" class="card ov-tile"><div class="t-label">BIOS</div><div class="t-value" :title="snap.bios">{{ snap.bios }}</div><div class="t-sub">{{ snap.tz || '' }}</div></div>
+      </div>
+
       <div v-if="snap.gpus?.length" class="card mb">
         <h2>{{ snap.gpus.length > 1 ? 'Grafikkarten' : 'Grafikkarte' }}</h2>
         <table>
@@ -391,26 +426,38 @@ const tabs = computed(() => [
           </tr>
         </table>
       </div>
+
       <div class="grid g2 mb">
         <div class="card">
-          <h2>System</h2>
-          <table>
-            <tr><td class="muted">Hostname</td><td>{{ snap.hostname }}</td></tr>
-            <tr><td class="muted">Betriebssystem</td><td>{{ snap.os }}</td></tr>
-            <tr><td class="muted">{{ isWin ? 'Build' : 'Kernel' }}</td><td>{{ snap.kernel }} ({{ snap.arch }})</td></tr>
-            <tr><td class="muted">CPU</td><td>{{ snap.cpu_model }}</td></tr>
-            <tr v-if="snap.users || snap.last_user"><td class="muted">Benutzer</td><td>
-              <div v-for="u in users" :key="u.name">{{ u.name }} <span class="muted small">· {{ KIND[u.kind] || u.kind }}{{ u.from ? ` von ${u.from}` : '' }}{{ u.since ? ` · seit ${dt(u.since * 1000)}` : '' }}</span></div>
-              <span v-if="!users.length" class="muted">niemand angemeldet{{ snap.last_user ? ` · zuletzt ${snap.last_user.name}` : '' }}{{ snap.last_user?.ts ? ` (${dt(snap.last_user.ts * 1000)})` : '' }}</span></td></tr>
-            <tr><td class="muted">Updates</td><td>
-              <span v-if="snap.updates?.count" class="badge warn">{{ snap.updates.count }} ausstehend</span><span v-else>keine</span>
-              <span v-if="snap.updates?.security" class="badge crit">{{ snap.updates.security }} Security</span>
-              <span v-if="snap.updates?.reboot_required" class="badge crit">Neustart nötig</span></td></tr>
-            <tr><td class="muted">{{ isWin ? 'Gestoppte Autostart-Dienste' : 'Fehlgeschl. Dienste' }}</td><td>
-              <span v-for="u in snap.failed_units" :key="u" class="badge crit">{{ u }}</span>
-              <span v-if="!snap.failed_units?.length" class="muted">keine</span></td></tr>
-            <tr v-if="host.description"><td class="muted">Beschreibung</td><td>{{ host.description }}</td></tr>
-          </table>
+          <h2>Geräteinformationen</h2>
+          <div class="info-grid">
+            <div class="kv"><span class="k">Status</span><span class="v"><span class="badge" :class="host.status">{{ host.status }}</span></span></div>
+            <div class="kv"><span class="k">IP-Adresse</span><span class="v mono">{{ host.address }}</span></div>
+            <div class="kv"><span class="k">Hostname</span><span class="v">{{ snap.hostname || '–' }}</span></div>
+            <div v-if="snap.domain" class="kv"><span class="k">{{ isWin ? 'Domäne / Gruppe' : 'Domäne' }}</span><span class="v">{{ snap.domain }}</span></div>
+            <div class="kv"><span class="k">Betriebssystem</span><span class="v">{{ snap.os || '–' }}</span></div>
+            <div class="kv"><span class="k">{{ isWin ? 'Build' : 'Kernel' }}</span><span class="v">{{ snap.kernel }} ({{ snap.arch }})</span></div>
+            <div v-if="snap.tz" class="kv"><span class="k">Zeitzone</span><span class="v">{{ snap.tz }}</span></div>
+            <div class="kv"><span class="k">CPU</span><span class="v" :title="snap.cpu_model">{{ cpuShort || '–' }}</span></div>
+            <div v-if="snap.manufacturer || snap.model" class="kv"><span class="k">Gerät</span><span class="v">{{ [snap.manufacturer, snap.model].filter(Boolean).join(' · ') }}</span></div>
+            <div v-if="snap.serial" class="kv"><span class="k">Seriennummer</span><span class="v mono">{{ snap.serial }}</span></div>
+            <div v-if="snap.bios" class="kv"><span class="k">BIOS</span><span class="v">{{ snap.bios }}</span></div>
+            <div v-if="bootDate" class="kv"><span class="k">Systemstart</span><span class="v">{{ dt(bootDate) }}</span></div>
+            <div class="kv"><span class="k">Benutzer</span><span class="v" :title="usersLine">{{ usersLine }}</span></div>
+            <div class="kv"><span class="k">Monitoring</span><span class="v">{{ host.monitor_mode === 'agent' ? 'Agent' : host.monitor_mode === 'ssh' ? 'SSH-Polling' : 'kein Monitoring' }}{{ agentKind ? ` (${agentKind})` : '' }}</span></div>
+            <div v-if="host.agent_version" class="kv"><span class="k">Agent-Version</span><span class="v mono">{{ host.agent_version }}</span></div>
+            <div class="kv"><span class="k">Zuletzt gesehen</span><span class="v">{{ ago(host.last_seen) }}</span></div>
+            <div v-if="host.created" class="kv"><span class="k">Registriert am</span><span class="v">{{ dt(host.created) }}</span></div>
+            <div class="kv"><span class="k">Updates</span><span class="v">
+              <template v-if="snap.updates?.count"><span class="badge warn">{{ snap.updates.count }} ausstehend</span>
+                <span v-if="snap.updates?.security" class="badge crit">{{ snap.updates.security }} Security</span>
+                <span v-if="snap.updates?.reboot_required" class="badge crit">Neustart</span></template>
+              <span v-else class="muted">keine</span></span></div>
+            <div class="kv"><span class="k">{{ isWin ? 'Gestoppte Dienste' : 'Fehlgeschl. Dienste' }}</span><span class="v">
+              <template v-if="snap.failed_units?.length"><span v-for="u in snap.failed_units" :key="u" class="badge crit">{{ u }}</span></template>
+              <span v-else class="muted">keine</span></span></div>
+            <div v-if="host.description" class="kv"><span class="k">Beschreibung</span><span class="v">{{ host.description }}</span></div>
+          </div>
         </div>
         <div class="card">
           <h2>Dateisysteme</h2>
@@ -833,4 +880,18 @@ const tabs = computed(() => [
 .host-sub.editable { cursor: pointer; }
 .host-sub .pen { visibility: hidden; margin-left: 6px; }
 .host-sub.editable:hover .pen { visibility: visible; }
+
+/* compact overview */
+.ov-metric { display: flex; flex-direction: column; }
+.ov-metric .value { margin-top: 0; }
+.ov-spark { margin: 4px 0 2px; }
+.ov-tiles { grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; }
+.ov-tile { padding: 11px 14px; }
+.ov-tile .t-label { font-size: 11px; letter-spacing: .03em; text-transform: uppercase; color: var(--muted); }
+.ov-tile .t-value { font-size: 15px; font-weight: 600; margin-top: 3px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ov-tile .t-sub { font-size: 12px; color: var(--muted); margin-top: 1px; min-height: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.info-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 0 28px; }
+.info-grid .kv { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; padding: 6px 0; border-bottom: 1px solid var(--border); font-size: 13px; }
+.info-grid .kv .k { color: var(--muted); white-space: nowrap; }
+.info-grid .kv .v { text-align: right; overflow-wrap: anywhere; display: flex; gap: 4px; flex-wrap: wrap; justify-content: flex-end; }
 </style>

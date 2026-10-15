@@ -10,7 +10,7 @@
 param([switch]$Once, [string]$Config, [switch]$ScanUpdates, [switch]$InstallUpdates, [switch]$SecurityOnly,
       [string]$Enroll, [string]$Token, [switch]$Insecure, [switch]$RestartAgent)
 
-$VERSION = "1.7.0"
+$VERSION = "1.8.0"
 $ErrorActionPreference = "SilentlyContinue"
 $ProgressPreference = "SilentlyContinue"
 try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}
@@ -191,6 +191,20 @@ function Get-Gpus {
   return $out
 }
 
+$script:Identity = $null
+function Get-Identity {
+  # static hardware identity (serial, mainboard, BIOS, timezone) – queried once and cached
+  if ($script:Identity) { return $script:Identity }
+  $bad = @('', 'To be filled by O.E.M.', 'Default string', 'None', 'System Serial Number', 'Not Specified', 'Unknown')
+  $c = { param($v) $v = "$v".Trim(); if ($bad -contains $v) { $null } else { $v } }
+  $serial = $null; $bios = $null; $board = $null; $tz = $null
+  try { $b = Get-CimInstance Win32_BIOS -OperationTimeoutSec 20; $serial = & $c $b.SerialNumber; $bios = & $c $b.SMBIOSBIOSVersion } catch { }
+  try { $bb = Get-CimInstance Win32_BaseBoard -OperationTimeoutSec 20; $board = & $c ("$($bb.Manufacturer) $($bb.Product)").Trim() } catch { }
+  try { $tz = (Get-TimeZone).Id } catch { try { $tz = (Get-CimInstance Win32_TimeZone).Caption } catch { } }
+  $script:Identity = @{ serial = $serial; board = $board; bios = $bios; tz = $tz }
+  return $script:Identity
+}
+
 function Get-Snapshot($prevNet) {
   $os = Get-CimInstance Win32_OperatingSystem -OperationTimeoutSec 20
   $cs = Get-CimInstance Win32_ComputerSystem -OperationTimeoutSec 20
@@ -233,6 +247,7 @@ function Get-Snapshot($prevNet) {
     domain = $cs.Domain; manufacturer = $cs.Manufacturer; model = $cs.Model
     ts = (Get-Epoch (Get-Date))
   }
+  foreach ($kv in (Get-Identity).GetEnumerator()) { $snap[$kv.Key] = $kv.Value }
   @{ snap = $snap; net = $net }
 }
 
