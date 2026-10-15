@@ -20,7 +20,8 @@ async function load() {
 }
 onMounted(load)
 
-const netdevs = computed(() => Object.values(store.netdevs))
+// integration devices that belong to a host (its Proxmox/UniFi) are shown at the host, not in the network inventory
+const netdevs = computed(() => Object.values(store.netdevs).filter(d => !d.host_id))
 const net = computed(() => ({ total: netdevs.value.length, online: netdevs.value.filter(d => d.status === 'online').length,
   up: netdevs.value.reduce((s, d) => s + d.ports_up, 0), ports: netdevs.value.reduce((s, d) => s + d.ports_total, 0),
   watchedDown: netdevs.value.reduce((s, d) => s + d.watched_down, 0),
