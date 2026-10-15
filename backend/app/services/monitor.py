@@ -137,6 +137,32 @@ def _track_last_user(snap: dict, prev: dict, now: datetime):
         snap["last_user"] = known
 
 
+def _primary_ip(snap: dict) -> str | None:
+    """Best current IPv4 from the reported adapters: prefer an up adapter that has a default gateway."""
+    nics = snap.get("nics")
+    if isinstance(nics, dict):
+        nics = [nics]
+    if not isinstance(nics, list):
+        return None
+
+    def v4(n):
+        ips = n.get("ips")
+        ips = [ips] if isinstance(ips, str) else (ips if isinstance(ips, list) else [])
+        return [ip for ip in ips if ip and ":" not in ip and not ip.startswith("169.254.") and ip != "127.0.0.1"]
+
+    for want_gw in (True, False):
+        for n in nics:
+            if n.get("up") and (n.get("gateway") if want_gw else True):
+                got = v4(n)
+                if got:
+                    return got[0]
+    for n in nics:  # last resort: any adapter with a routable v4, even if reported down
+        got = v4(n)
+        if got:
+            return got[0]
+    return None
+
+
 async def ingest(host_id: int, snap: dict, via: str):
     now = datetime.now(timezone.utc)
     snap["received"] = now.isoformat()
@@ -161,6 +187,12 @@ async def ingest(host_id: int, snap: dict, via: str):
         h.last_error = None
         if snap.get("agent_version") and via == "agent":
             h.agent_version = snap["agent_version"]
+        # agent hosts: keep the address current (the agent dials out, so address is informational, not a target).
+        # DHCP machines change IP – follow it instead of showing the stale value from registration.
+        if (h.transport or "ssh") == "agent":
+            ip = _primary_ip(snap)
+            if ip and ip != h.address:
+                h.address = ip
         mem = snap.get("mem") or {}
         disks = snap.get("disks") or []
         db.add(Metric(host_id=h.id, ts=now, cpu=snap.get("cpu"), mem=mem.get("percent"),
