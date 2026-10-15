@@ -20,6 +20,7 @@ public static class Channel {
     public static volatile int Interval = 10;
     public static volatile string LastError;
     public static volatile string HelpConfig;
+    public static Action OnTriggersChanged;           // the service sets this; the server nudges us to refetch triggers
     public static Func<string> Snapshot;              // the service sets this; sent on demand after connect
     static readonly Dictionary<string, string> helpAcks = new Dictionary<string, string>();
     public static string TakeHelpAck(string r) { lock (helpAcks) { string v; if (helpAcks.TryGetValue(r, out v)) { helpAcks.Remove(r); return v; } return null; } }
@@ -91,6 +92,8 @@ public static class Channel {
         var m = Json.Parse(text); string t = m.Get("t"), id = m.Get("id");
         if (t == "welcome") { int i; if (int.TryParse(m.Get("interval"), out i)) Interval = i; Latest = m.Get("agent_version"); return; }
         if (t == "help_config") { HelpConfig = text; return; }
+        if (t == "triggers_changed") { if (OnTriggersChanged != null) { try { OnTriggersChanged(); } catch {} } return; }
+        if (t == "event_ack" || t == "keepalive") return;
         if (t == "help_ack") { lock (helpAcks) helpAcks[m.Get("ref") ?? ""] = m.Get("ok") == "true" ? "ok:" + m.Get("ticket") : "err:" + (m.Get("error") ?? ""); return; }
         if ((t == "spawn" || t == "write") && !allow) {
             Send(t == "spawn" ? "{\"t\":\"exit\",\"id\":" + id + ",\"code\":126}"

@@ -69,6 +69,8 @@ export const SECTIONS = [
           ['ping → res', 'Server → Agent', 'ICMP-Ping vom Host aus'],
           ['help_config', 'Server → Agent (Windows)', 'Hilfe-Verknüpfung an/aus, Name, Firmenname'],
           ['help → help_ack', 'Agent → Server', 'vom Benutzer gemeldetes Problem; Antwort mit Meldungsnummer'],
+          ['triggers_changed', 'Server → Agent', 'Aufforderung, die Trigger-Liste neu zu laden (GET /api/agent/triggers)'],
+          ['event → event_ack', 'Agent → Server', 'ein Trigger-Check hat auf dem Client ausgelöst (Ereignisprotokoll, Journal, Logdatei)'],
           ['keepalive', 'Server → Agent', 'alle 30 s; Agents erkennen damit tote Verbindungen'],
         ],
       },

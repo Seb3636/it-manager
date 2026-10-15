@@ -300,18 +300,24 @@ async function removePve() {
 const checkRows = ref([])
 const checkOpen = ref(null) // check_id with expanded history
 const checkHist = ref([])
+const checkEvents = ref([]) // firings of an expanded trigger check
 const checkHours = ref(24)
 async function loadChecks() { checkRows.value = await get(`/hosts/${props.id}/checks`, { silent: true }).catch(() => []) }
 onMounted(loadChecks)
 let checkTimer
+function reloadOpen() {
+  const r = checkRows.value.find(x => x.check_id === checkOpen.value)
+  if (r?.type === 'trigger') loadEvents(); else loadHist()
+}
 watch(() => store.checkTick, () => {
   if (!store.checkHosts.has(Number(props.id))) return
   clearTimeout(checkTimer)
-  checkTimer = setTimeout(() => { store.checkHosts.delete(Number(props.id)); loadChecks(); if (checkOpen.value) loadHist() }, 1500)
+  checkTimer = setTimeout(() => { store.checkHosts.delete(Number(props.id)); loadChecks(); if (checkOpen.value) reloadOpen() }, 1500)
 })
 async function runChecks() { checkRows.value = await act('checks', () => post(`/hosts/${props.id}/checks/run`)) }
 async function loadHist() { checkHist.value = await get(`/hosts/${props.id}/checks/${checkOpen.value}/history?hours=${checkHours.value}`) }
-function toggleHist(r) { checkOpen.value = checkOpen.value === r.check_id ? null : r.check_id; if (checkOpen.value) loadHist() }
+async function loadEvents() { checkEvents.value = await get(`/hosts/${props.id}/checks/${checkOpen.value}/events`).catch(() => []) }
+function toggleHist(r) { checkOpen.value = checkOpen.value === r.check_id ? null : r.check_id; if (checkOpen.value) reloadOpen() }
 watch(checkHours, () => checkOpen.value && loadHist())
 const pinnedChecks = computed(() => checkRows.value.filter(r => r.pinned))
 const checkCounts = computed(() => checkRows.value.reduce((a, r) => ({ ...a, [r.status]: (a[r.status] || 0) + 1 }), {}))
@@ -475,16 +481,30 @@ const tabs = computed(() => [
             <td class="small muted nowrap">{{ r.since ? ago(r.since) : '–' }}</td>
           </tr>
           <tr v-if="checkOpen === r.check_id"><td colspan="6" style="background:var(--bg)">
-            <div class="row mb"><strong class="small">Verlauf</strong>
-              <select v-model.number="checkHours" style="width:auto"><option :value="6">6 h</option><option :value="24">24 h</option><option :value="168">7 Tage</option><option :value="336">14 Tage</option></select>
-              <span v-if="histUptime != null" class="muted small">{{ histUptime }} % der Prüfungen OK ({{ checkHist.length }})</span></div>
-            <MetricChart v-if="checkHist.some(h => h.value != null)" :data="checkHist" :format="v => fmtVal(v, r.unit) || '–'"
-              :series="[{ key: 'value', label: r.name, color: '#3b82f6' }]" style="height:180px" />
-            <div class="row" style="gap:1px;height:14px;flex-wrap:nowrap;overflow:hidden" title="Statusverlauf">
-              <span v-for="(h, i) in checkHist" :key="i" style="flex:1;min-width:1px;height:100%"
-                :style="{ background: { ok: 'var(--ok)', warn: 'var(--warn)', crit: 'var(--crit)' }[h.status] || 'var(--muted)' }"></span>
-            </div>
-            <pre v-if="r.output" class="mt" style="max-height:220px">{{ r.output }}</pre>
+            <template v-if="r.type === 'trigger'">
+              <strong class="small">Zuletzt ausgelöst</strong>
+              <table class="mt"><tbody>
+                <tr v-for="e in checkEvents" :key="e.id">
+                  <td class="small muted nowrap" style="vertical-align:top">{{ dt(e.ts) }}</td>
+                  <td><span class="badge" :class="e.severity === 'crit' ? 'crit' : 'warn'">{{ e.severity === 'crit' ? 'Kritisch' : 'Warnung' }}</span></td>
+                  <td class="small" style="width:100%"><strong>{{ e.title }}</strong>
+                    <div v-if="e.detail" class="muted" style="white-space:pre-wrap;max-height:8em;overflow:auto">{{ e.detail }}</div></td>
+                </tr>
+                <tr v-if="!checkEvents.length"><td colspan="3" class="empty small">Noch nicht ausgelöst.</td></tr>
+              </tbody></table>
+            </template>
+            <template v-else>
+              <div class="row mb"><strong class="small">Verlauf</strong>
+                <select v-model.number="checkHours" style="width:auto"><option :value="6">6 h</option><option :value="24">24 h</option><option :value="168">7 Tage</option><option :value="336">14 Tage</option></select>
+                <span v-if="histUptime != null" class="muted small">{{ histUptime }} % der Prüfungen OK ({{ checkHist.length }})</span></div>
+              <MetricChart v-if="checkHist.some(h => h.value != null)" :data="checkHist" :format="v => fmtVal(v, r.unit) || '–'"
+                :series="[{ key: 'value', label: r.name, color: '#3b82f6' }]" style="height:180px" />
+              <div class="row" style="gap:1px;height:14px;flex-wrap:nowrap;overflow:hidden" title="Statusverlauf">
+                <span v-for="(h, i) in checkHist" :key="i" style="flex:1;min-width:1px;height:100%"
+                  :style="{ background: { ok: 'var(--ok)', warn: 'var(--warn)', crit: 'var(--crit)' }[h.status] || 'var(--muted)' }"></span>
+              </div>
+              <pre v-if="r.output" class="mt" style="max-height:220px">{{ r.output }}</pre>
+            </template>
           </td></tr>
         </template>
         <tr v-if="!checkRows.length"><td colspan="6" class="empty">Für diesen Host gibt es keine Checks.

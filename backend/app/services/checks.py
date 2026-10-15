@@ -13,11 +13,11 @@ import time
 from datetime import datetime, timedelta, timezone
 
 import httpx
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
 
 from ..config import METRIC_RETENTION_DAYS
 from ..db import session
-from ..models import CheckMetric, CheckResult, Host, HostCheck
+from ..models import CheckMetric, CheckResult, Host, HostCheck, TriggerEvent
 from ..sshutil import SSHError, connect, run
 from ..ws import hub
 
@@ -30,8 +30,17 @@ TYPES = {
     "file": "Datei vorhanden / Alter",
     "http": "HTTP(S)-Abruf",
     "tcp": "TCP-Port erreichbar",
+    "trigger": "Trigger auf dem Client (Ereignis meldet sich selbst)",
 }
 SSH_TYPES = {"command", "service", "process", "file"}
+# trigger sources the agent can watch directly on the client (event-driven, no polling from the server)
+TRIGGER_SOURCES = {
+    "winevent": "Windows-Ereignisprotokoll",  # Windows only
+    "journal": "systemd-Journal (journald)",   # Linux only
+    "logfile": "Zeile in einer Logdatei",      # both
+}
+TRIGGER_WIN = {"winevent", "logfile"}
+TRIGGER_LINUX = {"journal", "logfile"}
 RANK = {"ok": 0, "unknown": 1, "warn": 2, "crit": 3}
 _running: set[tuple[int, int]] = set()
 _sem = asyncio.Semaphore(8)
@@ -320,7 +329,7 @@ async def _guarded(host: Host, checks: list[HostCheck]):
 async def run_due():
     now = datetime.now(timezone.utc)
     with session() as db:
-        checks = db.scalars(select(HostCheck).where(HostCheck.enabled)).all()
+        checks = db.scalars(select(HostCheck).where(HostCheck.enabled, HostCheck.type != "trigger")).all()
         if not checks:
             return
         hosts = db.scalars(select(Host)).all()
@@ -362,6 +371,7 @@ def prune():
     limit = datetime.now(timezone.utc) - timedelta(days=METRIC_RETENTION_DAYS)
     with session() as db:
         db.execute(delete(CheckMetric).where(CheckMetric.ts < limit))
+        db.execute(delete(TriggerEvent).where(TriggerEvent.ts < limit))
         # results of hosts that are no longer in a check's scope
         checks = {c.id: c for c in db.scalars(select(HostCheck)).all()}
         hosts = {h.id: h for h in db.scalars(select(Host)).all()}
@@ -370,3 +380,140 @@ def prune():
             if not c or not h or not applies(c, h):
                 db.delete(r)
         db.commit()
+
+
+# ------------------------------------------------------------------ trigger checks (client-side, event-driven)
+# A trigger check runs directly on the client: the agent watches a local source (Windows event log, journald, a log
+# file) and reports each matching occurrence over the channel the moment it happens – no polling from the server.
+# The server pushes the agent the set of applicable triggers (HTTP GET /api/agent/triggers) and nudges it to refetch
+# when something changes. Firings are stored as TriggerEvent and raised as alerts via the "trigger" rule kind.
+
+def _enc(v) -> str:
+    """Encode a value for the flat, line-based trigger config the agents read (tab/newline/percent safe)."""
+    return (str(v if v is not None else "").replace("%", "%25").replace("\t", "%09")
+            .replace("\n", "%0A").replace("\r", "%0D"))
+
+
+def _trigger_line(check: HostCheck) -> str | None:
+    cfg = check.config or {}
+    src = cfg.get("source")
+    if src not in TRIGGER_SOURCES:
+        return None
+    f = {"id": check.id, "name": check.name, "src": src,
+         "sev": "crit" if cfg.get("severity") == "crit" else "warn",
+         "cooldown": int(cfg.get("cooldown") or 0),
+         "match": cfg.get("match") or "", "mode": "re" if cfg.get("match_mode") == "re" else "sub"}
+    if src == "winevent":
+        f["channel"] = cfg.get("channel") or "System"
+        f["ids"] = ",".join(str(int(x)) for x in (cfg.get("event_ids") or []) if str(x).strip().lstrip("-").isdigit())
+        f["providers"] = ",".join(cfg.get("providers") or [])
+        f["levels"] = ",".join(str(x) for x in (cfg.get("levels") or []))
+    elif src == "journal":
+        f["unit"] = cfg.get("unit") or ""
+        f["priority"] = str(cfg.get("priority") if cfg.get("priority") not in (None, "") else "")
+    elif src == "logfile":
+        f["path"] = cfg.get("path") or ""
+    return "\t".join(f"{k}={_enc(v)}" for k, v in f.items())
+
+
+def agent_triggers_text(host: Host) -> str:
+    """The trigger definitions this host's agent should watch (only sources valid for its platform)."""
+    valid = TRIGGER_WIN if (host.platform or "linux") == "windows" else TRIGGER_LINUX
+    lines = []
+    with session() as db:
+        for c in db.scalars(select(HostCheck).where(HostCheck.enabled, HostCheck.type == "trigger")).all():
+            if (c.config or {}).get("source") in valid and applies(c, host):
+                line = _trigger_line(c)
+                if line:
+                    lines.append(line)
+    return "\n".join(lines) + ("\n" if lines else "")
+
+
+async def push_triggers():
+    """Nudge every connected agent to refetch its trigger list (after a trigger check changed)."""
+    from . import agentlink
+    for link in list(agentlink.links.values()):
+        if not link.closed:
+            try:
+                await link.send(t="triggers_changed")
+            except Exception:  # noqa: BLE001 – the agent refetches on its next connect anyway
+                pass
+
+
+async def record_event(host_id: int, data: dict) -> dict:
+    """A trigger fired on a client: store the occurrence, update the check result and raise an alert."""
+    try:
+        cid = int(data.get("check_id"))
+    except (TypeError, ValueError):
+        return {"ok": False, "error": "check_id fehlt"}
+    now = datetime.now(timezone.utc)
+    sev = "crit" if data.get("severity") == "crit" else "warn"
+    with session() as db:
+        check = db.get(HostCheck, cid)
+        host = db.get(Host, host_id)
+        if not check or not host or check.type != "trigger" or not check.enabled or not applies(check, host):
+            return {"ok": False, "error": "Unbekannter oder nicht zutreffender Trigger"}
+        title = (str(data.get("title") or check.name).strip() or check.name)[:300]
+        detail = (str(data.get("detail") or "").strip() or None)
+        if detail:
+            detail = detail[:8000]
+        cfg = check.config or {}
+        # server-side dedup as a safety net (the agent already applies the cooldown)
+        cooldown = int(cfg.get("cooldown") or 0)
+        if cooldown > 0:
+            recent = db.scalar(select(TriggerEvent).where(
+                TriggerEvent.check_id == cid, TriggerEvent.host_id == host_id, TriggerEvent.title == title,
+                TriggerEvent.ts >= now - timedelta(seconds=cooldown)).order_by(TriggerEvent.ts.desc()))
+            if recent:
+                return {"ok": True, "deduped": True}
+        te = TriggerEvent(check_id=cid, host_id=host_id, ts=now, severity=sev, title=title,
+                          detail=detail, source=cfg.get("source"))
+        db.add(te)
+        db.commit()
+        count = db.scalar(select(func.count()).select_from(TriggerEvent).where(
+            TriggerEvent.check_id == cid, TriggerEvent.host_id == host_id,
+            TriggerEvent.ts >= now - timedelta(hours=24))) or 1
+        cr = db.scalar(select(CheckResult).where(CheckResult.check_id == cid, CheckResult.host_id == host_id))
+        if not cr:
+            cr = CheckResult(check_id=cid, host_id=host_id, since=now)
+            db.add(cr)
+        status = "crit" if sev == "crit" else "warn"
+        if cr.status != status:
+            cr.since = now
+        cr.status, cr.value, cr.output, cr.duration_ms, cr.ts = status, float(count), title, None, now
+        db.add(CheckMetric(check_id=cid, host_id=host_id, ts=now, status=status, value=float(count)))
+        db.commit()
+        name, cust = check.name, host.customer_id
+        te_id, hname = te.id, host.name
+    from .alerts import fire_trigger
+    await fire_trigger(host_id, cid, name, hname, sev, title, detail, te_id)
+    hub.publish("check", {"host_id": host_id, "check_id": cid, "status": status})
+    log.info("Trigger „%s“ auf Host %s ausgelöst: %s", name, host_id, title)
+    return {"ok": True, "id": te_id}
+
+
+async def cool_triggers():
+    """Let trigger check results fall back to OK and silently resolve their alerts once the auto-resolve window passed."""
+    now = datetime.now(timezone.utc)
+    cooled: list[int] = []
+    with session() as db:
+        checks = {c.id: c for c in db.scalars(select(HostCheck).where(HostCheck.type == "trigger")).all()}
+        if not checks:
+            return
+        rows = db.scalars(select(CheckResult).where(CheckResult.check_id.in_(list(checks.keys())),
+                                                    CheckResult.status != "ok")).all()
+        for cr in rows:
+            chk = checks.get(cr.check_id)
+            ar = (chk.config or {}).get("auto_resolve") if chk else None
+            window = int(ar) if str(ar).strip() not in ("", "None") else 900
+            if window <= 0:  # 0 = stays until acknowledged; never auto-cools
+                continue
+            last = cr.ts.replace(tzinfo=timezone.utc) if cr.ts and cr.ts.tzinfo is None else cr.ts
+            if last and (now - last).total_seconds() >= window:
+                cr.status, cr.since, cr.value, cr.output = "ok", now, 0.0, "seit dem letzten Auslösen Ruhe"
+                cooled.append(cr.host_id)
+        db.commit()
+    from .alerts import cool_trigger_alerts
+    await cool_trigger_alerts()
+    for hid in set(cooled):
+        hub.publish("check", {"host_id": hid, "check_id": 0, "status": "ok"})

@@ -493,6 +493,20 @@ class CheckMetric(Base):
     value: Mapped[float | None] = mapped_column(Float)
 
 
+class TriggerEvent(Base):
+    """One firing of a trigger check (type "trigger"): the agent on the client detected an event and reported it."""
+    __tablename__ = "trigger_events"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    check_id: Mapped[int] = mapped_column(ForeignKey("host_checks.id", ondelete="CASCADE"), index=True)
+    host_id: Mapped[int] = mapped_column(ForeignKey("hosts.id", ondelete="CASCADE"), index=True)
+    ts: Mapped[datetime] = mapped_column(TS(), index=True)
+    severity: Mapped[str] = mapped_column(String(8), default="warn")  # warn | crit
+    title: Mapped[str] = mapped_column(String(300))
+    detail: Mapped[str | None] = mapped_column(Text)
+    source: Mapped[str | None] = mapped_column(String(16))  # winevent | journal | logfile
+    event_id: Mapped[int | None] = mapped_column(Integer)  # the AlertEvent raised, if any
+
+
 class PushSubscription(Base):
     """Browser push subscription (Web Push) of a user."""
     __tablename__ = "push_subscriptions"

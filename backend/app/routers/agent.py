@@ -107,6 +107,16 @@ async def help_report(data: HelpIn, request: Request):
     return {"ok": True, "ticket": r.id}
 
 
+@router.get("/triggers", response_class=PlainTextResponse)
+def triggers(request: Request):
+    """Trigger definitions this host's agent should watch locally (event-driven checks, client-side)."""
+    from ..services import checks
+    host = _agent_host(request)
+    if host.approved is False:
+        return ""
+    return checks.agent_triggers_text(host)
+
+
 @router.get("/script", response_class=PlainTextResponse)
 def script(platform: str = "linux"):
     if platform == "windows":
@@ -161,6 +171,7 @@ async def channel(ws: WebSocket):
         if hello.get("platform") == "windows":
             from ..services import helpdesk
             await link.send(t="help_config", **helpdesk.agent_config())
+        await link.send(t="triggers_changed")  # the agent fetches /api/agent/triggers
 
         async def keepalive():  # lets agents detect dead connections (Windows' ClientWebSocket hides protocol pings)
             while not link.closed:
@@ -182,6 +193,14 @@ async def channel(ws: WebSocket):
                     await link.send(t="help_ack", ref=ref, ok=True, ticket=r.id)
                 except Exception as e:  # noqa: BLE001
                     await link.send(t="help_ack", ref=ref, ok=False, error=str(e)[:200])
+            elif m.get("t") == "event":  # a trigger check fired on the client
+                from ..services import checks as _checks
+                ref = str(m.get("ref") or "")[:64]
+                try:
+                    res = await _checks.record_event(hid, m)
+                    await link.send(t="event_ack", ref=ref, ok=bool(res.get("ok")), error=res.get("error"))
+                except Exception as e:  # noqa: BLE001
+                    await link.send(t="event_ack", ref=ref, ok=False, error=str(e)[:200])
             else:
                 link.dispatch(m)
     except (WebSocketDisconnect, asyncio.TimeoutError, RuntimeError, json.JSONDecodeError):

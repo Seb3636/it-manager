@@ -9,6 +9,7 @@ import { fmtValue } from '../utils'
 const checks = ref([])
 const hosts = ref([])
 const types = ref({})
+const sources = ref({})
 const edit = ref(null)
 const testHost = ref(null)
 const testResult = ref(null)
@@ -17,7 +18,7 @@ const busy = ref('')
 async function load() {
   ;[checks.value, hosts.value] = await Promise.all([get('/checks'), get('/hosts')])
 }
-onMounted(async () => { types.value = (await get('/checks/meta')).types; load() })
+onMounted(async () => { const m = await get('/checks/meta'); types.value = m.types; sources.value = m.trigger_sources || {}; load() })
 let timer
 watch(() => store.checkTick, () => { clearTimeout(timer); timer = setTimeout(load, 2000) })
 
@@ -40,7 +41,42 @@ const PRESETS = [
     config: { command: '/usr/lib/nagios/plugins/check_load -w 4,3,2 -c 8,6,4', exit_mode: 'nagios' } } },
   { label: 'Anzahl Zeilen/Fehler im Log (letzte Stunde)', c: { name: 'Fehler im Syslog', type: 'command', unit: '', warn: 1, crit: 20, sudo: true,
     config: { command: "journalctl --since '-1h' -p err --no-pager -q | wc -l", exit_mode: 'ignore' } } },
+  { label: 'Trigger: Dienst abgestürzt (Windows-Ereignis)', c: { name: 'Dienst abgestürzt', type: 'trigger',
+    config: { source: 'winevent', channel: 'System', providers: ['Service Control Manager'], event_ids: [7031, 7034],
+      levels: [], match: '', match_mode: 'sub', severity: 'crit', cooldown: 60, auto_resolve: 900 } } },
+  { label: 'Trigger: Programmabsturz / Fehler (Windows-Ereignis)', c: { name: 'Anwendungsfehler', type: 'trigger',
+    config: { source: 'winevent', channel: 'Application', providers: [], event_ids: [], levels: [2], match: '', match_mode: 'sub',
+      severity: 'warn', cooldown: 60, auto_resolve: 900 } } },
+  { label: 'Trigger: fehlgeschlagene Anmeldung (Windows-Sicherheit)', c: { name: 'Fehlgeschlagene Anmeldung', type: 'trigger',
+    config: { source: 'winevent', channel: 'Security', providers: [], event_ids: [4625], levels: [], match: '', match_mode: 'sub',
+      severity: 'warn', cooldown: 30, auto_resolve: 900 } } },
+  { label: 'Trigger: Fehler im Journal (Linux)', c: { name: 'Journal-Fehler', type: 'trigger',
+    config: { source: 'journal', unit: '', priority: 3, match: '', match_mode: 'sub', severity: 'warn', cooldown: 60, auto_resolve: 900 } } },
+  { label: 'Trigger: Muster in einer Logdatei', c: { name: 'Logdatei-Muster', type: 'trigger',
+    config: { source: 'logfile', path: '/var/log/syslog', match: 'ERROR', match_mode: 'sub', severity: 'warn', cooldown: 60, auto_resolve: 900 } } },
 ]
+
+function triggerBlank(source) {
+  const base = { source, severity: 'warn', cooldown: 60, auto_resolve: 900, match: '', match_mode: 'sub' }
+  if (source === 'winevent') return { ...base, channel: 'System', providers: [], event_ids: [], levels: [] }
+  if (source === 'journal') return { ...base, unit: '', priority: '' }
+  if (source === 'logfile') return { ...base, path: '' }
+  return base
+}
+// edit event_ids / providers / levels as comma text
+const idsText = computed({
+  get: () => (edit.value?.config.event_ids || []).join(', '),
+  set: v => { edit.value.config.event_ids = String(v).split(',').map(s => parseInt(s.trim(), 10)).filter(n => !isNaN(n)) },
+})
+const provText = computed({
+  get: () => (edit.value?.config.providers || []).join(', '),
+  set: v => { edit.value.config.providers = String(v).split(',').map(s => s.trim()).filter(Boolean) },
+})
+const WIN_LEVELS = [[1, 'Kritisch'], [2, 'Fehler'], [3, 'Warnung'], [4, 'Information']]
+function toggleLevel(n) {
+  const l = edit.value.config.levels || (edit.value.config.levels = [])
+  const i = l.indexOf(n); i >= 0 ? l.splice(i, 1) : l.push(n)
+}
 
 function blank() {
   return { name: '', description: '', type: 'command', config: { exit_mode: 'nagios' }, host_ids: [], tags: [], interval: 300,
@@ -61,9 +97,17 @@ watch(() => edit.value?.type, (t, old) => {
   if (!edit.value || !old || t === old) return
   if (edit.value._preset === t) { delete edit.value._preset; return }
   edit.value.config = t === 'process' ? { match: 'name', min_count: 1 } : t === 'http' ? { url: 'https://{address}/', verify_tls: true, follow_redirects: true }
-    : t === 'command' ? { exit_mode: 'nagios' } : {}
+    : t === 'command' ? { exit_mode: 'nagios' } : t === 'trigger' ? triggerBlank('winevent') : {}
   edit.value.unit = DEFAULT_UNIT[t] ?? ''
 })
+watch(() => edit.value?.config.source, (s, old) => {
+  if (!edit.value || edit.value.type !== 'trigger' || !old || s === old) return
+  if (edit.value._preset) return
+  const keep = { severity: edit.value.config.severity, cooldown: edit.value.config.cooldown, auto_resolve: edit.value.config.auto_resolve,
+    match: edit.value.config.match, match_mode: edit.value.config.match_mode }
+  edit.value.config = { ...triggerBlank(s), ...keep }
+})
+const isTrigger = computed(() => edit.value?.type === 'trigger')
 const hasValue = computed(() => edit.value && VALUE_TYPES.includes(edit.value.type))
 const sshType = computed(() => edit.value && ['command', 'service', 'process', 'file'].includes(edit.value.type))
 
@@ -107,7 +151,9 @@ const fmt = fmtValue
     <button v-if="can('admin')" class="primary" @click="open()">+ Check</button></div>
   <p class="muted">Eigene Prüfungen für einzelne Hosts oder Tag-Gruppen – z.B. ob ein Dienst läuft, wie alt die letzte Backup-Datei ist,
     ein Wert aus einem eigenen Skript oder ob eine Webseite antwortet. Ergebnisse erscheinen in der Host-Ansicht unter „Checks“;
-    Alarme dazu kommen über die Alarmregel „Eigener Check nicht OK“.</p>
+    Alarme dazu kommen über die Alarmregel „Eigener Check nicht OK“.
+    <strong>Trigger</strong> laufen stattdessen direkt auf dem Client: Der Agent beobachtet dort ein Ereignis (Windows-Ereignisprotokoll,
+    systemd-Journal, Logdatei) und meldet sich sofort, wenn es eintritt – ohne Zeitplan. Alarme dazu kommen über „Trigger auf einem Client ausgelöst“.</p>
 
   <div class="card table-wrap"><table>
     <thead><tr><th>Name</th><th>Typ</th><th>Gilt für</th><th>Intervall</th><th>Status</th><th></th></tr></thead>
@@ -115,13 +161,13 @@ const fmt = fmtValue
       <td><strong>{{ c.name }}</strong><div v-if="c.description" class="muted small">{{ c.description }}</div></td>
       <td class="small">{{ c.type_label }}<span v-if="c.sudo" class="tag">sudo</span></td>
       <td class="small">{{ scope(c) }} <span class="muted">({{ c.host_count }})</span></td>
-      <td class="small nowrap">{{ every(c.interval) }}</td>
+      <td class="small nowrap">{{ c.type === 'trigger' ? 'bei Ereignis' : every(c.interval) }}</td>
       <td class="nowrap">
         <span v-for="s in ['crit', 'warn', 'unknown', 'ok']" :key="s">
           <span v-if="c.counts[s]" class="badge" :class="s === 'unknown' ? '' : s" :title="STATUS[s]">{{ c.counts[s] }} {{ STATUS[s] }}</span> </span>
         <span v-if="!Object.keys(c.counts).length" class="muted small">noch nicht gelaufen</span></td>
       <td class="right nowrap">
-        <button v-if="can('operator')" class="sm" :disabled="busy === `run${c.id}` || !c.enabled" @click="runNow(c)"><span v-if="busy === `run${c.id}`" class="spin"></span>Jetzt prüfen</button>
+        <button v-if="can('operator') && c.type !== 'trigger'" class="sm" :disabled="busy === `run${c.id}` || !c.enabled" @click="runNow(c)"><span v-if="busy === `run${c.id}`" class="spin"></span>Jetzt prüfen</button>
         <template v-if="can('admin')"> <button class="sm" @click="toggle(c)">{{ c.enabled ? 'Aus' : 'An' }}</button>
           <button class="sm" @click="open(c)">Bearbeiten</button> <button class="sm danger" @click="remove(c)">✕</button></template></td>
     </tr>
@@ -177,6 +223,55 @@ const fmt = fmtValue
         <label class="field"><span>Ziel (leer = Host-Adresse)</span><input v-model="edit.config.host" placeholder="{address}" /></label>
         <label class="field"><span>Port</span><input v-model.number="edit.config.port" type="number" /></label>
       </div>
+
+      <!-- trigger: runs on the client, reports when the event happens -->
+      <template v-if="isTrigger">
+        <label class="field"><span>Quelle (läuft direkt auf dem Client)</span>
+          <select v-model="edit.config.source"><option v-for="(l, k) in sources" :key="k" :value="k">{{ l }}</option></select></label>
+        <span class="hint">Der Agent beobachtet die Quelle auf dem Gerät und meldet jedes passende Ereignis sofort – ohne Zeitplan.
+          Windows-Quellen laufen nur auf Windows-Hosts, das Journal nur auf Linux.</span>
+
+        <template v-if="edit.config.source === 'winevent'">
+          <div class="form two">
+            <label class="field"><span>Protokoll / Kanal</span><input v-model="edit.config.channel" list="winlogs" placeholder="System" />
+              <datalist id="winlogs"><option>System</option><option>Application</option><option>Security</option>
+                <option>Microsoft-Windows-Windows Defender/Operational</option><option>Setup</option></datalist></label>
+            <label class="field"><span>Ereignis-IDs (optional, mit Komma)</span><input v-model="idsText" class="mono" placeholder="7031, 7034" /></label>
+          </div>
+          <label class="field"><span>Quelle/Provider (optional, mit Komma)</span><input v-model="provText" placeholder="Service Control Manager" /></label>
+          <div><div class="hint">Schweregrad (leer = alle):</div>
+            <label v-for="[n, l] in WIN_LEVELS" :key="n" class="check" style="display:inline-flex;margin-right:12px">
+              <input type="checkbox" :checked="(edit.config.levels || []).includes(n)" @change="toggleLevel(n)" /> {{ l }}</label></div>
+        </template>
+
+        <template v-if="edit.config.source === 'journal'">
+          <div class="form two">
+            <label class="field"><span>Dienst / Unit (optional)</span><input v-model="edit.config.unit" placeholder="nginx.service" /></label>
+            <label class="field"><span>Höchste Priorität</span><select v-model.number="edit.config.priority">
+              <option value="">alle</option><option :value="0">Emergency (0)</option><option :value="1">Alert (1)</option>
+              <option :value="2">Critical (2)</option><option :value="3">Error (3)</option><option :value="4">Warning (4)</option>
+              <option :value="5">Notice (5)</option><option :value="6">Info (6)</option></select></label>
+          </div>
+        </template>
+
+        <label v-if="edit.config.source === 'logfile'" class="field"><span>Pfad der Logdatei</span>
+          <input v-model="edit.config.path" class="mono" placeholder="/var/log/syslog bzw. C:\\Programme\\App\\app.log" /></label>
+
+        <div class="form two">
+          <label class="field"><span>Nur wenn Text enthalten (optional)</span><input v-model="edit.config.match" class="mono" placeholder="z.B. Fehler oder segfault" /></label>
+          <label class="field"><span>Textvergleich</span><select v-model="edit.config.match_mode">
+            <option value="sub">enthält Text</option><option value="re">regulärer Ausdruck</option></select></label>
+        </div>
+        <div class="form" style="grid-template-columns:repeat(3,1fr);display:grid;gap:10px">
+          <label class="field"><span>Wichtigkeit</span><select v-model="edit.config.severity">
+            <option value="warn">Warnung</option><option value="crit">Kritisch</option></select></label>
+          <label class="field"><span>Mindestabstand (Sek.)</span><input v-model.number="edit.config.cooldown" type="number" min="0" title="Gleiches Ereignis innerhalb dieser Zeit nur einmal melden" /></label>
+          <label class="field"><span>Automatisch beruhigen nach (Sek.)</span><input v-model.number="edit.config.auto_resolve" type="number" min="0" title="0 = bleibt offen bis bestätigt" /></label>
+        </div>
+        <span class="hint">Der Alarm läuft über die Alarmregel „Trigger auf einem Client ausgelöst“. „Automatisch beruhigen“ schließt den Alarm nach
+          der Zeit still (ohne Behoben-Mail); 0 lässt ihn offen, bis er bestätigt wird.</span>
+      </template>
+
       <label v-if="sshType" class="check"><input v-model="edit.sudo" type="checkbox" /> mit sudo ausführen</label>
 
       <!-- thresholds -->
@@ -192,14 +287,19 @@ const fmt = fmtValue
 
       <div><div class="hint">Gilt für (leer = alle Hosts):</div>
         <ScopeSelect v-model:host-ids="edit.host_ids" v-model:tags="edit.tags" :hosts="hosts" :show-devices="false" /></div>
-      <div class="form two">
+      <div v-if="!isTrigger" class="form two">
         <label class="field"><span>Intervall</span><select v-model.number="edit.interval"><option v-for="[v, l] in INTERVALS" :key="v" :value="v">{{ l }}</option></select></label>
         <label class="field"><span>Timeout (Sekunden)</span><input v-model.number="edit.timeout" type="number" min="2" max="300" /></label>
       </div>
       <div class="row"><label class="check"><input v-model="edit.pinned" type="checkbox" /> in der Host-Übersicht anzeigen</label>
         <label class="check"><input v-model="edit.enabled" type="checkbox" /> aktiv</label></div>
 
-      <div class="card" style="padding:10px 12px">
+      <div v-if="isTrigger" class="card" style="padding:10px 12px">
+        <span class="muted small">Trigger lassen sich nicht vorab testen – nach dem Speichern übernimmt der Agent den Trigger innerhalb
+          weniger Sekunden und meldet sich, sobald das Ereignis auf dem Client eintritt. Ausgelöste Trigger erscheinen in der
+          Host-Ansicht unter „Checks“.</span>
+      </div>
+      <div v-else class="card" style="padding:10px 12px">
         <div class="row"><strong class="small">Ausprobieren auf</strong>
           <select v-model="testHost" style="max-width:220px"><option v-for="h in hosts" :key="h.id" :value="h.id">{{ h.name }}</option></select>
           <button type="button" :disabled="busy === 'test' || !testHost" @click="test"><span v-if="busy === 'test'" class="spin"></span>Testen</button></div>

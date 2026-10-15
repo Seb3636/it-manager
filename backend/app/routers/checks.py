@@ -47,6 +47,9 @@ def _validate(data: CheckIn):
     if data.type not in svc.TYPES:
         raise HTTPException(400, "Unbekannter Check-Typ")
     cfg = data.config or {}
+    if data.type == "trigger":
+        _validate_trigger(cfg)
+        return
     need = {"command": "command", "service": "unit", "process": "pattern", "file": "path", "tcp": "port"}.get(data.type)
     if need and not str(cfg.get(need) or "").strip():
         raise HTTPException(400, f"Feld „{need}“ fehlt")
@@ -62,9 +65,29 @@ def _validate(data: CheckIn):
             raise HTTPException(400, f"Regulärer Ausdruck ungültig: {e}") from e
 
 
+def _validate_trigger(cfg: dict):
+    import re
+    src = cfg.get("source")
+    if src not in svc.TRIGGER_SOURCES:
+        raise HTTPException(400, "Bitte eine Trigger-Quelle wählen")
+    if src == "winevent" and not str(cfg.get("channel") or "").strip():
+        raise HTTPException(400, "Feld „Protokoll/Kanal“ fehlt (z.B. System, Application, Security)")
+    if src == "logfile" and not str(cfg.get("path") or "").strip():
+        raise HTTPException(400, "Feld „Pfad der Logdatei“ fehlt")
+    if cfg.get("match") and cfg.get("match_mode") == "re":
+        try:
+            re.compile(cfg["match"])
+        except re.error as e:
+            raise HTTPException(400, f"Regulärer Ausdruck ungültig: {e}") from e
+    if cfg.get("severity") not in (None, "", "warn", "crit"):
+        raise HTTPException(400, "Wichtigkeit muss warn oder crit sein")
+
+
 @router.get("/checks/meta")
 def meta(_=Depends(current_user)):
-    return {"types": svc.TYPES, "ssh_types": sorted(svc.SSH_TYPES)}
+    return {"types": svc.TYPES, "ssh_types": sorted(svc.SSH_TYPES),
+            "trigger_sources": svc.TRIGGER_SOURCES,
+            "trigger_win": sorted(svc.TRIGGER_WIN), "trigger_linux": sorted(svc.TRIGGER_LINUX)}
 
 
 @router.get("/checks")
@@ -83,20 +106,23 @@ def list_checks(db: Session = Depends(get_db), _=Depends(current_user)):
 
 
 @router.post("/checks")
-def create_check(data: CheckIn, db: Session = Depends(get_db), user=Depends(require("admin"))):
+async def create_check(data: CheckIn, db: Session = Depends(get_db), user=Depends(require("admin"))):
     _validate(data)
     c = HostCheck(**data.model_dump())
     db.add(c)
     db.commit()
     audit(user, "check_created", c.name, detail=c.type)
+    if c.type == "trigger":
+        await svc.push_triggers()
     return check_dict(c)
 
 
 @router.put("/checks/{cid}")
-def update_check(cid: int, data: CheckIn, db: Session = Depends(get_db), user=Depends(require("admin"))):
+async def update_check(cid: int, data: CheckIn, db: Session = Depends(get_db), user=Depends(require("admin"))):
     c = db.get(HostCheck, cid)
     if not c:
         raise HTTPException(404)
+    was_trigger = c.type == "trigger"
     _validate(data)
     for k, v in data.model_dump().items():
         setattr(c, k, v)
@@ -104,6 +130,8 @@ def update_check(cid: int, data: CheckIn, db: Session = Depends(get_db), user=De
     db.execute(delete(CheckResult).where(CheckResult.check_id == cid))
     db.commit()
     audit(user, "check_updated", c.name)
+    if was_trigger or c.type == "trigger":
+        await svc.push_triggers()
     return check_dict(c)
 
 
@@ -112,6 +140,7 @@ async def delete_check(cid: int, db: Session = Depends(get_db), user=Depends(req
     c = db.get(HostCheck, cid)
     if not c:
         raise HTTPException(404)
+    was_trigger = c.type == "trigger"
     host_ids = [h for (h,) in db.execute(select(CheckResult.host_id).where(CheckResult.check_id == cid)).all()]
     db.delete(c)
     db.commit()
@@ -119,6 +148,8 @@ async def delete_check(cid: int, db: Session = Depends(get_db), user=Depends(req
     from ..services.alerts import evaluate_checks
     for hid in host_ids:  # resolves open alarms of this check
         await evaluate_checks(hid)
+    if was_trigger:
+        await svc.push_triggers()
     return {"ok": True}
 
 
@@ -129,6 +160,10 @@ async def test_check(data: TestIn, db: Session = Depends(get_db), _=Depends(requ
     host = db.get(Host, data.host_id)
     if not host:
         raise HTTPException(404, "Host nicht gefunden")
+    if data.type == "trigger":
+        return {"status": "unknown", "value": None, "duration_ms": 0,
+                "output": "Trigger lassen sich nicht testen – sie laufen auf dem Client und melden sich, sobald das "
+                          "Ereignis eintritt. Nach dem Speichern übernimmt der Agent den Trigger innerhalb weniger Sekunden."}
     _ = host.credential
     probe = HostCheck(**data.model_dump(exclude={"host_id"}))
     return await svc.execute(probe, host)
@@ -139,6 +174,8 @@ async def run_check(cid: int, host_id: int | None = None, db: Session = Depends(
     c = db.get(HostCheck, cid)
     if not c:
         raise HTTPException(404)
+    if c.type == "trigger":
+        raise HTTPException(400, "Trigger laufen auf dem Client und lassen sich nicht manuell ausführen")
     hosts = [h for h in db.scalars(select(Host)).all() if svc.applies(c, h) and (host_id is None or h.id == host_id)]
     for h in hosts:
         _ = h.credential
@@ -165,7 +202,8 @@ async def run_host_checks(hid: int, db: Session = Depends(get_db), _=Depends(req
     if not host:
         raise HTTPException(404)
     _ = host.credential
-    cs = [c for c in db.scalars(select(HostCheck).where(HostCheck.enabled)).all() if svc.applies(c, host)]
+    cs = [c for c in db.scalars(select(HostCheck).where(HostCheck.enabled)).all()
+          if c.type != "trigger" and svc.applies(c, host)]
     db.expunge_all()
     await svc.run_on_host(host, cs)
     return host_checks(hid, db)
@@ -177,6 +215,16 @@ def check_history(hid: int, cid: int, hours: int = 24, db: Session = Depends(get
     rows = db.scalars(select(CheckMetric).where(CheckMetric.host_id == hid, CheckMetric.check_id == cid,
                                                 CheckMetric.ts >= since).order_by(CheckMetric.ts)).all()
     return [{"ts": r.ts, "value": r.value, "status": r.status} for r in rows]
+
+
+@router.get("/hosts/{hid}/checks/{cid}/events")
+def check_events(hid: int, cid: int, limit: int = 50, db: Session = Depends(get_db), _=Depends(current_user)):
+    """Recent firings of a trigger check on this host."""
+    from ..models import TriggerEvent
+    rows = db.scalars(select(TriggerEvent).where(TriggerEvent.host_id == hid, TriggerEvent.check_id == cid)
+                      .order_by(TriggerEvent.ts.desc()).limit(min(limit, 500))).all()
+    return [{"id": r.id, "ts": r.ts, "severity": r.severity, "title": r.title, "detail": r.detail,
+             "source": r.source} for r in rows]
 
 
 @router.get("/checks/problems")

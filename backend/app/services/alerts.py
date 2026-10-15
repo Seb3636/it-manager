@@ -36,6 +36,7 @@ LABELS = {
     "ups_load": "USV-Last hoch", "ups_runtime": "USV-Restlaufzeit niedrig",
     "backup_failed": "Backup fehlgeschlagen",
     "check": "Eigener Check nicht OK",
+    "trigger": "Trigger auf einem Client ausgelöst",
 }
 
 
@@ -175,6 +176,7 @@ async def evaluate_checks(host_id: int):
             return
         rows = db.execute(select(CheckResult, HostCheck).join(HostCheck, HostCheck.id == CheckResult.check_id)
                           .where(CheckResult.host_id == host_id)).all()
+        rows = [(cr, chk) for cr, chk in rows if chk.type != "trigger"]  # triggers raise their own "trigger" alerts
         for rule in rules:
             if not _applies(rule, host):
                 continue
@@ -201,6 +203,61 @@ async def evaluate_checks(host_id: int):
             # checks that were deleted or no longer apply
             for k in open_keys - seen:
                 await _apply(db, rule, [(k.split(":", 1)[1], None)], f"host{host.id}")
+
+
+async def fire_trigger(host_id: int, check_id: int, check_name: str, host_name: str, severity: str,
+                       title: str, detail: str | None, te_id: int):
+    """One AlertEvent + notification per trigger firing (rule kind "trigger"). Each firing is its own event."""
+    sev = "critical" if severity == "crit" else "warning"
+    msg = f"Trigger „{check_name}“ auf {host_name}: {title}"
+    if detail:
+        msg = f"{msg}\n\n{detail}"
+    with session() as db:
+        host = db.get(Host, host_id)
+        rules = db.scalars(select(AlertRule).where(AlertRule.enabled, AlertRule.kind == "trigger")).all()
+        for rule in rules:
+            if not host or not _applies(rule, host):
+                continue
+            try:
+                await _apply(db, rule, [(f"trig{te_id}", msg[:4000])], f"host{host_id}", sev)
+            except Exception:
+                log.exception("Trigger-Alarm fehlgeschlagen")
+        from ..models import TriggerEvent
+        ev = db.scalar(select(AlertEvent).where(AlertEvent.key == f"host{host_id}:trig{te_id}"))
+        te = db.get(TriggerEvent, te_id)
+        if ev and te:
+            te.event_id = ev.id
+            db.commit()
+
+
+async def cool_trigger_alerts():
+    """Silently resolve open trigger alerts once their auto-resolve window has passed (no "Behoben"-notification)."""
+    from ..models import HostCheck, TriggerEvent
+    now = datetime.now(timezone.utc)
+    with session() as db:
+        rule_ids = db.scalars(select(AlertRule.id).where(AlertRule.kind == "trigger")).all()
+        if not rule_ids:
+            return
+        open_evs = db.scalars(select(AlertEvent).where(AlertEvent.rule_id.in_(list(rule_ids)),
+                                                       AlertEvent.resolved.is_(None))).all()
+        changed = []
+        for ev in open_evs:
+            suffix = ev.key.split(":", 1)[-1]
+            te = db.get(TriggerEvent, int(suffix[4:])) if suffix.startswith("trig") and suffix[4:].isdigit() else None
+            chk = db.get(HostCheck, te.check_id) if te else None
+            ar = (chk.config or {}).get("auto_resolve") if chk else None
+            window = int(ar) if str(ar).strip() not in ("", "None") else 900
+            if window <= 0:  # keep open until acknowledged
+                continue
+            started = ev.started.replace(tzinfo=timezone.utc) if ev.started and ev.started.tzinfo is None else ev.started
+            if started and (now - started).total_seconds() >= window:
+                ev.resolved = now
+                changed.append(ev)
+        if changed:
+            db.commit()
+            for ev in changed:
+                hub.publish("alert", {"id": ev.id, "message": ev.message, "state": "resolved",
+                                      "customer_id": tenancy.of_key(ev.key)})
 
 
 async def evaluate_certs():

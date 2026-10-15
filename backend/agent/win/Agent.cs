@@ -79,6 +79,11 @@ Get-CimInstance Win32_Process -Filter ""Name='powershell.exe'"" | Where-Object {
             Channel.Snapshot = () => { try { return Snapshot.Build(Ver.V); } catch (Exception e) { Error("Snapshot: " + e.Message); return null; } };
             Channel.Start(_cfg["url"], _cfg["token"], CfgBool("verify_tls", true), _cfg.ContainsKey("pin") ? _cfg["pin"] : null,
                           CfgBool("allow_commands", true), Ver.V, "service");
+            try {
+                Triggers.Configure(_cfg["url"], _cfg["token"]);
+                Channel.OnTriggersChanged = Triggers.Refresh;
+                Triggers.Start();
+            } catch (Exception e) { Error("Trigger einrichten: " + e.Message); }
         }
         bool? wasConnected = null;
         while (!_stop) {

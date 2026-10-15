@@ -10,7 +10,7 @@
 param([switch]$Once, [string]$Config, [switch]$ScanUpdates, [switch]$InstallUpdates, [switch]$SecurityOnly,
       [string]$Enroll, [string]$Token, [switch]$Insecure, [switch]$RestartAgent)
 
-$VERSION = "1.6.1"
+$VERSION = "1.7.0"
 $ErrorActionPreference = "SilentlyContinue"
 $ProgressPreference = "SilentlyContinue"
 try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}
@@ -318,6 +318,7 @@ public static class ItmChannel {
     public static volatile int Interval = 10;
     public static volatile string LastError;  // last connection problem (shown in the tray / agent log)
     public static volatile string HelpConfig;  // last help_config message (flat JSON)
+    public static volatile bool TriggersDirty;  // the server asked us to refetch the trigger list
     static readonly Dictionary<string, string> helpAcks = new Dictionary<string, string>();
     public static string TakeHelpAck(string r) { lock (helpAcks) { string v; if (helpAcks.TryGetValue(r, out v)) { helpAcks.Remove(r); return v; } return null; } }
     static ClientWebSocket ws; static readonly object sendLock = new object();
@@ -386,6 +387,8 @@ public static class ItmChannel {
         var m = Json.Parse(text); string t = m.Get("t"), id = m.Get("id");
         if (t == "welcome") { int i; if (int.TryParse(m.Get("interval"), out i)) Interval = i; Latest = m.Get("agent_version"); return; }
         if (t == "help_config") { HelpConfig = text; return; }
+        if (t == "triggers_changed") { TriggersDirty = true; return; }
+        if (t == "event_ack" || t == "keepalive") return;
         if (t == "help_ack") { lock (helpAcks) helpAcks[m.Get("ref") ?? ""] = m.Get("ok") == "true" ? "ok:" + m.Get("ticket") : "err:" + (m.Get("error") ?? ""); return; }
         if ((t == "spawn" || t == "write") && !allow) {
             Send(t == "spawn" ? "{\"t\":\"exit\",\"id\":" + id + ",\"code\":126}"
@@ -850,6 +853,112 @@ function Send-HelpReports {
     Where-Object { $_.LastWriteTime -lt (Get-Date).AddDays(-1) } | Remove-Item -Force -ErrorAction SilentlyContinue
 }
 
+# ------------------------------------------------------------------ trigger checks (client-side, event-driven)
+# Watch the Windows event log / a log file directly on this machine and report each matching occurrence over the
+# channel the moment it is polled (every report interval). The definitions come from GET /api/agent/triggers.
+$script:Triggers = @()
+$script:TriggersSynced = [datetime]::MinValue
+
+function Decode-Trig($v) {
+  if (-not $v) { return '' }
+  $v.Replace('%09', "`t").Replace('%0A', "`n").Replace('%0D', "`r").Replace('%25', '%')
+}
+
+function Update-Triggers($cfg) {
+  $dirty = $false
+  try { $dirty = [ItmChannel]::TriggersDirty } catch { }
+  if (-not $dirty -and ((Get-Date) - $script:TriggersSynced).TotalMinutes -lt 60) { return }
+  try { [ItmChannel]::TriggersDirty = $false } catch { }
+  $script:TriggersSynced = Get-Date
+  try {
+    $text = Invoke-RestMethod -Uri ($cfg.url.TrimEnd('/') + '/api/agent/triggers') -Headers @{ Authorization = "Bearer $($cfg.token)" } -TimeoutSec 20 -UseBasicParsing
+  } catch { return }
+  if ($text -is [byte[]]) { $text = [Text.Encoding]::UTF8.GetString($text) }
+  $old = @{}; foreach ($t in $script:Triggers) { $old["$($t.id)"] = $t }
+  $new = @()
+  foreach ($line in ("$text" -split "`n")) {
+    if (-not $line.Trim()) { continue }
+    $d = @{}
+    foreach ($part in ($line -split "`t")) { $i = $part.IndexOf('='); if ($i -ge 0) { $d[$part.Substring(0, $i)] = Decode-Trig $part.Substring($i + 1) } }
+    if (-not $d.ContainsKey('id')) { continue }
+    $sig = (($d.GetEnumerator() | Sort-Object Name | ForEach-Object { "$($_.Name)=$($_.Value)" }) -join "`t")
+    $prev = $old["$($d.id)"]
+    if ($prev -and $prev.sig -eq $sig) { $new += $prev; continue }  # unchanged: keep the high-water marks
+    $new += [pscustomobject]@{ id = [int]$d.id; cfg = $d; sig = $sig; rid = [int64]0; pos = $null; baselined = $false }
+  }
+  $script:Triggers = $new
+}
+
+function Trig-TextOk($d, $text) {
+  if (-not $d.match) { return $true }
+  if ($d.mode -eq 're') { try { return [regex]::IsMatch("$text", $d.match, [Text.RegularExpressions.RegexOptions]::IgnoreCase) } catch { return $true } }
+  return ("$text".ToLower().Contains($d.match.ToLower()))
+}
+
+function Send-TrigEvent($t, $title, $detail) {
+  if (-not $title) { $title = $t.cfg.name }
+  $title = "$title".Trim(); if ($title.Length -gt 300) { $title = $title.Substring(0, 300) }
+  $name = $t.cfg.name
+  $full = if ($title -eq $name) { $title } else { $name + ': ' + $title }
+  $sev = if ($t.cfg.sev -eq 'crit') { 'crit' } else { 'warn' }
+  if ($detail -and $detail.Length -gt 4000) { $detail = $detail.Substring(0, 4000) }
+  $msg = @{ t = 'event'; check_id = $t.id; severity = $sev; title = $full; detail = $detail; source = $t.cfg.src } | ConvertTo-Json -Compress
+  try { [ItmChannel]::Send($msg) } catch { }
+}
+
+function Poll-WinEvent($t) {
+  $d = $t.cfg
+  $fh = @{ LogName = $(if ($d.channel) { $d.channel } else { 'System' }) }
+  if ($d.ids) { $ids = @($d.ids -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ -match '^\d+$' } | ForEach-Object { [int]$_ }); if ($ids.Count) { $fh.Id = $ids } }
+  if ($d.providers) { $pr = @($d.providers -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ }); if ($pr.Count) { $fh.ProviderName = $pr } }
+  if ($d.levels) { $lv = @($d.levels -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ -match '^\d+$' } | ForEach-Object { [int]$_ }); if ($lv.Count) { $fh.Level = $lv } }
+  if (-not $t.baselined) {
+    $last = Get-WinEvent -FilterHashtable $fh -MaxEvents 1 -ErrorAction SilentlyContinue
+    $t.rid = if ($last) { [int64]$last.RecordId } else { [int64]0 }
+    $t.baselined = $true
+    return
+  }
+  $fh.StartTime = (Get-Date).AddMinutes(-15)
+  $evs = @(Get-WinEvent -FilterHashtable $fh -MaxEvents 200 -ErrorAction SilentlyContinue | Where-Object { [int64]$_.RecordId -gt $t.rid })
+  if (-not $evs.Count) { return }
+  $max = $t.rid
+  foreach ($e in ($evs | Sort-Object RecordId)) {
+    if ([int64]$e.RecordId -gt $max) { $max = [int64]$e.RecordId }
+    $m = ''; try { $m = $e.Message } catch { }
+    if (-not (Trig-TextOk $d $m)) { continue }
+    $title = if ($m) { (("$m" -split "`r?`n")[0]) } else { "$($e.ProviderName) Ereignis $($e.Id)" }
+    $detail = "Protokoll: $($fh.LogName)`r`nQuelle: $($e.ProviderName)`r`nEreignis-ID: $($e.Id)" + $(if ($m) { "`r`n`r`n$m" } else { '' })
+    Send-TrigEvent $t $title $detail
+  }
+  $t.rid = $max
+}
+
+function Poll-Logfile($t) {
+  $path = $t.cfg.path
+  if (-not $path) { return }
+  if (-not (Test-Path -LiteralPath $path)) { $t.pos = $null; return }
+  $len = (Get-Item -LiteralPath $path).Length
+  if ($t.pos -eq $null) { $t.pos = $len; return }   # baseline: only new lines from now on
+  if ($len -lt $t.pos) { $t.pos = [int64]0 }         # truncated / rotated
+  if ($len -le $t.pos) { return }
+  $text = ''
+  $fs = [IO.File]::Open($path, 'Open', 'Read', 'ReadWrite')
+  try { $fs.Seek([int64]$t.pos, 'Begin') | Out-Null; $sr = New-Object IO.StreamReader($fs); $text = $sr.ReadToEnd(); $t.pos = $fs.Position } finally { $fs.Close() }
+  foreach ($line in ("$text" -split "`r?`n")) {
+    if (-not $line) { continue }
+    if (Trig-TextOk $t.cfg $line) { $ln = if ($line.Length -gt 200) { $line.Substring(0, 200) } else { $line }; Send-TrigEvent $t $ln $line }
+  }
+}
+
+function Poll-Triggers {
+  foreach ($t in $script:Triggers) {
+    try {
+      if ($t.cfg.src -eq 'winevent') { Poll-WinEvent $t }
+      elseif ($t.cfg.src -eq 'logfile') { Poll-Logfile $t }
+    } catch { }
+  }
+}
+
 # ------------------------------------------------------------------ tray icon (status, restart, log) for logged-on users
 # Tray.ps1 runs as the user (HKLM Run key at logon; the agent starts it in sessions that have none). It only reads
 # tray\status.json and log\agent.log; "Agent neu starten" runs the task \ITManager\AgentRestart, which users may start
@@ -1167,7 +1276,7 @@ function Invoke-Loop($cfgPath) {
         }
       }
     } catch { Set-AgentError "Meldung an den Server fehlgeschlagen: $($_.Exception.Message)" }
-    if ($channel -and [ItmChannel]::Connected) { try { Update-Help; Send-HelpReports } catch { } }
+    if ($channel -and [ItmChannel]::Connected) { try { Update-Help; Send-HelpReports } catch { }; try { Update-Triggers $cfg; Poll-Triggers } catch { } }
     Write-TrayStatus ($channel -and [ItmChannel]::Connected)
     if (((Get-Date) - $script:TrayChecked).TotalMinutes -ge 5) {
       $script:TrayChecked = Get-Date

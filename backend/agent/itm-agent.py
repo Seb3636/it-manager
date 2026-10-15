@@ -7,6 +7,7 @@
 import json
 import os
 import platform
+import re
 import socket
 import ssl
 import subprocess
@@ -16,7 +17,7 @@ import time
 import http.client
 import urllib.request
 
-VERSION = "1.7.0"
+VERSION = "1.8.0"
 IDLE_TIMEOUT = 50  # seconds without any frame from the server -> reconnect
 REAL_FS = {"ext2", "ext3", "ext4", "xfs", "btrfs", "zfs", "vfat", "f2fs", "reiserfs", "jfs", "ntfs", "ntfs3", "exfat", "nfs", "nfs4", "cifs", "fuse.mergerfs"}
 SKIP_NET = ("lo", "veth", "docker", "br-", "virbr", "vnet", "tap", "fwpr", "fwln", "fwbr", "cali", "flannel", "cni")
@@ -1097,6 +1098,7 @@ class Channel(threading.Thread):
         self.cfg, self.cfg_path, self.ws, self.remote = cfg, cfg_path, None, None
         self.interval, self.latest = int(cfg.get("interval", 10)), None
         self.connected = threading.Event()
+        self.triggers = None  # TriggerManager, set in loop()
 
     def send_report(self, snap):
         ws = self.ws
@@ -1104,6 +1106,19 @@ class Channel(threading.Thread):
             return False
         try:
             ws.send(json.dumps({"t": "report", "data": snap}))
+            return True
+        except Exception:
+            self.connected.clear()
+            return False
+
+    def send_event(self, check_id, severity, title, detail, source):
+        """Report a trigger firing over the channel; returns True if it went out."""
+        ws = self.ws
+        if not ws or not self.connected.is_set():
+            return False
+        try:
+            ws.send(json.dumps({"t": "event", "check_id": check_id, "severity": severity,
+                                "title": title, "detail": detail, "source": source}))
             return True
         except Exception:
             self.connected.clear()
@@ -1129,6 +1144,11 @@ class Channel(threading.Thread):
                     if m.get("t") == "welcome":
                         self.interval = int(m.get("interval", self.interval))
                         self.latest = m.get("agent_version")
+                    elif m.get("t") == "triggers_changed":
+                        if self.triggers:
+                            self.triggers.refresh()
+                    elif m.get("t") in ("event_ack", "keepalive"):
+                        pass
                     else:
                         self.remote.handle(m)
             except Exception as e:
@@ -1140,6 +1160,203 @@ class Channel(threading.Thread):
                 self.ws.close()
             time.sleep(delay)
             delay = min(delay * 2, 60)
+
+
+# ------------------------------------------------------------------ trigger checks (client-side, event-driven)
+def _trig_decode(v):
+    return (v or "").replace("%09", "\t").replace("%0A", "\n").replace("%0D", "\r").replace("%25", "%")
+
+
+def _parse_triggers(text):
+    out = []
+    for line in (text or "").splitlines():
+        if not line.strip():
+            continue
+        d = {}
+        for part in line.split("\t"):
+            k, _, v = part.partition("=")
+            d[k] = _trig_decode(v)
+        if d.get("id"):
+            out.append(d)
+    return out
+
+
+class _Matcher:
+    """Optional text filter for a trigger (substring or regex over the event text)."""
+
+    def __init__(self, t):
+        self.needle = t.get("match") or ""
+        self.rx = None
+        if self.needle and t.get("mode") == "re":
+            try:
+                self.rx = re.compile(self.needle)
+            except re.error:
+                self.rx = None
+
+    def ok(self, text):
+        if not self.needle:
+            return True
+        return bool(self.rx.search(text)) if self.rx else (self.needle.lower() in (text or "").lower())
+
+
+class TriggerWatcher(threading.Thread):
+    """Watches one source on this client and reports matching events through the channel."""
+
+    def __init__(self, mgr, t):
+        super().__init__(daemon=True)
+        self.mgr, self.t = mgr, t
+        self.cid = int(t["id"])
+        self.name = t.get("name") or "Trigger"
+        self.src = t.get("src")
+        self.sev = "crit" if t.get("sev") == "crit" else "warn"
+        self.cooldown = int(t.get("cooldown") or 0)
+        self.match = _Matcher(t)
+        self.stop = threading.Event()
+        self._last = {}
+        self.proc = None
+
+    def fire(self, title, detail=""):
+        title = (title or self.name).strip()[:300] or self.name
+        now = time.time()
+        if self.cooldown > 0 and now - self._last.get(title, 0) < self.cooldown:
+            return
+        self._last[title] = now
+        if len(self._last) > 500:
+            self._last = {k: v for k, v in self._last.items() if now - v < max(self.cooldown, 3600)}
+        self.mgr.channel.send_event(self.cid, self.sev, f"{self.name}: {title}" if title != self.name else title,
+                                    (detail or "")[:4000] or None, self.src)
+
+    def run(self):
+        try:
+            if self.src == "journal":
+                self._run_journal()
+            elif self.src == "logfile":
+                self._run_logfile()
+        except Exception as e:  # noqa: BLE001
+            sys.stderr.write("trigger %s: %s\n" % (self.cid, e))
+
+    def _run_journal(self):
+        while not self.stop.is_set():
+            cmd = ["journalctl", "-f", "-n", "0", "-o", "json", "--no-pager"]
+            if self.t.get("unit"):
+                cmd += ["-u", self.t["unit"]]
+            pr = self.t.get("priority")
+            if pr not in (None, ""):
+                cmd += ["-p", str(pr)]
+            try:
+                self.proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=1,
+                                             universal_newlines=True)
+            except FileNotFoundError:
+                sys.stderr.write("trigger %s: journalctl nicht verfügbar\n" % self.cid)
+                return
+            for line in self.proc.stdout:
+                if self.stop.is_set():
+                    break
+                try:
+                    j = json.loads(line)
+                except ValueError:
+                    continue
+                msg = j.get("MESSAGE")
+                if isinstance(msg, list):  # binary payload: list of byte values
+                    try:
+                        msg = bytes(msg).decode("utf-8", "replace")
+                    except Exception:  # noqa: BLE001
+                        msg = ""
+                msg = msg or ""
+                if not self.match.ok(msg):
+                    continue
+                who = j.get("_SYSTEMD_UNIT") or j.get("SYSLOG_IDENTIFIER") or j.get("_COMM") or ""
+                self.fire(msg.splitlines()[0][:200] if msg else (who or "Journal-Ereignis"),
+                          (f"Dienst: {who}\n" if who else "") + msg)
+            try:
+                self.proc.terminate()
+            except Exception:  # noqa: BLE001
+                pass
+            if not self.stop.is_set():
+                self.stop.wait(3)  # journalctl ended unexpectedly – restart with backoff
+
+    def _run_logfile(self):
+        path = self.t.get("path")
+        if not path:
+            return
+        pos, inode = None, None
+        while not self.stop.is_set():
+            try:
+                st = os.stat(path)
+                if inode != st.st_ino or (pos is not None and st.st_size < pos):
+                    inode, pos = st.st_ino, 0  # new or truncated file: read from the start
+                with open(path, "r", errors="replace") as f:
+                    if pos is None:
+                        f.seek(0, os.SEEK_END)  # first run: only new lines from now on
+                        pos = f.tell()
+                    else:
+                        f.seek(pos)
+                    for line in f:
+                        if not line.endswith("\n"):
+                            break  # partial line – wait for the rest
+                        pos = f.tell()
+                        line = line.rstrip("\r\n")
+                        if line and self.match.ok(line):
+                            self.fire(line[:200], line)
+            except FileNotFoundError:
+                pos, inode = None, None
+            except Exception as e:  # noqa: BLE001
+                sys.stderr.write("trigger %s (logfile): %s\n" % (self.cid, e))
+            self.stop.wait(1.5)
+
+    def shutdown(self):
+        self.stop.set()
+        if self.proc:
+            try:
+                self.proc.terminate()
+            except Exception:  # noqa: BLE001
+                pass
+
+
+class TriggerManager(threading.Thread):
+    """Fetches the host's trigger definitions and keeps one watcher per trigger running."""
+
+    def __init__(self, cfg, channel):
+        super().__init__(daemon=True)
+        self.cfg, self.channel = cfg, channel
+        self.watchers = {}  # cid -> (line, TriggerWatcher)
+        self._refresh = threading.Event()
+
+    def refresh(self):
+        self._refresh.set()
+
+    def run(self):
+        while True:
+            try:
+                self._sync()
+            except Exception as e:  # noqa: BLE001
+                sys.stderr.write("triggers: %s\n" % e)
+            self._refresh.wait(300)  # periodic refetch as a fallback; the server also nudges us
+            self._refresh.clear()
+
+    def _sync(self):
+        status, body = https(self.cfg, "GET", "/api/agent/triggers",
+                             headers={"Authorization": "Bearer " + self.cfg["token"]}, timeout=20)
+        if status != 200:
+            return
+        wanted = {}
+        for t in _parse_triggers(body.decode("utf-8", "replace")):
+            wanted[int(t["id"])] = t
+        # stop watchers that are gone or changed
+        for cid in list(self.watchers):
+            line, w = self.watchers[cid]
+            raw = "\t".join(f"{k}={v}" for k, v in sorted((wanted.get(cid) or {}).items()))
+            if cid not in wanted or raw != line:
+                w.shutdown()
+                del self.watchers[cid]
+        # start new/changed watchers
+        for cid, t in wanted.items():
+            if cid in self.watchers:
+                continue
+            line = "\t".join(f"{k}={v}" for k, v in sorted(t.items()))
+            w = TriggerWatcher(self, t)
+            self.watchers[cid] = (line, w)
+            w.start()
 
 
 _beat = [time.time()]
@@ -1164,6 +1381,9 @@ def loop(cfg_path):
         ch = Channel(cfg, cfg_path)
         ch.start()
         ch.connected.wait(10)
+        tm = TriggerManager(cfg, ch)
+        ch.triggers = tm
+        tm.start()
     threading.Thread(target=watchdog, daemon=True).start()
     s = Sampler()
     time.sleep(1)
