@@ -80,7 +80,7 @@ const onlineClients = computed(() => clients.value.filter(c => c.online))
         würdest du direkt an diesem Client sitzen.</p>
     </header>
 
-    <div class="card bar">
+    <div class="card vbbar">
       <div class="controls">
         <label v-if="customers.length > 1 || !customerId" class="field">
           <span>Kunde</span>
@@ -101,12 +101,12 @@ const onlineClients = computed(() => clients.value.filter(c => c.online))
         <span v-if="customerId && !onlineClients.length" class="muted small note">Kein Client dieses Kunden ist online.</span>
       </div>
       <div class="addr">
-        <button class="ghost nav" :disabled="!sid" title="Zur Startseite" @click="goHome">⌂</button>
-        <button class="ghost nav" :disabled="!sid" title="Neu laden" @click="reload">⟳</button>
+        <button class="ghost navbtn" :disabled="!sid" title="Zur Startseite" @click="goHome">⌂</button>
+        <button class="ghost navbtn" :disabled="!sid" title="Neu laden" @click="reload">⟳</button>
         <input v-model="address" placeholder="z. B. 192.168.1.1 oder https://192.168.1.1:4443"
                @keyup.enter="url = address; openSession()" />
         <button class="primary" :disabled="busy" @click="url = address; openSession()">Öffnen</button>
-        <button v-if="sid" class="ghost nav" title="Sitzung schließen" @click="closeSession">✕</button>
+        <button v-if="sid" class="ghost navbtn" title="Sitzung schließen" @click="closeSession">✕</button>
       </div>
       <div v-if="err" class="err">{{ err }}</div>
     </div>
@@ -126,7 +126,7 @@ const onlineClients = computed(() => clients.value.filter(c => c.online))
 
 <style scoped>
 .vb { display: flex; flex-direction: column; min-height: 0; }
-.bar { display: flex; flex-direction: column; gap: 12px; }
+.vbbar { display: flex; flex-direction: column; gap: 12px; }
 .controls { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 14px; }
 .field { display: flex; flex-direction: column; gap: 4px; font-weight: 600; font-size: 13px; }
 .field select { font: inherit; padding: 7px 10px; min-width: 200px; max-width: 100%; }
@@ -134,7 +134,7 @@ const onlineClients = computed(() => clients.value.filter(c => c.online))
 .addr { display: flex; align-items: stretch; gap: 6px; }
 .addr input { flex: 1 1 auto; min-width: 0; font: inherit; font-family: var(--mono, monospace); padding: 8px 10px; }
 .addr button { flex: none; }
-.addr button.nav { font-size: 16px; line-height: 1; padding: 0 12px; }
+.addr button.navbtn { font-size: 16px; line-height: 1; padding: 0 12px; }
 .err { color: var(--crit); font-size: 13px; }
 .frame-wrap { flex: 1; padding: 0; overflow: hidden; min-height: 70vh; }
 .vframe { width: 100%; height: 100%; min-height: 70vh; border: 0; background: #fff; display: block; }
