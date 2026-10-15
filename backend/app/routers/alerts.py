@@ -214,3 +214,130 @@ def ack_event(eid: int, db: Session = Depends(get_db), user=Depends(require("ope
     e.acknowledged = True
     db.commit()
     return event_dict(e)
+
+
+def _fmt_local(ts) -> str:
+    if not ts:
+        return "–"
+    try:
+        from datetime import timezone as _tz
+        from zoneinfo import ZoneInfo
+        if ts.tzinfo is None:
+            ts = ts.replace(tzinfo=_tz.utc)
+        return ts.astimezone(ZoneInfo("Europe/Berlin")).strftime("%d.%m.%Y %H:%M")
+    except Exception:  # noqa: BLE001
+        return str(ts)
+
+
+def _event_context(db, e: AlertEvent):
+    """Facts about the affected object and a ready-to-use AI troubleshooting prompt for this alert."""
+    from ..models import Certificate, CheckResult, Host, HostCheck, NetworkDevice, TriggerEvent
+    rule = db.get(AlertRule, e.rule_id)
+    kind = rule.kind if rule else ""
+    kind_label = LABELS.get(kind, kind)
+    prefix, _, suffix = e.key.partition(":")
+    facts: list[tuple[str, str]] = []
+    platform = None
+    system_line = None
+
+    def oid(p):
+        return int(prefix[len(p):]) if prefix.startswith(p) and prefix[len(p):].isdigit() else None
+
+    host = db.get(Host, oid("host")) if oid("host") else None
+    device = db.get(NetworkDevice, oid("sw")) if oid("sw") else None
+    cert = db.get(Certificate, oid("cert")) if oid("cert") else None
+
+    if host:
+        s = host.snapshot or {}
+        platform = host.platform or "linux"
+        system_line = f"{host.name} ({s.get('os') or platform})"
+        facts.append(("System", host.name))
+        if s.get("os"):
+            facts.append(("Betriebssystem", s["os"]))
+        if s.get("manufacturer") or s.get("model"):
+            facts.append(("Gerät", " ".join(x for x in (s.get("manufacturer"), s.get("model")) if x)))
+        facts.append(("IP-Adresse", host.address))
+        facts.append(("Zugriff", "Agent" if (host.transport or "ssh") == "agent" else "SSH"))
+        if kind in ("cpu", "load"):
+            facts.append(("CPU", f"{s.get('cpu')}% · {s.get('cpu_count')} Kerne · {s.get('cpu_model') or ''}".strip()))
+            if s.get("load"):
+                facts.append(("Load", " / ".join(str(x) for x in s["load"])))
+        if kind == "mem":
+            m = s.get("mem") or {}
+            facts.append(("RAM", f"{m.get('percent')}% belegt von {round((m.get('total') or 0) / 1e9, 1)} GB"))
+        if kind == "disk":
+            for d in s.get("disks") or []:
+                facts.append((f"Laufwerk {d.get('mount')}", f"{d.get('percent')}% belegt · {round((d.get('free') or 0) / 1e9, 1)} GB frei · {d.get('fs')}"))
+        if kind == "service":
+            facts.append(("Fehlgeschlagene Dienste", ", ".join(s.get("failed_units") or []) or "–"))
+        if kind == "container":
+            bad = [f"{c.get('name')} ({c.get('status')})" for c in ((s.get("docker") or {}).get("containers") or [])
+                   if c.get("state") in ("exited", "dead", "restarting") or c.get("health") == "unhealthy"]
+            facts.append(("Container", ", ".join(bad) or "–"))
+        if kind in ("updates", "reboot"):
+            u = s.get("updates") or {}
+            facts.append(("Updates", f"{u.get('count') or 0} ausstehend" + (f", {u.get('security')} Security" if u.get("security") else "")))
+            if u.get("reboot_required"):
+                facts.append(("Neustart", "erforderlich"))
+        if kind == "offline":
+            facts.append(("Zuletzt gesehen", _fmt_local(host.last_seen)))
+            if host.last_error:
+                facts.append(("Letzter Fehler", host.last_error))
+        if kind == "check" and suffix.startswith("check"):
+            chk = db.get(HostCheck, int(suffix[5:])) if suffix[5:].isdigit() else None
+            cr = db.scalar(select(CheckResult).where(CheckResult.check_id == (chk.id if chk else 0),
+                                                     CheckResult.host_id == host.id)) if chk else None
+            if chk:
+                facts.append(("Check", chk.name + (f" ({chk.description})" if chk.description else "")))
+            if cr and cr.output:
+                facts.append(("Ausgabe", cr.output[:800]))
+        if kind == "trigger" and suffix.startswith("trig"):
+            te = db.get(TriggerEvent, int(suffix[4:])) if suffix[4:].isdigit() else None
+            if te:
+                facts.append(("Ereignis", te.title))
+                if te.detail:
+                    facts.append(("Details", te.detail[:1200]))
+    elif device:
+        s = device.snapshot or {}
+        system_line = f"{device.name} ({device.kind}, {device.address})"
+        facts.append(("Gerät", device.name))
+        facts.append(("Typ", device.kind))
+        facts.append(("Adresse", device.address))
+        if s.get("vendor"):
+            facts.append(("Hersteller", s["vendor"]))
+        if (s.get("system") or {}).get("descr"):
+            facts.append(("Beschreibung", s["system"]["descr"][:300]))
+        facts.append(("Status", "online" if device.status == "online" else "nicht erreichbar"))
+        if device.last_error:
+            facts.append(("Letzter Fehler", device.last_error))
+    elif cert:
+        system_line = f"Zertifikat {cert.name}"
+        facts.append(("Zertifikat", cert.name))
+        facts.append(("Domains", ", ".join(cert.domains or [])))
+        if cert.not_after:
+            facts.append(("Läuft ab", _fmt_local(cert.not_after)))
+        if cert.last_error:
+            facts.append(("Fehler", cert.last_error))
+
+    # assemble the prompt
+    p = [f"Du bist ein erfahrener IT-Administrator. Analysiere die folgende Überwachungs-Warnung aus unserem "
+         f"IT-Monitoring und hilf mir, sie zu beheben.", "", "## Warnung",
+         f"- Art: {kind_label}", f"- Schweregrad: {e.severity}", f"- Meldung: {e.message}",
+         f"- Besteht seit: {_fmt_local(e.started)}"]
+    if facts:
+        p += ["", "## Betroffenes System"]
+        p += [f"- {k}: {v}" for k, v in facts]
+    p += ["", "## Aufgabe",
+          "1. Nenne die wahrscheinlichsten Ursachen für dieses Problem.",
+          "2. Gib eine konkrete Schritt-für-Schritt-Anleitung zur Diagnose und Behebung"
+          + (f" (mit Beispielbefehlen für {platform})." if platform else "."),
+          "3. Nenne mögliche Risiken/Nebenwirkungen und wie ich den Erfolg der Maßnahme überprüfe.",
+          "Antworte auf Deutsch, strukturiert und praxisnah."]
+    return {"kind": kind, "kind_label": kind_label, "rule_name": rule.name if rule else None,
+            "system": system_line, "facts": [{"k": k, "v": v} for k, v in facts], "prompt": "\n".join(p)}
+
+
+@router.get("/events/{eid}")
+def event_detail(eid: int, db: Session = Depends(get_db), _=Depends(current_user)):
+    e = _get(db, AlertEvent, eid)
+    return {**event_dict(e), **_event_context(db, e)}

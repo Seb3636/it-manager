@@ -6,7 +6,8 @@ import { branding } from '../branding'
 import Activity from '../components/Activity.vue'
 import Bar from '../components/Bar.vue'
 import Status from '../components/Status.vue'
-import { can, showRun, store } from '../store'
+import Modal from '../components/Modal.vue'
+import { can, showRun, store, toast } from '../store'
 import { ago, byIp, DEVICE_ICONS, dt, duration, ms, rate } from '../utils'
 
 const data = ref(null)
@@ -40,6 +41,19 @@ const stats = computed(() => {
   }
 })
 async function ack(a) { await post(`/events/${a.id}/ack`); a.acknowledged = true }
+
+const detail = ref(null)
+const detailBusy = ref(false)
+async function openDetail(a) {
+  detail.value = { ...a, loading: true }
+  detailBusy.value = true
+  try { detail.value = { ...a, ...(await get(`/events/${a.id}`)) } } catch { detail.value = { ...a, error: true } } finally { detailBusy.value = false }
+}
+async function copyPrompt() {
+  try { await navigator.clipboard.writeText(detail.value.prompt); toast('KI-Prompt kopiert', 'success') }
+  catch { toast('Kopieren nicht möglich – bitte manuell markieren', 'error') }
+}
+async function ackDetail() { await ack(detail.value); detail.value.acknowledged = true }
 </script>
 
 <template>
@@ -82,15 +96,40 @@ async function ack(a) { await post(`/events/${a.id}/ack`); a.acknowledged = true
     <div v-if="data.alerts.length" class="card mb" style="border-color:color-mix(in srgb,var(--crit) 50%,transparent)">
       <h2>Aktive Alarme ({{ data.alerts.length }})</h2>
       <table>
-        <tr v-for="a in data.alerts" :key="a.id" :style="{ opacity: a.acknowledged ? .55 : 1 }">
+        <tr v-for="a in data.alerts" :key="a.id" class="click" :style="{ opacity: a.acknowledged ? .55 : 1 }" @click="openDetail(a)">
           <td style="width:90px"><span class="badge" :class="a.severity">{{ a.severity }}</span></td>
           <td>{{ a.message }}</td>
-          <td class="small nowrap"><router-link v-if="a.target?.link" :to="a.target.link">{{ a.target.name }} →</router-link></td>
+          <td class="small nowrap" @click.stop><router-link v-if="a.target?.link" :to="a.target.link">{{ a.target.name }} →</router-link></td>
           <td class="muted small nowrap">{{ ago(a.started) }}</td>
-          <td class="right"><button v-if="!a.acknowledged && can('operator')" class="sm" @click="ack(a)">Bestätigen</button></td>
+          <td class="right" @click.stop><button class="sm" @click="openDetail(a)">Details</button>
+            <button v-if="!a.acknowledged && can('operator')" class="sm" @click="ack(a)">Bestätigen</button></td>
         </tr>
       </table>
     </div>
+
+    <Modal v-if="detail" :title="detail.kind_label || 'Alarm'" size="wide" @close="detail = null">
+      <div class="row mb"><span class="badge" :class="detail.severity">{{ detail.severity }}</span>
+        <span v-if="detail.system" class="muted">{{ detail.system }}</span>
+        <span class="muted small">· seit {{ ago(detail.started) }}</span>
+        <router-link v-if="detail.target?.link" :to="detail.target.link" class="btn sm" @click="detail = null">{{ detail.target.name }} öffnen →</router-link>
+      </div>
+      <p style="margin:0 0 12px;white-space:pre-wrap">{{ detail.message }}</p>
+      <div v-if="detailBusy" class="muted small"><span class="spin"></span> lade Details …</div>
+      <table v-if="detail.facts?.length" class="mb">
+        <tr v-for="f in detail.facts" :key="f.k"><td class="muted nowrap" style="width:160px;vertical-align:top">{{ f.k }}</td>
+          <td style="white-space:pre-wrap">{{ f.v }}</td></tr>
+      </table>
+      <template v-if="detail.prompt">
+        <div class="row between" style="margin-bottom:6px"><strong class="small">KI-Prompt zur Fehlerbehebung</strong>
+          <button class="sm primary" @click="copyPrompt">📋 Prompt kopieren</button></div>
+        <pre class="small" style="max-height:300px;white-space:pre-wrap">{{ detail.prompt }}</pre>
+        <p class="hint">In ChatGPT, Claude o. Ä. einfügen. Prüfe vorgeschlagene Befehle vor dem Ausführen – keine sensiblen Daten teilen.</p>
+      </template>
+      <template #foot>
+        <button v-if="detail.id && !detail.acknowledged && can('operator')" @click="ackDetail">Bestätigen</button>
+        <button class="primary" @click="detail = null">Schließen</button>
+      </template>
+    </Modal>
 
     <div class="card mb">
       <h2>Hosts</h2>
