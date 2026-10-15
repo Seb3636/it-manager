@@ -10,7 +10,7 @@
 param([switch]$Once, [string]$Config, [switch]$ScanUpdates, [switch]$InstallUpdates, [switch]$SecurityOnly,
       [string]$Enroll, [string]$Token, [switch]$Insecure, [switch]$RestartAgent)
 
-$VERSION = "1.8.0"
+$VERSION = "1.9.0"
 $ErrorActionPreference = "SilentlyContinue"
 $ProgressPreference = "SilentlyContinue"
 try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}
@@ -205,6 +205,24 @@ function Get-Identity {
   return $script:Identity
 }
 
+function Get-Nics {
+  # physical network adapters with their assigned IPs (for switch-port correlation on the server)
+  $cfg = @{}
+  foreach ($c in (Get-CimInstance Win32_NetworkAdapterConfiguration -OperationTimeoutSec 20)) { $cfg["$($c.Index)"] = $c }
+  $out = @()
+  foreach ($a in (Get-CimInstance Win32_NetworkAdapter -OperationTimeoutSec 20 -Filter "PhysicalAdapter=true")) {
+    if (-not $a.MACAddress) { continue }
+    if ("$($a.PNPDeviceID)".StartsWith('ROOT\') -or "$($a.Description)" -match 'Loopback') { continue }
+    $c = $cfg["$($a.Index)"]
+    $ips = @(); $gw = $null; $dhcp = $false
+    if ($c) { $ips = @($c.IPAddress | Where-Object { $_ }); if ($c.DefaultIPGateway) { $gw = $c.DefaultIPGateway[0] }; $dhcp = [bool]$c.DHCPEnabled }
+    $out += @{ name = $(if ($a.NetConnectionID) { $a.NetConnectionID } else { $a.Name }); desc = "$($a.Description)"
+      mac = $a.MACAddress.ToLower(); up = ($a.NetConnectionStatus -eq 2); speed = $(if ($a.Speed) { [double]$a.Speed } else { $null })
+      ips = @($ips); gateway = $gw; dhcp = $dhcp }
+  }
+  return @($out)
+}
+
 function Get-Snapshot($prevNet) {
   $os = Get-CimInstance Win32_OperatingSystem -OperationTimeoutSec 20
   $cs = Get-CimInstance Win32_ComputerSystem -OperationTimeoutSec 20
@@ -245,6 +263,7 @@ function Get-Snapshot($prevNet) {
     docker = @{ containers = @() }; failed_units = $failed; updates = (Get-Updates)
     users = $u.users; last_user = $u.last; gpus = $gpus
     domain = $cs.Domain; manufacturer = $cs.Manufacturer; model = $cs.Model
+    nics = @(try { Get-Nics } catch { })
     ts = (Get-Epoch (Get-Date))
   }
   foreach ($kv in (Get-Identity).GetEnumerator()) { $snap[$kv.Key] = $kv.Value }

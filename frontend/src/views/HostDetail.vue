@@ -23,7 +23,7 @@ import CustomerBadge from '../components/CustomerBadge.vue'
 import LinkedDocs from '../components/LinkedDocs.vue'
 import CustomerSelect from '../components/CustomerSelect.vue'
 import { can, showRun, store, toast } from '../store'
-import { ago, bytes, dt, duration, fmtValue, rate } from '../utils'
+import { ago, bytes, dt, duration, fmtValue, rate, speed } from '../utils'
 
 const props = defineProps({ id: String })
 const route = useRoute()
@@ -45,16 +45,19 @@ async function loadDesk() { desk.value = can('admin') && (host.value?.desktop?.e
 watch(() => `${host.value?.desktop?.enabled}|${host.value?.desktop?.assist}`, loadDesk)
 async function deskSaved() { await load(); await loadDesk() }
 async function loadMetrics() { metrics.value = await get(`/hosts/${props.id}/metrics?hours=${hours.value}`) }
+const nics = ref([])
+async function loadNics() { nics.value = await get(`/hosts/${props.id}/nics`, { silent: true }).catch(() => []) }
 onMounted(async () => {
   await load()
   if (tab.value === 'settings') editForm()
   loadMetrics()
+  loadNics()
   if (can('operator')) credentials.value = await get('/credentials')
 })
 watch(tab, t => router.replace({ query: { tab: t } }))
 watch(hours, loadMetrics)
 // live updates: refresh full snapshot when summary changes
-watch(() => store.hosts[props.id]?.last_seen, (n, o) => { if (o && n !== o) load() })
+watch(() => store.hosts[props.id]?.last_seen, (n, o) => { if (o && n !== o) { load(); loadNics() } })
 
 const snap = computed(() => host.value?.snapshot || {})
 // dedicated VRAM; integrated GPUs (little dedicated memory) use shared system memory like in the task manager
@@ -468,6 +471,38 @@ const tabs = computed(() => [
             </tr>
           </table>
         </div>
+      </div>
+      <div v-if="nics.length" class="card mb">
+        <div class="row between mb"><h2 style="margin:0">Netzwerkadapter</h2>
+          <span class="muted small">Switch-Port automatisch über die MAC-Tabelle der überwachten Switches</span></div>
+        <div class="table-wrap"><table>
+          <thead><tr><th>Adapter</th><th>Status</th><th>IP-Adressen</th><th>Switch-Port</th></tr></thead>
+          <tr v-for="(n, i) in nics" :key="i">
+            <td><strong>{{ n.name }}</strong><div v-if="n.desc && n.desc !== n.name" class="muted small">{{ n.desc }}</div>
+              <div class="muted small mono">{{ n.mac }}</div></td>
+            <td class="nowrap"><span class="badge" :class="n.up ? 'ok' : ''">{{ n.up ? 'Verbunden' : 'getrennt' }}</span>
+              <div v-if="n.speed" class="muted small">{{ speed(Math.round(n.speed / 1e6)) }}</div></td>
+            <td class="small"><div v-for="ip in n.ips" :key="ip" class="mono">{{ ip }}</div>
+              <span v-if="!n.ips.length" class="muted">–</span>
+              <div v-if="n.gateway" class="muted small">GW {{ n.gateway }}{{ n.dhcp ? ' · DHCP' : '' }}</div></td>
+            <td class="small">
+              <template v-if="n.switch">
+                <span class="dot" :class="n.switch.status"></span>
+                <router-link :to="`${n.switch.device_link}?port=${encodeURIComponent(n.switch.port)}`">{{ n.switch.device_name }}</router-link>
+                <span class="muted"> · Port</span> <strong>{{ n.switch.port }}</strong>
+                <span class="muted small" :title="n.switch.via === 'mac' ? `erkannt über die MAC-Tabelle (${n.switch.mac_count} MAC(s) an diesem Port)` : 'dokumentierte Verkabelung'"> · {{ n.switch.via === 'mac' ? 'auto' : 'dokumentiert' }}</span>
+                <div v-if="n.switch.port_info">
+                  <span class="badge" :class="n.switch.port_info.oper === 'up' ? 'ok' : n.switch.port_info.admin === 'down' ? '' : 'crit'">{{ n.switch.port_info.oper === 'up' ? 'Link' : 'kein Link' }}</span>
+                  <span v-if="n.switch.port_info.speed && n.switch.port_info.oper === 'up'"> {{ speed(n.switch.port_info.speed) }}</span>
+                  <span v-if="n.switch.port_info.pvid"> · VLAN {{ n.switch.port_info.pvid }}</span>
+                  <span v-if="n.switch.port_info.tagged?.length" class="muted"> + {{ n.switch.port_info.tagged.join(', ') }}</span>
+                  <span v-if="n.switch.port_info.poe === 'liefert'"> · ⚡ PoE</span>
+                </div>
+              </template>
+              <span v-else class="muted">nicht zugeordnet</span>
+            </td>
+          </tr>
+        </table></div>
       </div>
       <ConnectedTo :host-id="host.id" :customer-id="host.customer_id" class="mb" />
       <LinkedDocs :host-id="host.id" class="mb" />

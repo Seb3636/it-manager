@@ -103,6 +103,7 @@ public static class Snapshot {
         j.Raw("last_user", users.Item2);
         j.Raw("gpus", "[" + string.Join(",", Gpus()) + "]");
         j.S("domain", Str(cs, "Domain")); j.S("manufacturer", Str(cs, "Manufacturer")); j.S("model", Str(cs, "Model"));
+        j.Raw("nics", "[" + string.Join(",", Nics()) + "]");
         var id = Identity();
         j.S("serial", id[0]); j.S("board", id[1]); j.S("bios", id[2]); j.S("tz", id[3]);
         j.I("ts", Epoch(DateTime.UtcNow));
@@ -126,6 +127,40 @@ public static class Snapshot {
         if (string.IsNullOrEmpty(s)) return null;
         s = s.Trim();
         return (s.Length == 0 || s == "To be filled by O.E.M." || s == "Default string" || s == "None" || s == "System Serial Number") ? null : s;
+    }
+
+    // physical network adapters with their assigned IPs (for switch-port correlation on the server)
+    static List<string> Nics() {
+        var outl = new List<string>();
+        try {
+            var cfg = new Dictionary<uint, ManagementObject>();
+            foreach (var c in Query("SELECT Index,IPAddress,DefaultIPGateway,DHCPEnabled FROM Win32_NetworkAdapterConfiguration")) {
+                try { cfg[Convert.ToUInt32(c["Index"])] = c; } catch {}
+            }
+            foreach (var a in Query("SELECT Index,NetConnectionID,Name,Description,MACAddress,Speed,NetConnectionStatus,PNPDeviceID FROM Win32_NetworkAdapter WHERE PhysicalAdapter=true")) {
+                string mac = Str(a, "MACAddress");
+                if (string.IsNullOrEmpty(mac)) continue;
+                string pnp = Str(a, "PNPDeviceID") ?? "", desc = Str(a, "Description") ?? "";
+                if (pnp.StartsWith("ROOT\\") || desc.IndexOf("Loopback", StringComparison.OrdinalIgnoreCase) >= 0) continue;
+                uint idx = 0; try { idx = Convert.ToUInt32(a["Index"]); } catch {}
+                var ips = new List<string>(); string gw = null; bool dhcp = false;
+                ManagementObject c2;
+                if (cfg.TryGetValue(idx, out c2)) {
+                    var ipArr = c2["IPAddress"] as string[];
+                    if (ipArr != null) foreach (var ip in ipArr) if (!string.IsNullOrEmpty(ip)) ips.Add(ip);
+                    var gwArr = c2["DefaultIPGateway"] as string[]; if (gwArr != null && gwArr.Length > 0) gw = gwArr[0];
+                    try { dhcp = Convert.ToBoolean(c2["DHCPEnabled"]); } catch {}
+                }
+                long spd = 0; try { spd = Convert.ToInt64(a["Speed"]); } catch {}
+                int st = -1; try { st = Convert.ToInt32(a["NetConnectionStatus"]); } catch {}
+                var sb = new StringBuilder();
+                foreach (var ip in ips) { if (sb.Length > 0) sb.Append(','); sb.Append(Channel.J(ip)); }
+                outl.Add(new J().S("name", Str(a, "NetConnectionID") ?? Str(a, "Name")).S("desc", desc).S("mac", mac.ToLowerInvariant())
+                    .N("speed", spd > 0 ? (double?)spd : null).B("up", st == 2)
+                    .Raw("ips", "[" + sb + "]").S("gateway", gw).B("dhcp", dhcp).ToString());
+            }
+        } catch {}
+        return outl;
     }
 
     static string ReadUpdateCache() {

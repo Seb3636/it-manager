@@ -17,7 +17,7 @@ import time
 import http.client
 import urllib.request
 
-VERSION = "1.9.0"
+VERSION = "1.10.0"
 IDLE_TIMEOUT = 50  # seconds without any frame from the server -> reconnect
 REAL_FS = {"ext2", "ext3", "ext4", "xfs", "btrfs", "zfs", "vfat", "f2fs", "reiserfs", "jfs", "ntfs", "ntfs3", "exfat", "nfs", "nfs4", "cifs", "fuse.mergerfs"}
 SKIP_NET = ("lo", "veth", "docker", "br-", "virbr", "vnet", "tap", "fwpr", "fwln", "fwbr", "cali", "flannel", "cni")
@@ -136,6 +136,52 @@ def identity():
     _IDENT = {"manufacturer": dmi("sys_vendor"), "model": dmi("product_name"), "serial": dmi("product_serial"),
               "board": board, "bios": bios, "tz": tz}
     return _IDENT
+
+
+def nics():
+    """Physical network adapters with their assigned IPs (for switch-port correlation on the server)."""
+    base = "/sys/class/net"
+    try:
+        names = sorted(os.listdir(base))
+    except OSError:
+        return []
+    ips_by = {}
+    gw_by = {}
+    try:
+        r = subprocess.run(["ip", "-o", "addr", "show"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                           timeout=5, universal_newlines=True)
+        for line in (r.stdout or "").splitlines():
+            p = line.split()
+            if len(p) >= 4 and p[2] in ("inet", "inet6") and not p[3].startswith("fe80"):
+                ips_by.setdefault(p[1], []).append(p[3].split("/")[0])
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        r = subprocess.run(["ip", "route", "show", "default"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                           timeout=5, universal_newlines=True)
+        for line in (r.stdout or "").splitlines():
+            p = line.split()
+            if "via" in p and "dev" in p:
+                gw_by[p[p.index("dev") + 1]] = p[p.index("via") + 1]
+    except Exception:  # noqa: BLE001
+        pass
+    out = []
+    for n in names:
+        if n == "lo" or not os.path.exists(f"{base}/{n}/device"):  # only real/physical NICs
+            continue
+        mac = read(f"{base}/{n}/address").strip()
+        if not mac or mac == "00:00:00:00:00:00":
+            continue
+        spd = None
+        try:
+            s = int(read(f"{base}/{n}/speed").strip())
+            spd = s * 1000000 if s > 0 else None  # Mbit/s -> bit/s
+        except (ValueError, OSError):
+            spd = None
+        out.append({"name": n, "desc": None, "mac": mac.lower(),
+                    "up": read(f"{base}/{n}/operstate").strip() == "up", "speed": spd,
+                    "ips": ips_by.get(n, []), "gateway": gw_by.get(n), "dhcp": None})
+    return out
 
 
 def temperature():
@@ -610,6 +656,7 @@ class Sampler:
             "docker": docker(), "failed_units": failed_units(),
             "users": users, "last_user": last, "gpus": gpus(),
             "updates": with_release_dates(updates(), background=self.background),
+            "nics": nics(),
             **identity(),
             "ts": now,
         }

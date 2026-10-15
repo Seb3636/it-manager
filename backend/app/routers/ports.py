@@ -135,6 +135,68 @@ def host_links(hid: int, db: Session = Depends(get_db), _=Depends(current_user))
     return out
 
 
+def _coerce_nics(snap: dict) -> list[dict]:
+    """Normalise the agent's nics field (PowerShell's JSON unrolls single-element arrays to scalars)."""
+    nics = snap.get("nics")
+    if isinstance(nics, dict):
+        nics = [nics]
+    if not isinstance(nics, list):
+        return []
+    out = []
+    for n in nics:
+        if not isinstance(n, dict):
+            continue
+        ips = n.get("ips")
+        ips = [ips] if isinstance(ips, str) else (ips if isinstance(ips, list) else [])
+        out.append({**n, "ips": [i for i in ips if i], "mac": (n.get("mac") or "").lower()})
+    return out
+
+
+@router.get("/hosts/{hid}/nics")
+def host_nics(hid: int, request: Request, db: Session = Depends(get_db), user=Depends(current_user)):
+    """Physical adapters of the host with their IPs and the switch port each is plugged into
+    (documented cabling first, otherwise auto-detected via the switches' MAC tables)."""
+    host = db.get(Host, hid)
+    if not host:
+        raise HTTPException(404)
+    nics = _coerce_nics(host.snapshot or {})
+    scope = tenancy.selection(request, user)
+    devices = [d for d in db.scalars(select(NetworkDevice)).all() if tenancy.visible(d.customer_id, scope)]
+    # mac -> [(device, port)] from every switch's forwarding table
+    index: dict[str, list] = {}
+    for d in devices:
+        snap = d.snapshot or {}
+        pmap = {p.get("index"): p for p in (snap.get("ports") or []) if p.get("index") is not None}
+        for row in snap.get("macs") or []:
+            p = pmap.get(row.get("port"))
+            if p and row.get("mac"):
+                index.setdefault(row["mac"].lower(), []).append((d, p))
+    # documented host -> switch port links, keyed by the recorded NIC name
+    doc: dict[str, list] = {}
+    for l in db.scalars(select(PortLink).where(PortLink.target_type == "host", PortLink.target_id == hid)).all():
+        d = db.get(NetworkDevice, l.device_id)
+        if d:
+            doc.setdefault((l.target_port or "").strip().lower(), []).append((l, d))
+
+    def sw_dict(d, port, via, mac_count=None):
+        return {"device_id": d.id, "device_name": d.name, "device_link": f"/network/{d.id}", "status": d.status,
+                "kind": d.kind, "port": port, "port_info": _port_info(d, port), "mac_count": mac_count, "via": via}
+
+    out = []
+    for nic in nics:
+        sw = None
+        key = (nic.get("name") or "").strip().lower()
+        if key and key in doc:
+            l, d = doc[key][0]
+            sw = sw_dict(d, l.port, "doc")
+        if not sw and nic.get("mac") and nic["mac"] in index:
+            # the port with the fewest MACs is the most likely access (edge) port, not an uplink/trunk
+            d, p = sorted(index[nic["mac"]], key=lambda t: (t[1].get("macs") if t[1].get("macs") is not None else 1 << 30))[0]
+            sw = sw_dict(d, p.get("name"), "mac", p.get("macs"))
+        out.append({**nic, "switch": sw})
+    return out
+
+
 @router.get("/port-links/candidates")
 def candidates(request: Request, customer: int | None = None, db: Session = Depends(get_db), user=Depends(current_user)):
     """Everything that can be connected: hosts and devices (with their port names for uplinks) – of one customer:
