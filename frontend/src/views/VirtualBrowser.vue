@@ -81,14 +81,16 @@ const onlineClients = computed(() => clients.value.filter(c => c.online))
     </header>
 
     <div class="card bar">
-      <div class="row wrap">
-        <label v-if="customers.length > 1 || !customerId">Kunde
+      <div class="controls">
+        <label v-if="customers.length > 1 || !customerId" class="field">
+          <span>Kunde</span>
           <select v-model.number="customerId">
             <option :value="null" disabled>– wählen –</option>
             <option v-for="c in customers" :key="c.id" :value="c.id">{{ c.name }}</option>
           </select>
         </label>
-        <label>Über Client
+        <label class="field">
+          <span>Über Client</span>
           <select v-model.number="clientId" @change="switchClient">
             <option :value="null" disabled>– wählen –</option>
             <option v-for="c in clients" :key="c.id" :value="c.id" :disabled="!c.online">
@@ -96,15 +98,15 @@ const onlineClients = computed(() => clients.value.filter(c => c.online))
             </option>
           </select>
         </label>
-        <span v-if="customerId && !onlineClients.length" class="muted small">Kein Client dieses Kunden ist online.</span>
+        <span v-if="customerId && !onlineClients.length" class="muted small note">Kein Client dieses Kunden ist online.</span>
       </div>
-      <div class="row addr">
-        <button class="ghost" :disabled="!sid" title="Zurück zur Startseite" @click="goHome">⌂</button>
-        <button class="ghost" :disabled="!sid" title="Neu laden" @click="reload">⟳</button>
+      <div class="addr">
+        <button class="ghost nav" :disabled="!sid" title="Zur Startseite" @click="goHome">⌂</button>
+        <button class="ghost nav" :disabled="!sid" title="Neu laden" @click="reload">⟳</button>
         <input v-model="address" placeholder="z. B. 192.168.1.1 oder https://192.168.1.1:4443"
                @keyup.enter="url = address; openSession()" />
         <button class="primary" :disabled="busy" @click="url = address; openSession()">Öffnen</button>
-        <button v-if="sid" class="ghost" title="Sitzung schließen" @click="closeSession">✕</button>
+        <button v-if="sid" class="ghost nav" title="Sitzung schließen" @click="closeSession">✕</button>
       </div>
       <div v-if="err" class="err">{{ err }}</div>
     </div>
@@ -124,15 +126,16 @@ const onlineClients = computed(() => clients.value.filter(c => c.online))
 
 <style scoped>
 .vb { display: flex; flex-direction: column; min-height: 0; }
-.bar { position: sticky; top: 0; z-index: 2; }
-.bar .row { display: flex; gap: 12px; align-items: flex-end; }
-.bar .row.wrap { flex-wrap: wrap; margin-bottom: 10px; }
-.bar label { display: flex; flex-direction: column; gap: 3px; font-weight: 600; font-size: 13px; }
-.bar select { font: inherit; min-width: 180px; }
-.addr { align-items: center; }
-.addr input { flex: 1; font: inherit; font-family: var(--mono, monospace); padding: 7px 10px; }
-.addr button.ghost { font-size: 16px; padding: 6px 10px; }
-.err { color: var(--crit); margin-top: 8px; font-size: 13px; }
+.bar { display: flex; flex-direction: column; gap: 12px; }
+.controls { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 14px; }
+.field { display: flex; flex-direction: column; gap: 4px; font-weight: 600; font-size: 13px; }
+.field select { font: inherit; padding: 7px 10px; min-width: 200px; max-width: 100%; }
+.controls .note { align-self: center; }
+.addr { display: flex; align-items: stretch; gap: 6px; }
+.addr input { flex: 1 1 auto; min-width: 0; font: inherit; font-family: var(--mono, monospace); padding: 8px 10px; }
+.addr button { flex: none; }
+.addr button.nav { font-size: 16px; line-height: 1; padding: 0 12px; }
+.err { color: var(--crit); font-size: 13px; }
 .frame-wrap { flex: 1; padding: 0; overflow: hidden; min-height: 70vh; }
 .vframe { width: 100%; height: 100%; min-height: 70vh; border: 0; background: #fff; display: block; }
 .empty { text-align: center; color: var(--muted); }
