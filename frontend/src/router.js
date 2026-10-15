@@ -22,6 +22,7 @@ const routes = [
   { path: '/runs', component: () => import('./views/Runs.vue') },
   { path: '/runs/:id', component: () => import('./views/RunDetail.vue'), props: true },
   { path: '/notifications', component: () => import('./views/Notifications.vue') },
+  { path: '/messages', component: () => import('./views/Messages.vue') },
   { path: '/alerts', component: () => import('./views/Alerts.vue') },
   { path: '/users', component: () => import('./views/Users.vue') },
   { path: '/settings', component: () => import('./views/SettingsHub.vue') },

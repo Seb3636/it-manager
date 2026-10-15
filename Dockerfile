@@ -12,7 +12,7 @@ WORKDIR /w
 COPY backend/agent/win/ ./
 RUN mcs -sdk:4.5 -target:exe -platform:anycpu -optimize+ -out:ITManagerAgent.exe \
     -r:System.dll -r:System.Core.dll -r:System.ServiceProcess.dll -r:System.Management.dll \
-    Version.cs Channel.cs Snapshot.cs Tray.cs Triggers.cs Agent.cs \
+    Version.cs Channel.cs Snapshot.cs Tray.cs Triggers.cs Notices.cs Agent.cs \
  && ls -l ITManagerAgent.exe
 
 # ---------- Runtime

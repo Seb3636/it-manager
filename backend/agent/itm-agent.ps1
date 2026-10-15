@@ -10,7 +10,7 @@
 param([switch]$Once, [string]$Config, [switch]$ScanUpdates, [switch]$InstallUpdates, [switch]$SecurityOnly,
       [string]$Enroll, [string]$Token, [switch]$Insecure, [switch]$RestartAgent)
 
-$VERSION = "1.9.0"
+$VERSION = "1.10.0"
 $ErrorActionPreference = "SilentlyContinue"
 $ProgressPreference = "SilentlyContinue"
 try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}
@@ -343,6 +343,7 @@ using System.Net.Security;
 using System.Net.WebSockets;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 
@@ -417,11 +418,101 @@ public static class ItmChannel {
         try { Send("{\"t\":\"report\",\"data\":" + json + "}"); return true; } catch { Connected = false; return false; }
     }
 
+    // ---- user notices: pop a dialog in the logged-in user's session that must be acknowledged (service runs in session 0)
+    class Notice { public long Id; public string Title, Body, Sev; }
+    static readonly object nGate = new object();
+    static readonly Queue<Notice> nQueue = new Queue<Notice>();
+    static readonly HashSet<long> nSeen = new HashSet<long>();
+    static readonly HashSet<long> nDone = new HashSet<long>();
+    static bool nRunning;
+
+    static void NoticeHandle(Json m) {
+        long id; if (!long.TryParse(m.Get("id") ?? "", out id)) return;
+        var it = new Notice { Id = id, Title = m.Get("title"), Body = m.Get("body"), Sev = m.Get("severity") };
+        lock (nGate) {
+            if (nDone.Contains(id) || nSeen.Contains(id)) return;
+            nSeen.Add(id); nQueue.Enqueue(it);
+            if (!nRunning) { nRunning = true; var th = new Thread(NoticeWorker); th.IsBackground = true; th.Start(); }
+        }
+    }
+
+    static void NoticeWorker() {
+        while (true) {
+            Notice it; lock (nGate) { if (nQueue.Count == 0) { nRunning = false; return; } it = nQueue.Dequeue(); }
+            try { NoticeDeliver(it); } catch {}
+        }
+    }
+
+    static void NoticeDeliver(Notice it) {
+        int style = 0x10000 | 0x40000 | 0x1000;  // MB_SETFOREGROUND | MB_TOPMOST | MB_SYSTEMMODAL
+        if (it.Sev == "crit") style |= 0x10; else if (it.Sev == "warn") style |= 0x30; else style |= 0x40;
+        string title = string.IsNullOrEmpty(it.Title) ? "Mitteilung" : it.Title;
+        string body = it.Body ?? "";
+        for (int tries = 0; tries < 17280; tries++) {
+            int sid; string user;
+            if (NoticeSession(out sid, out user)) {
+                NoticeAck(it.Id, "shown", user);
+                int resp;
+                bool ok = WTSSendMessage(IntPtr.Zero, sid, title, title.Length * 2, body, body.Length * 2, style, 0, out resp, true);
+                if (ok) { lock (nGate) nDone.Add(it.Id); NoticeAck(it.Id, "acked", user); return; }
+            }
+            Thread.Sleep(5000);
+        }
+    }
+
+    static void NoticeAck(long id, string state, string user) {
+        try { Send("{\"t\":\"notice_ack\",\"id\":" + id + ",\"state\":" + J(state) + ",\"user\":" + J(user) + "}"); } catch {}
+    }
+
+    static bool NoticeSession(out int sid, out string user) {
+        sid = -1; user = null;
+        IntPtr pInfo; int count;
+        if (!WTSEnumerateSessions(IntPtr.Zero, 0, 1, out pInfo, out count)) return false;
+        try {
+            int size = Marshal.SizeOf(typeof(WTS_SESSION_INFO)); long best = -1; int console = -1;
+            try { console = (int)WTSGetActiveConsoleSessionId(); } catch {}
+            for (int i = 0; i < count; i++) {
+                var si = (WTS_SESSION_INFO)Marshal.PtrToStructure((IntPtr)(pInfo.ToInt64() + i * size), typeof(WTS_SESSION_INFO));
+                if (si.State != 0 || si.SessionID == 0) continue;  // 0 = WTSActive
+                string u = NoticeName(si.SessionID);
+                if (string.IsNullOrEmpty(u)) continue;
+                if (si.SessionID == console) { sid = si.SessionID; user = u; return true; }
+                if (best < 0) { best = si.SessionID; sid = si.SessionID; user = u; }
+            }
+            return best >= 0;
+        } finally { WTSFreeMemory(pInfo); }
+    }
+
+    static string NoticeName(int sid) {
+        string u = NoticeQuery(sid, 5), d = NoticeQuery(sid, 7);
+        if (string.IsNullOrEmpty(u)) return null;
+        return string.IsNullOrEmpty(d) ? u : d + "\\" + u;
+    }
+    static string NoticeQuery(int sid, int info) {
+        IntPtr buf; int bytes;
+        if (!WTSQuerySessionInformation(IntPtr.Zero, sid, info, out buf, out bytes)) return null;
+        try { return Marshal.PtrToStringAnsi(buf); } finally { WTSFreeMemory(buf); }
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct WTS_SESSION_INFO { public int SessionID; [MarshalAs(UnmanagedType.LPStr)] public string pWinStationName; public int State; }
+    [DllImport("wtsapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    static extern bool WTSSendMessage(IntPtr hServer, int SessionId, string pTitle, int TitleLength, string pMessage, int MessageLength, int Style, int Timeout, out int pResponse, bool bWait);
+    [DllImport("wtsapi32.dll", SetLastError = true)]
+    static extern bool WTSEnumerateSessions(IntPtr hServer, int Reserved, int Version, out IntPtr ppSessionInfo, out int pCount);
+    [DllImport("wtsapi32.dll")]
+    static extern void WTSFreeMemory(IntPtr pMemory);
+    [DllImport("wtsapi32.dll", SetLastError = true, CharSet = CharSet.Ansi)]
+    static extern bool WTSQuerySessionInformation(IntPtr hServer, int SessionId, int WTSInfoClass, out IntPtr ppBuffer, out int pBytesReturned);
+    [DllImport("kernel32.dll")]
+    static extern uint WTSGetActiveConsoleSessionId();
+
     static void Handle(string text) {
         var m = Json.Parse(text); string t = m.Get("t"), id = m.Get("id");
         if (t == "welcome") { int i; if (int.TryParse(m.Get("interval"), out i)) Interval = i; Latest = m.Get("agent_version"); return; }
         if (t == "help_config") { HelpConfig = text; return; }
         if (t == "triggers_changed") { TriggersDirty = true; return; }
+        if (t == "notice") { try { NoticeHandle(m); } catch {} return; }
         if (t == "event_ack" || t == "keepalive") return;
         if (t == "help_ack") { lock (helpAcks) helpAcks[m.Get("ref") ?? ""] = m.Get("ok") == "true" ? "ok:" + m.Get("ticket") : "err:" + (m.Get("error") ?? ""); return; }
         if ((t == "spawn" || t == "write") && !allow) {

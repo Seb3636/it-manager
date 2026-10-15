@@ -71,6 +71,7 @@ export const SECTIONS = [
           ['help → help_ack', 'Agent → Server', 'vom Benutzer gemeldetes Problem; Antwort mit Meldungsnummer'],
           ['triggers_changed', 'Server → Agent', 'Aufforderung, die Trigger-Liste neu zu laden (GET /api/agent/triggers)'],
           ['event → event_ack', 'Agent → Server', 'ein Trigger-Check hat auf dem Client ausgelöst (Ereignisprotokoll, Journal, Logdatei)'],
+          ['notice → notice_ack', 'Server → Agent → Server', 'Mitteilung an den angemeldeten Benutzer (quittierungspflichtiges Fenster); Antwort beim Anzeigen und beim Quittieren'],
           ['keepalive', 'Server → Agent', 'alle 30 s; Agents erkennen damit tote Verbindungen'],
         ],
       },

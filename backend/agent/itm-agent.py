@@ -8,6 +8,7 @@ import json
 import os
 import platform
 import re
+import shutil
 import socket
 import ssl
 import subprocess
@@ -17,7 +18,7 @@ import time
 import http.client
 import urllib.request
 
-VERSION = "1.10.0"
+VERSION = "1.11.0"
 IDLE_TIMEOUT = 50  # seconds without any frame from the server -> reconnect
 REAL_FS = {"ext2", "ext3", "ext4", "xfs", "btrfs", "zfs", "vfat", "f2fs", "reiserfs", "jfs", "ntfs", "ntfs3", "exfat", "nfs", "nfs4", "cifs", "fuse.mergerfs"}
 SKIP_NET = ("lo", "veth", "docker", "br-", "virbr", "vnet", "tap", "fwpr", "fwln", "fwbr", "cali", "flannel", "cni")
@@ -1203,6 +1204,18 @@ class Channel(threading.Thread):
             self.connected.clear()
             return False
 
+    def send_notice_ack(self, nid, state, user=None):
+        """Tell the server a user notice was shown / acknowledged."""
+        ws = self.ws
+        if not ws or not self.connected.is_set():
+            return False
+        try:
+            ws.send(json.dumps({"t": "notice_ack", "id": nid, "state": state, "user": user or ""}))
+            return True
+        except Exception:
+            self.connected.clear()
+            return False
+
     def run(self):
         delay = 2
         while True:
@@ -1226,6 +1239,8 @@ class Channel(threading.Thread):
                     elif m.get("t") == "triggers_changed":
                         if self.triggers:
                             self.triggers.refresh()
+                    elif m.get("t") == "notice":
+                        notice_show(self, m)
                     elif m.get("t") in ("event_ack", "keepalive"):
                         pass
                     else:
@@ -1239,6 +1254,78 @@ class Channel(threading.Thread):
                 self.ws.close()
             time.sleep(delay)
             delay = min(delay * 2, 60)
+
+
+# ------------------------------------------------------------------ user notices (dialog in the graphical session)
+_notice_seen = set()
+_notice_done = set()
+_notice_lock = threading.Lock()
+
+
+def notice_show(channel, m):
+    """A message the admin pushed; show it to a graphical user as a dialog that must be acknowledged (best effort –
+    headless servers simply have nowhere to show it and the notice stays open on the server)."""
+    try:
+        nid = int(m.get("id"))
+    except (TypeError, ValueError):
+        return
+    with _notice_lock:
+        if nid in _notice_done or nid in _notice_seen:
+            return
+        _notice_seen.add(nid)
+    t = threading.Thread(target=_notice_worker, args=(channel, nid, (m.get("title") or "Mitteilung"),
+                                                       (m.get("body") or ""), (m.get("severity") or "info")), daemon=True)
+    t.start()
+
+
+def _gui_sessions():
+    """[(user, uid, display)] for active graphical login sessions (x11/wayland)."""
+    out = []
+    try:
+        res = subprocess.run(["loginctl", "list-sessions", "--no-legend"], capture_output=True, text=True, timeout=5)
+        for line in res.stdout.splitlines():
+            parts = line.split()
+            if not parts:
+                continue
+            info = subprocess.run(["loginctl", "show-session", parts[0], "-p", "Name", "-p", "Type",
+                                   "-p", "Active", "-p", "Display", "-p", "User"],
+                                  capture_output=True, text=True, timeout=5).stdout
+            d = dict(x.split("=", 1) for x in info.splitlines() if "=" in x)
+            if d.get("Active") != "yes" or d.get("Type") not in ("x11", "wayland"):
+                continue
+            user, uid, disp = d.get("Name"), d.get("User"), d.get("Display") or ":0"
+            if user and uid:
+                out.append((user, uid, disp))
+    except Exception:
+        pass
+    return out
+
+
+def _notice_worker(channel, nid, title, body, sev):
+    tool = shutil.which("zenity") or shutil.which("kdialog")
+    for _ in range(17280):  # ~24 h at 5 s
+        sess = _gui_sessions()
+        if tool and sess:
+            user, uid, disp = sess[0]
+            channel.send_notice_ack(nid, "shown", user)
+            env = ["DISPLAY=%s" % disp, "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/%s/bus" % uid]
+            if tool.endswith("zenity"):
+                kind = "--error" if sev == "crit" else ("--warning" if sev == "warn" else "--info")
+                cmd = ["sudo", "-u", user, "env"] + env + [tool, kind, "--no-markup", "--title", title,
+                                                           "--text", (body or title)]
+            else:  # kdialog
+                cmd = ["sudo", "-u", user, "env"] + env + [tool, "--title", title, "--msgbox",
+                                                           (title + "\n\n" + body) if body else title]
+            try:
+                r = subprocess.run(cmd, timeout=86400)
+                if r.returncode == 0:
+                    with _notice_lock:
+                        _notice_done.add(nid)
+                    channel.send_notice_ack(nid, "acked", user)
+                    return
+            except Exception:
+                pass
+        time.sleep(5)
 
 
 # ------------------------------------------------------------------ trigger checks (client-side, event-driven)

@@ -172,6 +172,8 @@ async def channel(ws: WebSocket):
             from ..services import helpdesk
             await link.send(t="help_config", **helpdesk.agent_config())
         await link.send(t="triggers_changed")  # the agent fetches /api/agent/triggers
+        from ..services import notices as _notices
+        await _notices.push_pending(hid)  # re-deliver unacknowledged user messages
 
         async def keepalive():  # lets agents detect dead connections (Windows' ClientWebSocket hides protocol pings)
             while not link.closed:
@@ -201,6 +203,12 @@ async def channel(ws: WebSocket):
                     await link.send(t="event_ack", ref=ref, ok=bool(res.get("ok")), error=res.get("error"))
                 except Exception as e:  # noqa: BLE001
                     await link.send(t="event_ack", ref=ref, ok=False, error=str(e)[:200])
+            elif m.get("t") == "notice_ack":  # user saw / acknowledged a pushed message
+                from ..services import notices as _notices
+                try:
+                    await _notices.record_ack(hid, m)
+                except Exception:  # noqa: BLE001
+                    pass
             else:
                 link.dispatch(m)
     except (WebSocketDisconnect, asyncio.TimeoutError, RuntimeError, json.JSONDecodeError):

@@ -93,6 +93,7 @@ public static class Channel {
         if (t == "welcome") { int i; if (int.TryParse(m.Get("interval"), out i)) Interval = i; Latest = m.Get("agent_version"); return; }
         if (t == "help_config") { HelpConfig = text; return; }
         if (t == "triggers_changed") { if (OnTriggersChanged != null) { try { OnTriggersChanged(); } catch {} } return; }
+        if (t == "notice") { try { Notices.Handle(m); } catch {} return; }
         if (t == "event_ack" || t == "keepalive") return;
         if (t == "help_ack") { lock (helpAcks) helpAcks[m.Get("ref") ?? ""] = m.Get("ok") == "true" ? "ok:" + m.Get("ticket") : "err:" + (m.Get("error") ?? ""); return; }
         if ((t == "spawn" || t == "write") && !allow) {

@@ -507,6 +507,24 @@ class TriggerEvent(Base):
     event_id: Mapped[int | None] = mapped_column(Integer)  # the AlertEvent raised, if any
 
 
+class UserNotice(Base):
+    """A message pushed to a host's agent and shown to the logged-in user as a dialog that must be acknowledged.
+    One send to several hosts shares a batch id (so the web UI can group them)."""
+    __tablename__ = "user_notices"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    host_id: Mapped[int] = mapped_column(ForeignKey("hosts.id", ondelete="CASCADE"), index=True)
+    batch: Mapped[str | None] = mapped_column(String(40), index=True)
+    title: Mapped[str] = mapped_column(String(200))
+    body: Mapped[str] = mapped_column(Text)
+    severity: Mapped[str] = mapped_column(String(8), default="info")  # info | warn | crit
+    created: Mapped[datetime] = mapped_column(TS(), default=utcnow)
+    created_by: Mapped[str | None] = mapped_column(String(80))
+    expires: Mapped[datetime | None] = mapped_column(TS())  # after this no longer shown / re-pushed
+    delivered: Mapped[datetime | None] = mapped_column(TS())  # agent displayed it to a user
+    acknowledged: Mapped[datetime | None] = mapped_column(TS())  # user clicked OK
+    ack_user: Mapped[str | None] = mapped_column(String(120))  # who was logged in when acknowledged
+
+
 class PushSubscription(Base):
     """Browser push subscription (Web Push) of a user."""
     __tablename__ = "push_subscriptions"

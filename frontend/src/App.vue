@@ -73,6 +73,7 @@ const NAV = [
   { to: '/alerts', label: 'Alarme', ico: '⚠', module: 'alerts' },
   { to: '/checks', label: 'Checks', ico: '✓', module: 'alerts' },
   { to: '/notifications', label: 'Benachrichtigungen', svg: 'bell', module: 'alerts' },
+  { to: '/messages', label: 'Mitteilungen', ico: '✉', role: 'operator' },
   { section: 'Automatisierung' },
   { to: '/scripts', label: 'Skripte', ico: '❯_', module: 'automation' },
   { to: '/jobs', label: 'Zeitpläne', ico: '◷', module: 'automation' },

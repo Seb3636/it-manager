@@ -201,7 +201,7 @@ def of_live_event(event: str, data) -> int | None | bool:
         return of_host(data["id"])
     if event == "netdev" and data.get("id"):
         return of_device(data["id"])
-    if event in ("check", "report", "jobrun_output", "jobrun_host") and data.get("host_id"):
+    if event in ("check", "report", "jobrun_output", "jobrun_host", "notice") and data.get("host_id"):
         return of_host(data["host_id"])
     if event == "cert" and data.get("id"):
         return of_cert(data["id"])
