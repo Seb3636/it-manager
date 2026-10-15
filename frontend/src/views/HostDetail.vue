@@ -76,6 +76,8 @@ const diskFree = computed(() => disks.value.reduce((a, d) => a + (d.free != null
 // the PowerShell agent turns a one-element list into an object (and an empty one into "") – normalise to an array
 const asArray = v => Array.isArray(v) ? v : (v && typeof v === 'object' ? [v] : [])
 const pdisks = computed(() => asArray(snap.value.pdisks))
+const netdrives = computed(() => asArray(snap.value.netdrives))
+const shares = computed(() => asArray(snap.value.shares))
 const licenses = computed(() => (snap.value.licenses && typeof snap.value.licenses === 'object') ? snap.value.licenses : null)
 const licenseProducts = computed(() => asArray(licenses.value?.products))
 const hasLicenses = computed(() => !!(licenses.value?.oem_key || licenseProducts.value.length))
@@ -438,8 +440,7 @@ const tabs = computed(() => [
         </table>
       </div>
 
-      <div class="grid g2 mb">
-        <div class="card">
+      <div class="card mb">
           <h2>Geräteinformationen</h2>
           <div class="info-grid">
             <div class="kv"><span class="k">Status</span><span class="v"><span class="badge" :class="host.status">{{ host.status }}</span></span></div>
@@ -470,16 +471,34 @@ const tabs = computed(() => [
             <div v-if="host.description" class="kv"><span class="k">Beschreibung</span><span class="v">{{ host.description }}</span></div>
           </div>
         </div>
-        <div class="card">
-          <h2>Dateisysteme</h2>
-          <table>
-            <tr v-for="d in snap.disks" :key="d.mount">
-              <td><span class="mono">{{ d.mount }}</span><span v-if="d.label" class="muted"> {{ d.label }}</span>
-                <div class="muted small">{{ d.fs }} · {{ bytes(d.used) }} / {{ bytes(d.total) }}</div></td>
-              <td style="width:45%"><Bar :value="d.percent" :warn="80" /></td>
-            </tr>
-          </table>
-        </div>
+      <div class="card mb">
+        <h2>Dateisysteme</h2>
+        <table>
+          <tr v-for="d in snap.disks" :key="d.mount">
+            <td><span class="mono">{{ d.mount }}</span><span v-if="d.label" class="muted"> {{ d.label }}</span>
+              <div class="muted small">{{ d.fs }} · {{ bytes(d.used) }} / {{ bytes(d.total) }}</div></td>
+            <td style="width:45%"><Bar :value="d.percent" :warn="80" /></td>
+          </tr>
+        </table>
+      </div>
+      <div v-if="pdisks.length" class="card mb">
+        <h2>Physische Datenträger</h2>
+        <div class="table-wrap"><table>
+          <thead><tr><th>Datenträger</th><th>Typ</th><th>Größe</th><th>Zustand</th><th>Laufwerke</th></tr></thead>
+          <tr v-for="(p, i) in pdisks" :key="i">
+            <td><strong>{{ p.model || p.name || 'Datenträger ' + i }}</strong>
+              <div v-if="p.serial" class="muted small mono">S/N {{ p.serial }}</div></td>
+            <td class="nowrap">{{ MEDIA_LABEL[p.media] || p.media || '–' }}<span v-if="p.bus" class="muted small"> · {{ p.bus }}</span></td>
+            <td class="nowrap">{{ bytes(p.size) || '–' }}<span v-if="p.partitions" class="muted small"> · {{ p.partitions }} Part.</span></td>
+            <td class="nowrap">
+              <span v-if="p.health" class="badge" :class="p.health">{{ HEALTH_LABEL[p.health] || p.health }}</span>
+              <span v-else-if="p.status" class="badge" :class="p.status === 'OK' ? 'ok' : 'crit'">{{ p.status === 'OK' ? 'gesund' : p.status }}</span>
+              <span v-else class="muted">–</span>
+            </td>
+            <td class="small"><span v-for="m in p.mounts" :key="m" class="mono" style="margin-right:6px">{{ m }}</span>
+              <span v-if="!p.mounts?.length" class="muted">–</span></td>
+          </tr>
+        </table></div>
       </div>
       <div v-if="nics.length" class="card mb">
         <div class="row between mb"><h2 style="margin:0">Netzwerkadapter</h2>
@@ -513,22 +532,26 @@ const tabs = computed(() => [
           </tr>
         </table></div>
       </div>
-      <div v-if="pdisks.length" class="card mb">
-        <h2>Physische Datenträger</h2>
+      <div v-if="netdrives.length" class="card mb">
+        <h2>Netzwerklaufwerke</h2>
         <div class="table-wrap"><table>
-          <thead><tr><th>Datenträger</th><th>Typ</th><th>Größe</th><th>Zustand</th><th>Laufwerke</th></tr></thead>
-          <tr v-for="(p, i) in pdisks" :key="i">
-            <td><strong>{{ p.model || p.name || 'Datenträger ' + i }}</strong>
-              <div v-if="p.serial" class="muted small mono">S/N {{ p.serial }}</div></td>
-            <td class="nowrap">{{ MEDIA_LABEL[p.media] || p.media || '–' }}<span v-if="p.bus" class="muted small"> · {{ p.bus }}</span></td>
-            <td class="nowrap">{{ bytes(p.size) || '–' }}<span v-if="p.partitions" class="muted small"> · {{ p.partitions }} Part.</span></td>
-            <td class="nowrap">
-              <span v-if="p.health" class="badge" :class="p.health">{{ HEALTH_LABEL[p.health] || p.health }}</span>
-              <span v-else-if="p.status" class="badge" :class="p.status === 'OK' ? 'ok' : 'crit'">{{ p.status === 'OK' ? 'gesund' : p.status }}</span>
-              <span v-else class="muted">–</span>
-            </td>
-            <td class="small"><span v-for="m in p.mounts" :key="m" class="mono" style="margin-right:6px">{{ m }}</span>
-              <span v-if="!p.mounts?.length" class="muted">–</span></td>
+          <thead><tr><th>Laufwerk</th><th>Verbunden mit</th><th>Typ</th><th v-if="isWin">Benutzer</th></tr></thead>
+          <tr v-for="(d, i) in netdrives" :key="i">
+            <td class="mono">{{ d.mount }}</td>
+            <td class="mono">{{ d.remote }}</td>
+            <td class="nowrap">{{ d.fs || '–' }}</td>
+            <td v-if="isWin" class="small">{{ d.user || '–' }}</td>
+          </tr>
+        </table></div>
+      </div>
+      <div v-if="shares.length" class="card mb">
+        <h2>Netzwerkfreigaben</h2>
+        <div class="table-wrap"><table>
+          <thead><tr><th>Freigabe</th><th>Pfad</th><th>Beschreibung</th></tr></thead>
+          <tr v-for="(s, i) in shares" :key="i">
+            <td><span class="mono">{{ s.name }}</span><span v-if="s.admin" class="badge" style="margin-left:6px">administrativ</span></td>
+            <td class="mono small">{{ s.path || '–' }}</td>
+            <td class="small">{{ s.desc || '–' }}</td>
           </tr>
         </table></div>
       </div>

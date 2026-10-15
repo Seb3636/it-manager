@@ -10,7 +10,7 @@
 param([switch]$Once, [string]$Config, [switch]$ScanUpdates, [switch]$InstallUpdates, [switch]$SecurityOnly,
       [string]$Enroll, [string]$Token, [switch]$Insecure, [switch]$RestartAgent)
 
-$VERSION = "1.11.0"
+$VERSION = "1.12.0"
 $ErrorActionPreference = "SilentlyContinue"
 $ProgressPreference = "SilentlyContinue"
 try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}
@@ -269,6 +269,32 @@ function Get-Licenses {
   @{ oem_key = $oem; products = @($prods) }
 }
 
+function Get-NetDrives {
+  # persistent mapped network drives per user (HKU\<SID>\Network\<letter>) – the service is SYSTEM, so live user
+  # mappings are not visible, but persistent ones are
+  $out = @()
+  try {
+    foreach ($u in (Get-ChildItem Registry::HKEY_USERS -ErrorAction SilentlyContinue)) {
+      $sid = Split-Path $u.Name -Leaf
+      if ($sid -notmatch '^S-1-5-21') { continue }
+      $user = $null; try { $user = (New-Object Security.Principal.SecurityIdentifier($sid)).Translate([Security.Principal.NTAccount]).Value } catch { }
+      foreach ($d in (Get-ChildItem "Registry::HKEY_USERS\$sid\Network" -ErrorAction SilentlyContinue)) {
+        $letter = Split-Path $d.Name -Leaf
+        $remote = (Get-ItemProperty $d.PSPath -Name RemotePath -ErrorAction SilentlyContinue).RemotePath
+        if ($remote) { $out += @{ mount = "$($letter.ToUpper()):"; remote = $remote; user = $user; fs = 'SMB' } }
+      }
+    }
+  } catch { }
+  return @($out)
+}
+
+function Get-Shares {
+  # network shares this host offers (SMB)
+  return @(foreach ($s in (Get-CimInstance Win32_Share -OperationTimeoutSec 20)) {
+    @{ name = "$($s.Name)"; path = "$($s.Path)"; desc = "$($s.Description)"; admin = [bool]("$($s.Name)".EndsWith('$')) }
+  })
+}
+
 function Get-Snapshot($prevNet) {
   $os = Get-CimInstance Win32_OperatingSystem -OperationTimeoutSec 20
   $cs = Get-CimInstance Win32_ComputerSystem -OperationTimeoutSec 20
@@ -311,6 +337,8 @@ function Get-Snapshot($prevNet) {
     domain = $cs.Domain; manufacturer = $cs.Manufacturer; model = $cs.Model
     nics = @(try { Get-Nics } catch { })
     pdisks = @(try { Get-Pdisks } catch { })
+    netdrives = @(try { Get-NetDrives } catch { })
+    shares = @(try { Get-Shares } catch { })
     licenses = (try { Get-Licenses } catch { $null })
     ts = (Get-Epoch (Get-Date))
   }

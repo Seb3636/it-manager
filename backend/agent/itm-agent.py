@@ -18,7 +18,7 @@ import time
 import http.client
 import urllib.request
 
-VERSION = "1.12.0"
+VERSION = "1.13.0"
 IDLE_TIMEOUT = 50  # seconds without any frame from the server -> reconnect
 REAL_FS = {"ext2", "ext3", "ext4", "xfs", "btrfs", "zfs", "vfat", "f2fs", "reiserfs", "jfs", "ntfs", "ntfs3", "exfat", "nfs", "nfs4", "cifs", "fuse.mergerfs"}
 SKIP_NET = ("lo", "veth", "docker", "br-", "virbr", "vnet", "tap", "fwpr", "fwln", "fwbr", "cali", "flannel", "cni")
@@ -217,6 +217,50 @@ def pdisks():
                     "serial": (d.get("serial") or "").strip() or None, "size": size, "media": media,
                     "bus": (d.get("tran") or "").upper() or None, "health": None, "status": None,
                     "partitions": len(d.get("children") or []), "mounts": [m for m in mounts(d) if m]})
+    return out
+
+
+NET_FS = {"cifs", "smbfs", "smb3", "nfs", "nfs4", "fuse.sshfs", "ncpfs", "afs", "9p", "glusterfs", "ceph", "fuse.rclone"}
+
+
+def netdrives():
+    """Mounted network drives/shares this host connects to (SMB/NFS/…)."""
+    out = []
+    for line in read("/proc/mounts").splitlines():
+        p = line.split()
+        if len(p) < 3 or p[2] not in NET_FS:
+            continue
+        out.append({"mount": p[1].replace("\\040", " "), "remote": p[0], "user": None, "fs": p[2]})
+    return out
+
+
+def shares():
+    """Network shares this host offers (NFS exports and Samba shares)."""
+    out = []
+    for line in read("/etc/exports").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        path = line.split()[0]
+        out.append({"name": path, "path": path, "desc": "NFS", "admin": False})
+    conf = read("/etc/samba/smb.conf")
+    if conf:
+        section, spath = None, None
+        for raw in conf.splitlines():
+            line = raw.strip()
+            if not line or line.startswith(("#", ";")):
+                continue
+            m = re.match(r"\[([^\]]+)\]", line)
+            if m:
+                if section and section.lower() not in ("global", "printers", "print$"):
+                    out.append({"name": section, "path": spath, "desc": "Samba", "admin": False})
+                section, spath = m.group(1).strip(), None
+            elif section and "=" in line:
+                k, v = (x.strip() for x in line.split("=", 1))
+                if k.lower() == "path":
+                    spath = v
+        if section and section.lower() not in ("global", "printers", "print$"):
+            out.append({"name": section, "path": spath, "desc": "Samba", "admin": False})
     return out
 
 
@@ -694,6 +738,8 @@ class Sampler:
             "updates": with_release_dates(updates(), background=self.background),
             "nics": nics(),
             "pdisks": pdisks(),
+            "netdrives": netdrives(),
+            "shares": shares(),
             **identity(),
             "ts": now,
         }

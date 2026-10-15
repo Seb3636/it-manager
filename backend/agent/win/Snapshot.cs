@@ -106,6 +106,8 @@ public static class Snapshot {
         j.S("domain", Str(cs, "Domain")); j.S("manufacturer", Str(cs, "Manufacturer")); j.S("model", Str(cs, "Model"));
         j.Raw("nics", "[" + string.Join(",", Nics()) + "]");
         j.Raw("pdisks", "[" + string.Join(",", Pdisks()) + "]");
+        j.Raw("netdrives", "[" + string.Join(",", NetDrives()) + "]");
+        j.Raw("shares", "[" + string.Join(",", Shares()) + "]");
         j.Raw("licenses", Licenses());
         var id = Identity();
         j.S("serial", id[0]); j.S("board", id[1]); j.S("bios", id[2]); j.S("tz", id[3]);
@@ -228,6 +230,49 @@ public static class Snapshot {
             case 3: return "Testzeitraum abgelaufen"; case 4: return "nicht genuine";
             case 5: return "Benachrichtigung"; case 6: return "verlängerte Frist"; default: return null;
         }
+    }
+
+    // mapped network drives – per-user persistent mappings from the loaded user hives (the service is SYSTEM, so the
+    // interactive user's live mappings are not visible; persistent ones live under HKU\<SID>\Network\<letter>)
+    static List<string> NetDrives() {
+        var outl = new List<string>();
+        try {
+            using (var hku = Registry.Users) {
+                foreach (var sid in hku.GetSubKeyNames()) {
+                    if (!sid.StartsWith("S-1-5-21")) continue;  // real interactive user accounts
+                    string user = ResolveSid(sid);
+                    using (var net = hku.OpenSubKey(sid + "\\Network")) {
+                        if (net == null) continue;
+                        foreach (var letter in net.GetSubKeyNames()) {
+                            using (var k = net.OpenSubKey(letter)) {
+                                string remote = k == null ? null : k.GetValue("RemotePath") as string;
+                                if (string.IsNullOrEmpty(remote)) continue;
+                                outl.Add(new J().S("mount", letter.ToUpperInvariant() + ":").S("remote", remote)
+                                    .S("user", user).S("fs", "SMB").ToString());
+                            }
+                        }
+                    }
+                }
+            }
+        } catch {}
+        return outl;
+    }
+
+    static string ResolveSid(string sid) {
+        try { return new System.Security.Principal.SecurityIdentifier(sid)
+                .Translate(typeof(System.Security.Principal.NTAccount)).Value; } catch { return null; }
+    }
+
+    // network shares this host offers (SMB)
+    static List<string> Shares() {
+        var outl = new List<string>();
+        foreach (var s in Query("SELECT Name,Path,Description,Type FROM Win32_Share")) {
+            string name = Str(s, "Name") ?? "";
+            bool admin = name.EndsWith("$");
+            outl.Add(new J().S("name", name).S("path", Str(s, "Path")).S("desc", Str(s, "Description"))
+                .B("admin", admin).ToString());
+        }
+        return outl;
     }
 
     static string ReadUpdateCache() {
