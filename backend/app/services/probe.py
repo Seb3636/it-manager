@@ -96,6 +96,25 @@ async def _quiet(coro):
         pass
 
 
+async def tcp_check(host_id: int, target: str, port: int, timeout: float = 10) -> tuple[bool, str | None]:
+    """Open (and immediately close) a TCP connection to target:port through the agent, to test reachability.
+    Returns (ok, error) where error is the agent's message (DNS failure, refused, timeout …)."""
+    link = link_for(host_id)
+    sid = next(link.ids)
+    link.streams[sid] = asyncio.Queue()
+    try:
+        r = await link.request(wait=timeout, pid=sid, t="tcp_open", host=target, port=port)
+    except Exception as e:  # noqa: BLE001
+        return False, str(e)
+    finally:
+        try:
+            await link.send(t="tcp_close", id=sid)
+        except Exception:  # noqa: BLE001
+            pass
+        link.streams.pop(sid, None)
+    return bool(r.get("ok")), r.get("error")
+
+
 async def tcp_forward(host_id: int, target: str, port: int) -> int:
     """Local port on 127.0.0.1 that tunnels to target:port inside the probe's network."""
     key = (host_id, target, port)

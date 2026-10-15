@@ -128,6 +128,25 @@ async def switch(sid: str, host_id: int) -> None:
         s.last = time.time()
 
 
+def _friendly(err: str | None, host: str) -> str:
+    e = (err or "").lower()
+    if any(x in e for x in ("name or service", "no address", "not known", "getaddrinfo", "resolve")):
+        return (f"Der gewählte Client kann den Namen „{host}“ nicht auflösen (DNS). "
+                f"Wähle einen Client im selben Netz/DNS – oder gib die IP-Adresse statt des Namens ein.")
+    if "refused" in e:
+        return f"Verbindung zu „{host}“ wurde abgelehnt (Dienst/Port nicht erreichbar vom gewählten Client)."
+    if "timed out" in e or "timeout" in e:
+        return f"Zeitüberschreitung beim Verbinden zu „{host}“ vom gewählten Client."
+    return err or f"„{host}“ ist vom gewählten Client nicht erreichbar."
+
+
+async def preflight(s: "Session") -> None:
+    """Test that the vantage client can reach the target; raise ProxyError with a clear reason if not."""
+    ok, err = await probe.tcp_check(s.host_id, s.host, s.port)
+    if not ok:
+        raise ProxyError(_friendly(err, s.host))
+
+
 async def close(sid: str) -> None:
     s = _sessions.pop(sid, None)
     if s:
@@ -220,8 +239,10 @@ async def fetch(s: "Session", path: str, method: str, headers: dict, query: str,
         req = s.client.build_request(method, target, headers=fwd, content=body or None)
         req.extensions["sni_hostname"] = s.host
         r = await s.client.send(req)
-    except httpx.HTTPError as e:
-        raise ProxyError(f"Zielgerät nicht erreichbar: {e}") from e
+    except Exception as e:  # noqa: BLE001
+        detail = str(e).strip() or type(e).__name__
+        log.info("webproxy %s %s://%s:%s/%s -> %s", method, s.scheme, s.host, s.port, path, repr(e))
+        raise ProxyError(f"Zielgerät nicht erreichbar: {detail}") from e
     ctype = r.headers.get("content-type", "")
     content = r.content
     if "text/html" in ctype or "application/xhtml" in ctype:
