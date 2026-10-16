@@ -7,8 +7,11 @@ page comes back through this proxy. Cookies are kept in a per-session jar on the
 IT-Manager session cookie is never sent to the device."""
 import asyncio
 import logging
+import os
 import re
 import secrets
+import socket
+import ssl as ssllib
 import time
 from urllib.parse import urlparse
 
@@ -21,6 +24,9 @@ from . import probe
 log = logging.getLogger("itm.webproxy")
 TTL = 1800  # seconds a session may sit idle before it is closed
 _sessions: dict[str, "Session"] = {}
+# optional wildcard base domain: each session is served at https://<sid>.<DOMAIN>/, so the device runs at the
+# root "/" of its own origin – SPA routers work, no URL rewriting is needed, and WebSockets can be tunneled.
+DOMAIN = os.environ.get("ITM_WEBPROXY_DOMAIN", "").strip().lower().rstrip(".")
 # request headers that must not be forwarded to the device
 _DROP_REQ = {"host", "content-length", "connection", "keep-alive", "proxy-authorization", "proxy-authenticate",
              "te", "trailer", "transfer-encoding", "upgrade", "accept-encoding", "cookie", "origin", "referer"}
@@ -28,6 +34,14 @@ _DROP_RESP = {"content-length", "content-encoding", "transfer-encoding", "connec
               "content-security-policy", "content-security-policy-report-only", "x-frame-options",
               "strict-transport-security", "set-cookie", "public-key-pins", "cross-origin-opener-policy",
               "cross-origin-embedder-policy", "cross-origin-resource-policy"}
+# subdomain mode: the device owns its origin, so cookies are kept (and re-scoped to the subdomain); only the
+# headers that would break embedding or confuse our transport are dropped
+_DROP_REQ_SD = {"host", "content-length", "connection", "keep-alive", "proxy-authorization", "proxy-authenticate",
+                "te", "trailer", "transfer-encoding", "upgrade", "accept-encoding"}
+_DROP_RESP_SD = {"content-length", "content-encoding", "transfer-encoding", "connection", "keep-alive",
+                 "content-security-policy", "content-security-policy-report-only", "x-frame-options",
+                 "strict-transport-security", "public-key-pins", "cross-origin-opener-policy",
+                 "cross-origin-embedder-policy", "cross-origin-resource-policy"}
 
 
 class ProxyError(Exception):
@@ -50,6 +64,11 @@ class Session:
     @property
     def prefix(self) -> str:
         return f"/api/webproxy/go/{self.sid}/"
+
+    @property
+    def sub_origin(self) -> str:
+        """The browser-visible origin of this session when subdomain mode is active."""
+        return f"https://{self.sid}.{DOMAIN}" if DOMAIN else ""
 
     async def aclose(self):
         try:
@@ -104,11 +123,33 @@ def probe_connected(host_id: int) -> bool:
 
 def create(customer_id: int, host_id: int, url: str, user: str | None) -> "Session":
     scheme, host, port, path = _parse(url)
-    sid = secrets.token_urlsafe(12)
+    sid = secrets.token_hex(10)  # hex only – a valid DNS label for subdomain mode
     s = Session(sid, customer_id, host_id, scheme, host, port, user)
     _sessions[sid] = s
-    s.entry = s.prefix + path
+    s.ipath = path  # initial device path (no leading slash), incl. query
+    s.entry = entry_url(s)
     return s
+
+
+def entry_url(s: "Session") -> str:
+    """Browser URL the iframe loads: a per-session subdomain when configured (device at root '/'), else the
+    in-app path proxy as a fallback so it still works before wildcard DNS is set up."""
+    if DOMAIN:
+        return f"{s.sub_origin}/{s.ipath}"
+    return s.prefix + s.ipath
+
+
+def host_sid(host_header: str | None) -> str | None:
+    """Extract the session id from a request's Host header, if it is a webproxy subdomain (<sid>.<DOMAIN>)."""
+    if not DOMAIN or not host_header:
+        return None
+    h = host_header.split(":", 1)[0].strip().lower()
+    suffix = "." + DOMAIN
+    if h.endswith(suffix):
+        label = h[: -len(suffix)]
+        if label and "." not in label:
+            return label
+    return None
 
 
 def get(sid: str) -> "Session | None":
@@ -276,3 +317,200 @@ async def fetch(s: "Session", path: str, method: str, headers: dict, query: str,
         out_headers = [(k, v) for k, v in out_headers if k.lower() != "location"]
         out_headers.append(("location", _rewrite_url(loc, s)))
     return r.status_code, out_headers, content
+
+
+# ------------------------------------------------------------ subdomain mode (device served at its own origin root)
+def _rewrite_location_sd(loc: str, s: "Session") -> str:
+    """Keep redirects inside the session's subdomain: the device's own absolute origin -> the subdomain origin."""
+    low = loc.strip().lower()
+    for alt in (s.origin, f"{s.scheme}://{s.host}", f"http://{s.host}", f"https://{s.host}"):
+        if low == alt.lower() or low.startswith(alt.lower() + "/"):
+            return s.sub_origin + loc[len(alt):]
+    return loc  # relative, or an external host – leave as is
+
+
+_COOKIE_DOMAIN_RE = re.compile(r";\s*domain=[^;]*", re.IGNORECASE)
+
+
+def _rewrite_setcookie_sd(value: str) -> str:
+    """Drop any Domain= attribute so the device cookie becomes host-only for the session subdomain."""
+    return _COOKIE_DOMAIN_RE.sub("", value)
+
+
+def _fix_origin_sd(value: str, s: "Session") -> str:
+    """Browser sends the subdomain as Origin/Referer; present the device's own origin so CSRF/same-origin checks pass."""
+    if value and value.lower().startswith(s.sub_origin.lower()):
+        return s.origin + value[len(s.sub_origin):]
+    return value
+
+
+def _tunnel_sock(s: "Session", local: int):
+    sock = socket.create_connection(("127.0.0.1", local), timeout=20)
+    sock.settimeout(None)
+    return sock
+
+
+async def _asgi_http(scope, receive, send, s: "Session"):
+    s.last = time.time()
+    body = b""
+    while True:
+        msg = await receive()
+        if msg["type"] == "http.request":
+            body += msg.get("body", b"")
+            if not msg.get("more_body"):
+                break
+        elif msg["type"] == "http.disconnect":
+            return
+    raw = scope.get("raw_path") or scope["path"].encode()
+    path = raw.decode("latin1")
+    qs = scope["query_string"].decode("latin1")
+    in_headers = {}
+    for k, v in scope["headers"]:
+        in_headers[k.decode("latin1").lower()] = v.decode("latin1")
+    try:
+        local = await probe.tcp_forward(s.host_id, s.host, s.port)
+    except Exception as e:  # noqa: BLE001
+        await _send_simple(send, 502, f"Verbindung nicht möglich: {e}")
+        return
+    target = f"{s.scheme}://127.0.0.1:{local}{path}" + (f"?{qs}" if qs else "")
+    fwd = {k: v for k, v in in_headers.items() if k not in _DROP_REQ_SD}
+    fwd["host"] = s.host if s.port in (80, 443) else f"{s.host}:{s.port}"
+    if "origin" in fwd:
+        fwd["origin"] = _fix_origin_sd(fwd["origin"], s)
+    if "referer" in fwd:
+        fwd["referer"] = _fix_origin_sd(fwd["referer"], s)
+    try:
+        req = s.client.build_request(scope["method"], target, headers=fwd, content=body or None)
+        req.extensions["sni_hostname"] = s.host
+        r = await s.client.send(req)
+    except Exception as e:  # noqa: BLE001
+        log.info("webproxy[sd] %s %s -> %s", scope["method"], target, repr(e))
+        await _send_simple(send, 502, f"Zielgerät nicht erreichbar: {str(e).strip() or type(e).__name__}")
+        return
+    out = []
+    for k, v in r.headers.multi_items():
+        lk = k.lower()
+        if lk in _DROP_RESP_SD:
+            continue
+        if lk == "location":
+            v = _rewrite_location_sd(v, s)
+        elif lk == "set-cookie":
+            v = _rewrite_setcookie_sd(v)
+        out.append((k.encode("latin1"), v.encode("latin1")))
+    data = r.content
+    out.append((b"content-length", str(len(data)).encode()))
+    await send({"type": "http.response.start", "status": r.status_code, "headers": out})
+    await send({"type": "http.response.body", "body": data})
+
+
+async def _send_simple(send, status: int, text: str):
+    body = f"<h3>Verbindungsfehler</h3><p>{text}</p>".encode()
+    await send({"type": "http.response.start", "status": status,
+                "headers": [(b"content-type", b"text/html; charset=utf-8"),
+                            (b"content-length", str(len(body)).encode())]})
+    await send({"type": "http.response.body", "body": body})
+
+
+async def _asgi_ws(scope, receive, send, s: "Session"):
+    import websockets  # local import – only needed for the virtual browser
+    s.last = time.time()
+    first = await receive()
+    if first["type"] != "websocket.connect":
+        return
+    raw = scope.get("raw_path") or scope["path"].encode()
+    path = raw.decode("latin1")
+    qs = scope["query_string"].decode("latin1")
+    in_headers = {}
+    for k, v in scope["headers"]:
+        in_headers[k.decode("latin1").lower()] = v.decode("latin1")
+    subprotos = [p.strip() for p in in_headers.get("sec-websocket-protocol", "").split(",") if p.strip()]
+    extra = {}
+    if in_headers.get("cookie"):
+        extra["Cookie"] = in_headers["cookie"]
+    https = s.scheme == "https"
+    uri = f"{'wss' if https else 'ws'}://{s.host}:{s.port}{path}" + (f"?{qs}" if qs else "")
+    try:
+        local = await probe.tcp_forward(s.host_id, s.host, s.port)
+        sock = await asyncio.get_running_loop().run_in_executor(None, _tunnel_sock, s, local)
+    except Exception as e:  # noqa: BLE001
+        log.info("webproxy[ws] tunnel %s -> %s", uri, repr(e))
+        await send({"type": "websocket.close", "code": 1011})
+        return
+    kw = {"additional_headers": extra, "origin": s.origin, "subprotocols": subprotos or None,
+          "open_timeout": 20, "max_size": None, "ping_interval": None, "sock": sock}
+    if https:
+        ctx = ssllib.create_default_context()
+        ctx.check_hostname = False
+        ctx.verify_mode = ssllib.CERT_NONE
+        kw["ssl"] = ctx
+        kw["server_hostname"] = s.host
+    try:
+        client = await websockets.connect(uri, **kw)
+    except Exception as e:  # noqa: BLE001
+        log.info("webproxy[ws] connect %s -> %s", uri, repr(e))
+        try:
+            sock.close()
+        except Exception:  # noqa: BLE001
+            pass
+        await send({"type": "websocket.close", "code": 1011})
+        return
+    await send({"type": "websocket.accept",
+                **({"subprotocol": client.subprotocol} if client.subprotocol else {})})
+
+    async def browser_to_device():
+        try:
+            while True:
+                m = await receive()
+                t = m["type"]
+                if t == "websocket.receive":
+                    if m.get("bytes") is not None:
+                        await client.send(m["bytes"])
+                    elif m.get("text") is not None:
+                        await client.send(m["text"])
+                elif t == "websocket.disconnect":
+                    break
+        except Exception:  # noqa: BLE001
+            pass
+        finally:
+            await client.close()
+
+    async def device_to_browser():
+        try:
+            async for msg in client:
+                if isinstance(msg, (bytes, bytearray)):
+                    await send({"type": "websocket.send", "bytes": bytes(msg)})
+                else:
+                    await send({"type": "websocket.send", "text": msg})
+        except Exception:  # noqa: BLE001
+            pass
+        finally:
+            try:
+                await send({"type": "websocket.close"})
+            except Exception:  # noqa: BLE001
+                pass
+
+    b2d = asyncio.create_task(browser_to_device())
+    try:
+        await device_to_browser()
+    finally:
+        b2d.cancel()
+        try:
+            await client.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+async def asgi(scope, receive, send, sid: str):
+    """ASGI entrypoint for a webproxy subdomain request (dispatched by the outer app on the Host header)."""
+    s = get(sid)
+    if not s:
+        if scope["type"] == "websocket":
+            await receive()
+            await send({"type": "websocket.close", "code": 1008})
+        else:
+            await _send_simple(send, 404, "Sitzung abgelaufen – bitte den virtuellen Browser neu öffnen.")
+        return
+    if scope["type"] == "websocket":
+        await _asgi_ws(scope, receive, send, s)
+    else:
+        await _asgi_http(scope, receive, send, s)

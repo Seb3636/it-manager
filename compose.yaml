@@ -14,6 +14,10 @@ services:
       ITM_ADMIN_PASSWORD: ${ITM_ADMIN_PASSWORD:-}
       ITM_COOKIE_SECURE: ${ITM_COOKIE_SECURE:-false}
       ITM_METRIC_RETENTION_DAYS: ${ITM_METRIC_RETENTION_DAYS:-14}
+      # Wildcard base domain for the virtual browser (e.g. vb.cockpit.it-hilfe-hansen.de). Each session is then
+      # served at https://<sid>.<domain>/ so device web UIs run at their own origin root (SPA routers + WebSockets
+      # work). Leave empty to use the in-app path proxy instead.
+      ITM_WEBPROXY_DOMAIN: ${ITM_WEBPROXY_DOMAIN:-}
     volumes:
       - ./data:/data
     networks: [default, guac]

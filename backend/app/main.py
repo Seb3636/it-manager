@@ -19,6 +19,7 @@ import html
 from .routers import (agent, alerts, auth, backups, branding, catalog, certs, checks, customers, discovery, documents, enroll, hosts, network, notices, notifications, ports,
                       push, scripts, system, users, webproxy, widget)
 from .security import hash_password
+from .services import webproxy as _webproxy
 from .ws import hub
 from . import selfcheck
 
@@ -202,3 +203,24 @@ if STATIC_DIR.exists():
         return page.replace("</head>", f'<meta name="theme-color" content="{html.escape(b["accent"])}" />'
                                        '<link rel="manifest" href="/manifest.webmanifest" />'
                                        '<meta name="mobile-web-app-capable" content="yes" /><meta name="apple-mobile-web-app-capable" content="yes" /></head>')
+
+
+class _HostDispatch:
+    """Outer ASGI app: requests whose Host is a webproxy subdomain (<sid>.<DOMAIN>) are served by the virtual
+    browser (the device runs at its own origin root, so SPA routers and WebSockets just work); everything else –
+    and all lifespan traffic – goes through the normal FastAPI app unchanged."""
+
+    def __init__(self, inner):
+        self.inner = inner
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] in ("http", "websocket") and _webproxy.DOMAIN:
+            host = next((v.decode("latin1") for k, v in scope.get("headers", []) if k == b"host"), None)
+            sid = _webproxy.host_sid(host)
+            if sid:
+                await _webproxy.asgi(scope, receive, send, sid)
+                return
+        await self.inner(scope, receive, send)
+
+
+asgi = _HostDispatch(app)
