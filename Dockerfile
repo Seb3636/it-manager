@@ -26,6 +26,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
  && apt-get purge -y curl && apt-get autoremove -y && rm -rf /var/lib/apt/lists/* \
  && useradd -u 1000 -m itm && mkdir -p /data && chown itm:itm /data
 WORKDIR /app
+# virtual browser: a real Chromium rendered headless (Xvfb) and streamed via x11vnc -> guacd
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      chromium xvfb x11vnc fonts-liberation fonts-noto-color-emoji fontconfig dbus-x11 \
+ && rm -rf /var/lib/apt/lists/* \
+ && mkdir -p /tmp/.X11-unix && chmod 1777 /tmp/.X11-unix
 COPY backend/requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 COPY backend/app ./app
