@@ -104,8 +104,8 @@ def of_cert(cid) -> int | None:
 
 
 def of_key(key: str) -> int | None:
-    """Customer of an alert event from its key (host3:…, sw2:…, cert1:…, bkjob4:…)."""
-    m = re.match(r"(host|sw|cert|bkjob)(\d+)", key or "")
+    """Customer of an alert event from its key (host3:…, sw2:…, cert1:…, bkjob4:…, web5:…)."""
+    m = re.match(r"(host|sw|cert|bkjob|web)(\d+)", key or "")
     if not m:
         return None
     kind, oid = m.group(1), int(m.group(2))
@@ -115,6 +115,11 @@ def of_key(key: str) -> int | None:
         return of_device(oid)
     if kind == "cert":
         return of_cert(oid)
+    if kind == "web":
+        from ..models import WebScanTarget
+        with session() as db:
+            t = db.get(WebScanTarget, oid)
+            return t.customer_id if t else None
     with session() as db:
         j = db.get(BackupJob, oid)
         return of_host(j.host_id) if j and j.host_id else None

@@ -35,6 +35,7 @@ LABELS = {
     "ups_power": "USV im Batteriebetrieb", "ups_battery": "USV-Batterie: niedrig, Fehler oder Austausch nötig",
     "ups_load": "USV-Last hoch", "ups_runtime": "USV-Restlaufzeit niedrig",
     "backup_failed": "Backup fehlgeschlagen",
+    "web_vuln": "Sicherheitslücke auf Website",
     "check": "Eigener Check nicht OK",
     "trigger": "Trigger auf einem Client ausgelöst",
 }
@@ -564,3 +565,11 @@ async def evaluate_backup_log(log_id: int, name: str, bad: bool, details: str):
         for rule in db.scalars(select(AlertRule).where(AlertRule.enabled, AlertRule.kind == "backup_failed")).all():
             msg = f"Backup „{name}“: {details or 'Problem im Protokoll'}" if bad else None
             await _apply(db, rule, [("", msg)], f"bklog{log_id}", "critical")
+
+
+async def evaluate_web_scan(target_id: int, name: str, bad: bool, details: str):
+    """Stateful alert for a website security scan (open while high/critical findings exist, resolve when clean)."""
+    with session() as db:
+        for rule in db.scalars(select(AlertRule).where(AlertRule.enabled, AlertRule.kind == "web_vuln")).all():
+            msg = f"Website „{name}“: {details or 'Sicherheitslücke gefunden'}" if bad else None
+            await _apply(db, rule, [("", msg)], f"web{target_id}", "critical")

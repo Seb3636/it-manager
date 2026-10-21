@@ -8,6 +8,7 @@ const routes = [
   { path: '/documents/:id?', component: () => import('./views/Documents.vue'), props: true },
   { path: '/hosts', component: () => import('./views/Hosts.vue') },
   { path: '/checks', component: () => import('./views/Checks.vue') },
+  { path: '/webscan', component: () => import('./views/WebScan.vue') },
   { path: '/hosts/enroll', component: () => import('./views/EnrollTokens.vue') },
   { path: '/hosts/:id', component: () => import('./views/HostDetail.vue'), props: true },
   { path: '/discovery', component: () => import('./views/Discovery.vue') },

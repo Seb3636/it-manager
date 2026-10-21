@@ -474,6 +474,30 @@ class BackupLog(Base):
     last_error: Mapped[str | None] = mapped_column(String(400))
 
 
+class WebScanTarget(Base):
+    """A website to check for security weaknesses from the IT-Manager server. The scan is passive and
+    non-intrusive: it fetches the page, inspects the TLS certificate, response headers and cookies,
+    fingerprints the server software/version against a small known-CVE list, and makes a few safe GET
+    probes for files that must not be public (.env, .git, …). No attacks or exploit payloads are sent."""
+    __tablename__ = "web_scan_targets"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    customer_id: Mapped[int | None] = mapped_column(Integer, index=True)
+    name: Mapped[str] = mapped_column(String(128))
+    url: Mapped[str] = mapped_column(String(512))
+    interval_hours: Mapped[int] = mapped_column(Integer, default=0)   # 0 = only scan manually
+    alert: Mapped[bool] = mapped_column(Boolean, default=True)        # raise a "web_vuln" alert on high/critical findings
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    created: Mapped[datetime] = mapped_column(TS(), default=utcnow)
+    # cached result of the last scan
+    last_scanned: Mapped[datetime | None] = mapped_column(TS())
+    last_status: Mapped[str | None] = mapped_column(String(16))       # ok | findings | error | pending
+    last_grade: Mapped[str | None] = mapped_column(String(2))         # A | B | C | D | F
+    last_score: Mapped[int | None] = mapped_column(Integer)          # 0..100 (higher = better)
+    last_summary: Mapped[dict | None] = mapped_column(JSON)          # {critical,high,medium,low,info} counts
+    last_findings: Mapped[list | None] = mapped_column(JSON)         # [{severity,title,detail,recommendation,cve}]
+    last_error: Mapped[str | None] = mapped_column(String(400))
+
+
 class HostCheck(Base):
     """User-defined check that runs on all hosts in its scope (host ids and/or tags; empty = all hosts)."""
     __tablename__ = "host_checks"

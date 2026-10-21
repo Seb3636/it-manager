@@ -17,7 +17,7 @@ from .models import AlertRule, User
 import html
 
 from .routers import (agent, alerts, auth, backups, backuplog, branding, catalog, certs, checks, customers, discovery, documents, enroll, hosts, network, notices, notifications, ports,
-                      push, scripts, system, users, vbrowser, webproxy, widget)
+                      push, scripts, system, users, vbrowser, webproxy, webscan, widget)
 from .security import hash_password
 from .services import webproxy as _webproxy
 from .ws import hub
@@ -149,7 +149,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="IT-Manager", lifespan=lifespan, docs_url="/api/docs", openapi_url="/api/openapi.json")
 for r in (auth, users, hosts, agent, certs, scripts, alerts, system, branding, notifications, notices, widget, network, backups,
-          checks, push, discovery, ports, catalog, enroll, customers, documents, webproxy, vbrowser, backuplog):
+          checks, push, discovery, ports, catalog, enroll, customers, documents, webproxy, vbrowser, backuplog, webscan):
     app.include_router(r.router)
 
 
