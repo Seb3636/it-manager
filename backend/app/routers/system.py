@@ -108,14 +108,22 @@ def dashboard(request: Request, db: Session = Depends(get_db), user=Depends(curr
 
 
 def _backup_stats(db, scope=None) -> dict:
-    from ..models import BackupJob
+    from ..models import BackupJob, BackupLog
     from ..services import tenancy
-    jobs = [j for j in db.scalars(select(BackupJob).where(BackupJob.enabled))
-            if scope is None or j.host_id and tenancy.visible(tenancy.of_host(j.host_id), scope)]
-    last_ok = max((j.last_run for j in jobs if j.last_status == "success" and j.last_run), default=None)
-    return {"backup_jobs": len(jobs), "backup_ok": sum(1 for j in jobs if j.last_status == "success"),
-            "backup_failed": sum(1 for j in jobs if j.last_status == "failed"),
-            "backup_never": sum(1 for j in jobs if not j.last_status), "backup_last_success": last_ok}
+
+    def vis(host_id):
+        return scope is None or (host_id and tenancy.visible(tenancy.of_host(host_id), scope))
+
+    jobs = [j for j in db.scalars(select(BackupJob).where(BackupJob.enabled)) if vis(j.host_id)]
+    # watched external backup logs count toward the same tile: ok = good run, failed/overdue = problem
+    logs = [b for b in db.scalars(select(BackupLog).where(BackupLog.enabled)) if vis(b.host_id)]
+    ok = sum(1 for j in jobs if j.last_status == "success") + sum(1 for b in logs if b.last_status == "ok")
+    failed = sum(1 for j in jobs if j.last_status == "failed") + sum(1 for b in logs if b.last_status in ("failed", "overdue"))
+    never = sum(1 for j in jobs if not j.last_status) + sum(1 for b in logs if b.last_status in (None, "pending"))
+    last_ok = max([j.last_run for j in jobs if j.last_status == "success" and j.last_run]
+                  + [b.last_run for b in logs if b.last_status == "ok" and b.last_run], default=None)
+    return {"backup_jobs": len(jobs) + len(logs), "backup_ok": ok, "backup_failed": failed,
+            "backup_never": never, "backup_last_success": last_ok}
 
 
 @router.get("/audit")
