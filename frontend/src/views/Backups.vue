@@ -14,7 +14,11 @@ const tab = ref(props.embed || route.query.tab || 'jobs')
 const jobs = ref([])
 const targets = ref([])
 const runs = ref([])
+const logs = ref([])
 const hosts = ref([])
+const editLog = ref(null)
+const logView = ref(null)
+const logBusy = ref('')
 const types = ref({})
 const editJob = ref(null)
 const editTarget = ref(null)
@@ -27,12 +31,13 @@ const upload = ref({ file: null, password: '' })
 
 async function load() {
   ;[jobs.value, runs.value, types.value] = await Promise.all([get('/backup/jobs'), get('/backup/runs?limit=200'), get('/backup/meta').then(m => m.types)])
-  if (can('operator')) targets.value = await get('/backup/targets')
+  if (can('operator')) [targets.value, logs.value] = await Promise.all([get('/backup/targets'), get('/backup/logs')])
   if (can('admin')) hosts.value = await get('/hosts')
 }
 onMounted(load)
 const off = on('backup', load)
-onBeforeUnmount(off)
+const offLog = on('backuplog', () => { get('/backup/logs').then(l => { logs.value = l }) })
+onBeforeUnmount(() => { off(); offLog() })
 function setTab(t) { tab.value = t; if (!props.embed) router.replace({ query: { tab: t } }) }
 const highlight = computed(() => +route.query.job || null)
 
@@ -139,6 +144,34 @@ function restarting(m) {
   setTimeout(() => location.reload(), 9000)
 }
 const isConfigFile = f => /\.tar\.gz(\.enc)?$/.test(f.name)
+
+// ---------------------------------------------------------------- backup logs (watch external backup log files)
+const LOG_BADGE = { ok: 'ok', failed: 'crit', overdue: 'warn', pending: '', unknown: 'warn', error: 'crit' }
+function openLogEdit(b) {
+  editLog.value = b ? { ...b } : { name: '', host_id: hosts.value[0]?.id ?? null, path: '', lines: 400, sudo: false,
+    success_pattern: '', failure_pattern: '', overdue_hours: 26, alert: true, enabled: true }
+}
+async function saveLog() {
+  const b = editLog.value
+  b.id ? await put(`/backup/logs/${b.id}`, b) : await post('/backup/logs', b)
+  editLog.value = null; toast('Gespeichert', 'success'); load()
+}
+async function removeLog(b) {
+  if (!confirm(`Protokoll-Überwachung „${b.name}“ entfernen? (Das Backup selbst bleibt unberührt.)`)) return
+  await del(`/backup/logs/${b.id}`); load()
+}
+async function checkLog(b) {
+  logBusy.value = `chk${b.id}`
+  try {
+    const r = await post(`/backup/logs/${b.id}/check`)
+    const i = logs.value.findIndex(x => x.id === b.id); if (i >= 0) logs.value[i] = r
+    if (logView.value?.id === b.id) logView.value = r
+  } finally { logBusy.value = '' }
+}
+async function viewLog(b) {
+  if (logView.value?.id === b.id) { logView.value = null; return }
+  logView.value = await get(`/backup/logs/${b.id}`)
+}
 </script>
 
 <template>
@@ -149,6 +182,7 @@ const isConfigFile = f => /\.tar\.gz(\.enc)?$/.test(f.name)
         <button class="primary" @click="openJob(null, 'itm')">+ IT-Manager-Konfiguration</button>
       </template>
       <button v-if="can('admin') && tab === 'targets'" class="primary" @click="openTarget()">+ Ziel</button>
+      <button v-if="can('admin') && tab === 'logs'" class="primary" @click="openLogEdit()">+ Protokoll</button>
       <a v-if="can('admin')" class="btn" href="/api/backup"
         title="Sofortige, unverschlüsselte Kopie der IT-Manager-Konfiguration – enthält Zugangsdaten, sicher aufbewahren!">⭳ Sofort-Export</a>
     </div>
@@ -156,6 +190,7 @@ const isConfigFile = f => /\.tar\.gz(\.enc)?$/.test(f.name)
       <button :class="{ active: tab === 'jobs' }" @click="setTab('jobs')">Jobs ({{ jobs.length }})</button>
       <button v-if="can('operator')" :class="{ active: tab === 'targets' }" @click="setTab('targets')">Ziele ({{ targets.length }})</button>
       <button :class="{ active: tab === 'runs' }" @click="setTab('runs')">Verlauf</button>
+      <button :class="{ active: tab === 'logs' }" @click="setTab('logs')">Protokolle ({{ logs.length }})</button>
       <button v-if="can('admin')" :class="{ active: tab === 'restore' }" @click="setTab('restore')">Wiederherstellen</button>
     </div>
   </template>
@@ -230,6 +265,37 @@ const isConfigFile = f => /\.tar\.gz(\.enc)?$/.test(f.name)
       </template>
       <tr v-if="!runs.length"><td colspan="8" class="empty">Noch keine Läufe</td></tr>
     </table></div>
+  </template>
+
+  <!-- LOGS: watch external backup log files -->
+  <template v-if="tab === 'logs'">
+    <p class="muted">Überwacht Logdateien externer Backups (z. B. mailcow-Backup per Cron). Das Backup selbst läuft weiter wo es ist –
+      hier wird sein Protokoll gelesen, der letzte Lauf als OK/Fehler/überfällig bewertet und – wenn gewünscht – bei Problemen ein Alarm ausgelöst.</p>
+    <div class="grid g2">
+      <div v-for="b in logs" :key="b.id" class="card" :style="{ opacity: b.enabled ? 1 : .6 }">
+        <div class="row between">
+          <div class="row"><span class="dot" :class="LOG_BADGE[b.last_status] || ''"></span><strong>{{ b.name }}</strong>
+            <span v-if="b.host_name" class="badge">{{ b.host_name }}</span></div>
+          <span v-if="b.last_status" class="badge" :class="LOG_BADGE[b.last_status] || ''">{{ b.status_label }}</span>
+        </div>
+        <table class="small mt">
+          <tr><td class="muted">Datei</td><td class="mono">{{ b.path }}</td></tr>
+          <tr><td class="muted">Letzter Lauf</td><td>{{ b.last_run ? ago(b.last_run) : '–' }}{{ b.last_size ? ` · ${bytes(b.last_size)}` : '' }}</td></tr>
+          <tr><td class="muted">Geprüft</td><td>{{ b.last_checked ? ago(b.last_checked) : 'noch nie' }}<span v-if="b.overdue_hours" class="muted"> · erwartet alle {{ b.overdue_hours }} h</span></td></tr>
+          <tr v-if="b.last_error"><td class="muted">Hinweis</td><td :style="{ color: b.last_status === 'ok' ? '' : 'var(--crit)' }">{{ b.last_error }}</td></tr>
+        </table>
+        <div class="row mt">
+          <button class="sm" :disabled="logBusy === `chk${b.id}`" @click="checkLog(b)"><span v-if="logBusy === `chk${b.id}`" class="spin" style="width:9px;height:9px"></span> Jetzt prüfen</button>
+          <button class="sm primary" @click="viewLog(b)">{{ logView?.id === b.id ? 'Protokoll ausblenden' : 'Protokoll anzeigen' }}</button>
+          <template v-if="can('admin')">
+            <button class="sm" @click="openLogEdit(b)">Bearbeiten</button>
+            <button class="sm danger" @click="removeLog(b)">✕</button>
+          </template>
+        </div>
+        <pre v-if="logView?.id === b.id" class="logbox mt">{{ logView.content || 'Kein Inhalt / Datei noch nicht vorhanden.' }}</pre>
+      </div>
+    </div>
+    <div v-if="!logs.length" class="card empty">Noch keine überwachten Protokolle. Mit „+ Protokoll“ eine Backup-Logdatei (Host + Pfad) hinzufügen.</div>
   </template>
 
   <!-- RESTORE -->
@@ -381,4 +447,29 @@ const isConfigFile = f => /\.tar\.gz(\.enc)?$/.test(f.name)
     </form>
     <template #foot><button @click="editTarget = null">Abbrechen</button><button class="primary" @click="saveTarget">Speichern</button></template>
   </Modal>
+
+  <!-- backup-log editor -->
+  <Modal v-if="editLog" :title="editLog.id ? 'Protokoll-Überwachung bearbeiten' : 'Backup-Protokoll überwachen'" size="wide" @close="editLog = null">
+    <form class="form two" @submit.prevent="saveLog">
+      <label class="field"><span>Name</span><input v-model="editLog.name" required placeholder="z. B. mailcow-Backup" /></label>
+      <label class="field"><span>Host</span><select v-model="editLog.host_id"><option :value="null">– wählen –</option>
+        <option v-for="h in hosts" :key="h.id" :value="h.id">{{ h.name }} ({{ h.address }})</option></select></label>
+      <label class="field full"><span>Pfad der Logdatei (auf dem Host)</span><input v-model="editLog.path" class="mono" placeholder="/var/log/mailcow-backup.log" required /></label>
+      <label class="field"><span>Anzuzeigende Zeilen</span><input v-model.number="editLog.lines" type="number" min="20" max="5000" /></label>
+      <label class="field"><span>Überfällig nach (Stunden, 0 = aus)</span><input v-model.number="editLog.overdue_hours" type="number" min="0" /></label>
+      <label class="field full"><span>Fehler-Muster (Regex, optional)</span><input v-model="editLog.failure_pattern" class="mono" placeholder="leer = Standard (error|failed|…)" /></label>
+      <label class="field full"><span>Erfolgs-Muster (Regex, optional)</span><input v-model="editLog.success_pattern" class="mono" placeholder="z. B. Backup finished|completed successfully" /></label>
+      <label class="check"><input v-model="editLog.sudo" type="checkbox" /> mit sudo lesen (bei root-only-Logs)</label>
+      <label class="check"><input v-model="editLog.alert" type="checkbox" /> Alarm „Backup fehlgeschlagen“ bei Fehler/überfällig</label>
+      <label class="check full"><input v-model="editLog.enabled" type="checkbox" /> aktiv (alle 15 Min. automatisch prüfen)</label>
+      <p class="hint full">Gelesen wird per <code>tail</code> über den Agent/SSH des Hosts. „Erfolgs-Muster“ setzen, wenn das Log eine klare
+        Abschlusszeile schreibt – dann gilt ein Lauf nur als OK, wenn diese vorkommt.</p>
+    </form>
+    <template #foot><button @click="editLog = null">Abbrechen</button><button class="primary" @click="saveLog">Speichern</button></template>
+  </Modal>
 </template>
+
+<style scoped>
+.logbox { max-height: 50vh; overflow: auto; font-family: var(--mono); font-size: 12px; line-height: 1.45;
+  white-space: pre-wrap; word-break: break-word; background: var(--bg-elev, #0d1117); padding: 10px; border-radius: var(--radius); }
+</style>

@@ -556,3 +556,11 @@ async def evaluate_backup(job_id: int, name: str, failed: bool, details: str):
         for rule in db.scalars(select(AlertRule).where(AlertRule.enabled, AlertRule.kind == "backup_failed")).all():
             err = details.split("FEHLER:")[-1].strip()[:400] if failed else ""
             await _apply(db, rule, [("", f"Backup „{name}“ fehlgeschlagen: {err}" if failed else None)], f"bkjob{job_id}", "critical")
+
+
+async def evaluate_backup_log(log_id: int, name: str, bad: bool, details: str):
+    """Stateful alert for a watched external backup log (open while failed/overdue, resolve when OK)."""
+    with session() as db:
+        for rule in db.scalars(select(AlertRule).where(AlertRule.enabled, AlertRule.kind == "backup_failed")).all():
+            msg = f"Backup „{name}“: {details or 'Problem im Protokoll'}" if bad else None
+            await _apply(db, rule, [("", msg)], f"bklog{log_id}", "critical")

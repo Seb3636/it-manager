@@ -448,6 +448,32 @@ class BackupRun(Base):
     log: Mapped[str | None] = mapped_column(Text)
 
 
+class BackupLog(Base):
+    """Watch an external backup/cron log file on a host (e.g. mailcow's backup log): the server tails it, judges
+    the last run OK/failed, and – if wanted – alerts when it failed or is overdue. The backup itself stays where
+    it is (cron/script); this only observes it."""
+    __tablename__ = "backup_logs"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(128))
+    host_id: Mapped[int | None] = mapped_column(ForeignKey("hosts.id", ondelete="CASCADE"), index=True)
+    path: Mapped[str] = mapped_column(String(512))
+    lines: Mapped[int] = mapped_column(Integer, default=400)       # how many trailing lines to fetch/show
+    sudo: Mapped[bool] = mapped_column(Boolean, default=False)
+    success_pattern: Mapped[str | None] = mapped_column(String(300))  # regex marking a good run (optional)
+    failure_pattern: Mapped[str | None] = mapped_column(String(300))  # regex marking a failed run (optional)
+    overdue_hours: Mapped[int] = mapped_column(Integer, default=0)    # 0 = don't judge overdue
+    alert: Mapped[bool] = mapped_column(Boolean, default=True)        # raise a "Backup fehlgeschlagen" alert
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    created: Mapped[datetime] = mapped_column(TS(), default=utcnow)
+    # cached result of the last check
+    last_checked: Mapped[datetime | None] = mapped_column(TS())
+    last_run: Mapped[datetime | None] = mapped_column(TS())           # file mtime = when the backup last wrote
+    last_status: Mapped[str | None] = mapped_column(String(16))       # ok | failed | overdue | pending | error
+    last_size: Mapped[int | None] = mapped_column(Integer)           # log file size
+    last_lines: Mapped[str | None] = mapped_column(Text)             # the fetched tail
+    last_error: Mapped[str | None] = mapped_column(String(400))
+
+
 class HostCheck(Base):
     """User-defined check that runs on all hosts in its scope (host ids and/or tags; empty = all hosts)."""
     __tablename__ = "host_checks"
