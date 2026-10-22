@@ -55,6 +55,7 @@ class User(Base):
     last_login: Mapped[datetime | None] = mapped_column(TS())
     pw_changed: Mapped[datetime | None] = mapped_column(TS())  # sessions issued before are invalid
     customers: Mapped[list] = mapped_column(JSON, default=list)  # customer ids this user may see; empty = all
+    pages: Mapped[list] = mapped_column(JSON, default=list)  # if set, user is confined to these areas (e.g. ["webscan"]); empty = full app
 
 
 class Credential(Base):

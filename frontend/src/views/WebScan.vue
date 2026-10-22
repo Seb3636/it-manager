@@ -67,7 +67,7 @@ function count(t, sev) { return (t.last_summary || {})[sev] || 0 }
 
 <template>
   <div class="page-head"><h1>Web-Sicherheit</h1><div class="spacer"></div>
-    <button v-if="can('admin')" class="primary" @click="open()">+ Website</button></div>
+    <button v-if="can('operator')" class="primary" @click="open()">+ Website</button></div>
   <p class="muted">Prüft Webseiten <strong>schonend und nur lesend</strong> auf typische Schwachstellen: TLS-Zertifikat,
     fehlende Schutz-Header, unsichere Cookies, veraltete Software (z.&nbsp;B. die PHP-Lücke <code>CVE-2024-4577</code>) und
     öffentlich erreichbare Dateien wie <code>.env</code> oder <code>.git</code>. Es werden keine Angriffe ausgeführt.
@@ -105,7 +105,7 @@ function count(t, sev) { return (t.last_summary || {})[sev] || 0 }
         <button v-if="can('operator')" class="sm" :disabled="busy === `scan${t.id}` || !t.enabled" @click="scan(t)">
           <span v-if="busy === `scan${t.id}`" class="spin"></span>Jetzt scannen</button>
         <button v-if="t.last_scanned" class="sm" @click="viewResult(t)">Bericht</button>
-        <template v-if="can('admin')"> <button class="sm" @click="open(t)">Bearbeiten</button>
+        <template v-if="can('operator')"> <button class="sm" @click="open(t)">Bearbeiten</button>
           <button class="sm danger" @click="remove(t)">✕</button></template>
       </td>
     </tr>
@@ -151,6 +151,7 @@ function count(t, sev) { return (t.last_summary || {})[sev] || 0 }
           <span class="badge small" :class="SEV_CLASS[f.severity]">{{ SEV_LABEL[f.severity] }}</span>
           <strong>{{ f.title }}</strong>
           <a v-if="f.cve" class="muted small" :href="`https://nvd.nist.gov/vuln/detail/${f.cve}`" target="_blank" rel="noopener">{{ f.cve }} ↗</a>
+          <span v-if="f.confidence && f.confidence !== 'sicher'" class="tag" :title="'Einschätzung: ' + f.confidence">{{ f.confidence }}</span>
         </div>
         <div v-if="f.detail" class="small" style="margin-top:3px">{{ f.detail }}</div>
         <div v-if="f.recommendation" class="muted small" style="margin-top:3px">➜ {{ f.recommendation }}</div>

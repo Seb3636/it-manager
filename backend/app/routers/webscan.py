@@ -59,7 +59,7 @@ async def quick_scan(data: ScanIn, user=Depends(require("operator"))):
 
 
 @router.post("")
-def create_target(data: TargetIn, request: Request, db: Session = Depends(get_db), user=Depends(require("admin"))):
+def create_target(data: TargetIn, request: Request, db: Session = Depends(get_db), user=Depends(require("operator"))):
     if not (data.url or "").strip():
         raise HTTPException(400, "URL fehlt")
     payload = data.model_dump()
@@ -72,7 +72,7 @@ def create_target(data: TargetIn, request: Request, db: Session = Depends(get_db
 
 
 @router.put("/{tid}")
-def update_target(tid: int, data: TargetIn, request: Request, db: Session = Depends(get_db), user=Depends(require("admin"))):
+def update_target(tid: int, data: TargetIn, request: Request, db: Session = Depends(get_db), user=Depends(require("operator"))):
     t = db.get(WebScanTarget, tid)
     if not t or not _visible(request, user, t):
         raise HTTPException(404, "Nicht gefunden")
@@ -86,7 +86,7 @@ def update_target(tid: int, data: TargetIn, request: Request, db: Session = Depe
 
 
 @router.delete("/{tid}")
-def delete_target(tid: int, request: Request, db: Session = Depends(get_db), user=Depends(require("admin"))):
+def delete_target(tid: int, request: Request, db: Session = Depends(get_db), user=Depends(require("operator"))):
     t = db.get(WebScanTarget, tid)
     if not t or not _visible(request, user, t):
         raise HTTPException(404, "Nicht gefunden")

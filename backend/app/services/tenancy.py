@@ -16,13 +16,23 @@ from ..models import AlertEvent, BackupJob, Certificate, Customer, Host, Network
 
 HEADER = "x-customer"
 _restricted: set[int] = set()  # ids of users limited to certain customers (cache – avoids lookups when there are none)
+_page_users: dict[int, list[str]] = {}  # user id -> allowed areas, for users confined to single app areas
+
+# areas a user can be confined to: key -> (label, API prefix regex, frontend path)
+PAGE_AREAS = {
+    "webscan": {"label": "Web-Sicherheit", "rx": re.compile(r"^/api/webscan(/|$)"), "path": "/webscan"},
+}
+# endpoints a confined user may always reach (login, own profile, theming, live updates, customer names)
+_PAGE_ALWAYS = re.compile(r"^/api/(auth(/|$)|health$|branding$|ws$|customers$|catalog(/|$)|push(/|$)|notifications(/|$))")
 
 
 def refresh():
-    """Reload the cache of restricted users (after user changes and at startup)."""
-    global _restricted
+    """Reload the caches of restricted / page-confined users (after user changes and at startup)."""
+    global _restricted, _page_users
     with session() as db:
-        _restricted = {u.id for u in db.scalars(select(User)) if u.customers}
+        users = list(db.scalars(select(User)))
+    _restricted = {u.id for u in users if u.customers}
+    _page_users = {u.id: list(u.pages) for u in users if u.pages}
 
 
 def allowed(user) -> set[int] | None:
@@ -165,10 +175,19 @@ def _user(conn: HTTPConnection) -> User | None:
 
 def check(conn: HTTPConnection, path: str, method: str = "GET") -> str | None:
     """Error text if the restricted user behind this request must not access the path, else None."""
-    if not _restricted:
+    if not _restricted and not _page_users:
         return None
     u = _user(conn)
-    if not u or u.id not in _restricted:
+    if not u:
+        return None
+    # users confined to single areas (e.g. a web-security-only account): allow only those areas + essentials
+    areas = _page_users.get(u.id)
+    if areas:
+        allowed_here = _PAGE_ALWAYS.match(path) or any(
+            PAGE_AREAS[a]["rx"].match(path) for a in areas if a in PAGE_AREAS)
+        if not allowed_here:
+            return "Kein Zugriff (auf diesen Bereich beschränkt)"
+    if u.id not in _restricted:
         return None
     scope = allowed(u)
     if DENY.match(path) or (READ_ONLY.match(path) and method != "GET"):
@@ -181,7 +200,7 @@ def check(conn: HTTPConnection, path: str, method: str = "GET") -> str | None:
 
 
 async def middleware(request, call_next):
-    if request.url.path.startswith("/api/") and _restricted:
+    if request.url.path.startswith("/api/") and (_restricted or _page_users):
         from starlette.concurrency import run_in_threadpool
         err = await run_in_threadpool(check, request, request.url.path, request.method)
         if err:

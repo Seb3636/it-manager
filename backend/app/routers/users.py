@@ -22,6 +22,7 @@ class UserIn(BaseModel):
     reset_totp: bool = False
     send_invite: bool = False
     customers: list[int] = []  # empty = all customers
+    pages: list[str] = []  # empty = full app; e.g. ["webscan"] confines the user to that area
 
 
 @router.get("")
@@ -35,6 +36,14 @@ def _check_customers(db: Session, data: UserIn):
         raise HTTPException(400, "Administratoren sehen immer alle Kunden – Rolle Bearbeiter oder Betrachter wählen")
     if any(not db.get(Customer, c) for c in data.customers):
         raise HTTPException(400, "Unbekannter Kunde")
+
+
+def _check_pages(data: UserIn):
+    data.pages = sorted({p for p in data.pages if p})
+    if data.pages and data.role == "admin":
+        raise HTTPException(400, "Administratoren haben vollen Zugriff – für einen eingeschränkten Zugang Rolle Bearbeiter wählen")
+    if any(p not in tenancy.PAGE_AREAS for p in data.pages):
+        raise HTTPException(400, "Unbekannter Bereich")
 
 
 def _check_mail_possible(u: User, request: Request) -> str:
@@ -52,11 +61,13 @@ async def create_user(data: UserIn, request: Request, db: Session = Depends(get_
     if data.role not in ROLES:
         raise HTTPException(400, "Ungültige Rolle")
     _check_customers(db, data)
+    _check_pages(data)
     if db.scalar(select(User).where(User.username == data.username)):
         raise HTTPException(400, "Benutzername existiert bereits")
     if data.password and len(data.password) < account.MIN_LENGTH or not data.password and not data.send_invite:
         raise HTTPException(400, f"Passwort mit mindestens {account.MIN_LENGTH} Zeichen oder Einladung per E-Mail erforderlich")
-    u = User(username=data.username, email=data.email, role=data.role, active=data.active, customers=data.customers)
+    u = User(username=data.username, email=data.email, role=data.role, active=data.active,
+             customers=data.customers, pages=data.pages)
     base = _check_mail_possible(u, request) if data.send_invite else None
     db.add(u)
     db.flush()
@@ -99,14 +110,16 @@ async def update_user(uid: int, data: UserIn, request: Request, background: Back
     if data.role not in ROLES:
         raise HTTPException(400, "Ungültige Rolle")
     _check_customers(db, data)
-    if u.id == admin.id and data.customers:
+    _check_pages(data)
+    if u.id == admin.id and (data.customers or data.pages):
         raise HTTPException(400, "Den eigenen Zugriff nicht einschränken")
     if u.role == "admin" and (data.role != "admin" or not data.active):
         admins = db.scalar(select(func.count()).select_from(User).where(User.role == "admin", User.active))
         if admins <= 1:
             raise HTTPException(400, "Der letzte Admin kann nicht herabgestuft/deaktiviert werden")
-    scope_changed = sorted(u.customers or []) != data.customers
-    u.username, u.email, u.role, u.active, u.customers = data.username, data.email, data.role, data.active, data.customers
+    scope_changed = sorted(u.customers or []) != data.customers or sorted(u.pages or []) != data.pages
+    u.username, u.email, u.role, u.active, u.customers, u.pages = (
+        data.username, data.email, data.role, data.active, data.customers, data.pages)
     if data.password:
         if len(data.password) < account.MIN_LENGTH:
             raise HTTPException(400, f"Passwort mit mindestens {account.MIN_LENGTH} Zeichen erforderlich")

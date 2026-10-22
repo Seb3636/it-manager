@@ -7,7 +7,7 @@ import { applyBranding, branding } from './branding'
 import Brand from './components/Brand.vue'
 import Modal from './components/Modal.vue'
 import RunView from './components/RunView.vue'
-import { can, connectWs, disconnectWs, dismiss, loadCustomers, restricted, setCustomer, store } from './store'
+import { PAGE_PATHS, can, connectWs, disconnectWs, dismiss, homePath, loadCustomers, pageAreas, pageLimited, restricted, setCustomer, store } from './store'
 
 const router = useRouter()
 const route = useRoute()
@@ -73,7 +73,7 @@ const NAV = [
   { section: 'Überwachung' },
   { to: '/alerts', label: 'Alarme', ico: '⚠', module: 'alerts' },
   { to: '/checks', label: 'Checks', ico: '✓', module: 'alerts' },
-  { to: '/webscan', label: 'Web-Sicherheit', ico: '🛡', role: 'operator', module: 'alerts' },
+  { to: '/webscan', label: 'Web-Sicherheit', ico: '🛡', role: 'operator', module: 'alerts', area: 'webscan' },
   { to: '/notifications', label: 'Benachrichtigungen', svg: 'bell', module: 'alerts' },
   { to: '/messages', label: 'Mitteilungen', ico: '✉', role: 'operator' },
   { section: 'Automatisierung' },
@@ -92,9 +92,18 @@ const NAV = [
 // users limited to customers only get the customer-specific pages
 const SCOPED = ['/', '/customers', '/documents', '/hosts', '/network', '/webproxy', '/certificates', '/alerts', '/docs']
 const nav = computed(() => {
+  const limited = pageLimited()
   const items = NAV.filter(n => n.section || ((!n.module || !(branding.hidden_modules || []).includes(n.module)) && (!n.role || can(n.role))
-    && (!restricted() || SCOPED.includes(n.to))))
+    && (limited ? (n.area && pageAreas().includes(n.area)) : (!restricted() || SCOPED.includes(n.to)))))
   return items.filter((n, i) => !n.section || (items[i + 1] && !items[i + 1].section))
+})
+
+// confine page-limited users (e.g. web-security-only accounts) to their area, wherever they navigate
+const ALLOWED_PREFIXES = () => [...pageAreas().map(a => PAGE_PATHS[a]).filter(Boolean), '/profile']
+watch(() => [store.user, route.path], () => {
+  if (pageLimited() && !route.meta.public && !ALLOWED_PREFIXES().some(p => route.path === p || route.path.startsWith(p + '/'))) {
+    router.replace(homePath())
+  }
 })
 </script>
 

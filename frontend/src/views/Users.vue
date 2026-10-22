@@ -15,12 +15,14 @@ onMounted(() => {
   get('/mail/smtp', { silent: true }).then(s => (smtpReady.value = !!s.server)).catch(() => {})
 })
 function open(u) {
-  edit.value = u ? { ...u, password: '', reset_totp: false, customers: [...(u.customers || [])], limited: !!u.customers?.length }
-    : { username: '', email: '', role: 'viewer', password: '', active: true, send_invite: smtpReady.value, customers: [], limited: false }
+  edit.value = u ? { ...u, password: '', reset_totp: false, customers: [...(u.customers || [])], limited: !!u.customers?.length,
+    webonly: (u.pages || []).includes('webscan') }
+    : { username: '', email: '', role: 'viewer', password: '', active: true, send_invite: smtpReady.value, customers: [], limited: false, webonly: false }
 }
 async function save() {
-  const u = { ...edit.value, customers: edit.value.limited ? edit.value.customers : [] }
+  const u = { ...edit.value, customers: edit.value.limited ? edit.value.customers : [], pages: edit.value.webonly ? ['webscan'] : [] }
   if (edit.value.limited && !u.customers.length) { toast('Mindestens einen Kunden wählen', 'error'); return }
+  if (u.webonly && u.role === 'admin') { toast('Für „nur Web-Sicherheit“ bitte Rolle Operator wählen', 'error'); return }
   u.id ? await put(`/users/${u.id}`, u) : await post('/users', { ...u, password: u.send_invite ? '' : u.password })
   edit.value = null
   toast(!u.id && u.send_invite ? `Benutzer angelegt – Einladung an ${u.email} gesendet` : 'Gespeichert', 'success')
@@ -41,7 +43,8 @@ async function remove(u) { if (confirm(`Benutzer ${u.username} löschen?`)) { aw
     <thead><tr><th>Benutzer</th><th>Rolle</th><th>Kunden</th><th>Anmeldung</th><th>2FA</th><th>Letzter Login</th><th></th></tr></thead>
     <tr v-for="u in users" :key="u.id" :style="{ opacity: u.active ? 1 : .5 }">
       <td><strong>{{ u.username }}</strong><div class="muted small">{{ u.email }}</div></td>
-      <td><span class="badge">{{ u.role }}</span></td>
+      <td><span class="badge">{{ u.role }}</span>
+        <span v-if="(u.pages || []).includes('webscan')" class="badge info small" title="Nur Web-Sicherheit">🛡 nur Web</span></td>
       <td class="small">{{ u.customers?.length ? u.customers.map(customerName).join(', ') : 'alle' }}</td>
       <td><span v-if="u.local" class="tag">lokal</span><span v-if="u.oidc" class="tag">SSO</span>
         <span v-if="u.invite_pending" class="badge warn small">Einladung offen</span></td>
@@ -58,7 +61,13 @@ async function remove(u) { if (confirm(`Benutzer ${u.username} löschen?`)) { aw
       <label class="field"><span>Benutzername</span><input v-model="edit.username" required /></label>
       <label class="field"><span>E-Mail</span><input v-model="edit.email" type="email" :required="!edit.id && edit.send_invite" /></label>
       <label class="field"><span>Rolle</span><select v-model="edit.role"><option>viewer</option><option>operator</option>
-        <option :disabled="edit.limited">admin</option></select></label>
+        <option :disabled="edit.limited || edit.webonly">admin</option></select></label>
+      <div class="field"><span>Zugriffsumfang</span>
+        <label class="check"><input v-model="edit.webonly" type="checkbox" @change="edit.webonly && edit.role === 'admin' && (edit.role = 'operator')" />
+          Nur Web-Sicherheit (dieser Benutzer sieht ausschließlich den Web-Sicherheits-Checker)</label>
+        <span v-if="edit.webonly" class="hint">Alle anderen Bereiche sind für diesen Benutzer gesperrt – auch direkt per Adresse nicht erreichbar.
+          Zum Anlegen/Scannen von Seiten ist mindestens die Rolle <strong>Operator</strong> nötig.</span>
+      </div>
       <div v-if="store.customers.length" class="field"><span>Zugriff auf Kunden</span>
         <label class="check"><input v-model="edit.limited" type="radio" :value="false" /> alle Kunden</label>
         <label class="check"><input v-model="edit.limited" type="radio" :value="true" :disabled="edit.role === 'admin'" /> nur ausgewählte
