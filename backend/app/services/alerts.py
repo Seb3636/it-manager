@@ -1,6 +1,6 @@
 """Alert evaluation: opens/resolves AlertEvents and sends notifications on state change."""
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import select
 
@@ -16,10 +16,16 @@ log = logging.getLogger("itm.alerts")
 # (WAN failover, reboots, agent self-update) should not raise a critical. Per rule override: AlertRule.threshold.
 HOST_OFFLINE_GRACE = 5
 
-HOST_KINDS = {"cpu", "mem", "disk", "load", "offline", "service", "container", "updates", "reboot", "hv_replication", "hv_checkpoint"}
+# Flapping: a host that recovers from an outage repeatedly within this window is unstable (power, reboot loop,
+# failing hardware). The single brief outages stay debounced; the pattern gets its own alert.
+FLAP_WINDOW_HOURS = 6
+FLAP_DEFAULT_COUNT = 3  # recoveries within the window before "instabil" fires; per rule override: AlertRule.threshold
+
+HOST_KINDS = {"cpu", "mem", "disk", "load", "offline", "flapping", "service", "container", "updates", "reboot", "hv_replication", "hv_checkpoint"}
 LABELS = {
     "cpu": "CPU-Last", "mem": "RAM-Auslastung", "disk": "Festplattenbelegung", "load": "Load",
-    "offline": "Host offline", "service": "Fehlgeschlagene Dienste", "container": "Container gestoppt/unhealthy",
+    "offline": "Host offline", "flapping": "Host instabil (wiederholte Neustarts)",
+    "service": "Fehlgeschlagene Dienste", "container": "Container gestoppt/unhealthy",
     "updates": "Ausstehende Updates", "reboot": "Neustart erforderlich", "cert_expiry": "Zertifikat läuft ab",
     "cert_error": "Zertifikats-/Verteilungsfehler", "job_failed": "Job fehlgeschlagen",
     "switch_offline": "Netzwerkgerät nicht erreichbar", "port_down": "Überwachter Port down",
@@ -96,6 +102,21 @@ def _host_checks(rule: AlertRule, host: Host) -> list[tuple[str, str | None]]:
         if mins < grace:
             return []  # offline, but not long enough yet – don't open (and nothing to resolve)
         return [("", f"{host.name} ist offline" + (f": {host.last_error}" if host.last_error else ""))]
+    if rule.kind == "flapping":
+        thr = int(rule.threshold) if rule.threshold and rule.threshold >= 2 else FLAP_DEFAULT_COUNT
+        cutoff = datetime.now(timezone.utc) - timedelta(hours=FLAP_WINDOW_HOURS)
+        n = 0
+        for ts in host.flaps or []:
+            try:
+                dt = datetime.fromisoformat(ts)
+            except (ValueError, TypeError):
+                continue
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            if dt >= cutoff:
+                n += 1
+        return [("", f"{host.name} ist in den letzten {FLAP_WINDOW_HOURS} h {n}× ausgefallen und wieder "
+                     f"hochgekommen – Host instabil (Strom/Reboot/Hardware prüfen)" if n >= thr else None)]
     if rule.kind.startswith("hv_"):
         return _hyperv_checks(rule, host)
     if host.status != "online" or not s:
@@ -170,7 +191,7 @@ async def evaluate_host(host_id: int):
                 AlertEvent.key.like(f"host{host.id}:%"))).all()
             present = {f"host{host.id}:{k}" for k, _ in results}
             results += [(k.split(":", 1)[1], None) for k in open_keys if k not in present]
-            sev = "critical" if rule.kind in ("offline", "disk") else "warning"
+            sev = "critical" if rule.kind in ("offline", "flapping", "disk") else "warning"
             try:
                 await _apply(db, rule, results, f"host{host.id}", sev)
             except Exception:

@@ -182,9 +182,13 @@ async def ingest(host_id: int, snap: dict, via: str):
             snap["gpus"] = [g] if g.get("name") else []
         h.snapshot = snap
         came_online = h.status != "online"
+        was_offline = h.status == "offline"
         h.status = "online"
         h.last_seen = now
         h.last_error = None
+        if was_offline:  # recovered after a real outage – remember it for flapping detection (keep last 24 h)
+            cutoff = (now - timedelta(hours=24)).isoformat()
+            h.flaps = [t for t in (h.flaps or []) if t >= cutoff][-99:] + [now.isoformat()]
         if snap.get("agent_version") and via == "agent":
             h.agent_version = snap["agent_version"]
         # agent hosts: keep the address current (the agent dials out, so address is informational, not a target).

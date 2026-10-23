@@ -95,6 +95,7 @@ class Host(Base):
     last_seen: Mapped[datetime | None] = mapped_column(TS())
     last_error: Mapped[str | None] = mapped_column(Text)
     snapshot: Mapped[dict] = mapped_column(JSON, default=dict)
+    flaps: Mapped[list] = mapped_column(JSON, default=list)  # ISO timestamps of recent offline->online recoveries (flapping detection)
     created: Mapped[datetime] = mapped_column(TS(), default=utcnow)
     desktop: Mapped[dict | None] = mapped_column(JSON)  # remote desktop settings (protocol, port, user, …)
     hyperv: Mapped[dict | None] = mapped_column(JSON)  # Hyper-V role: {installed, checked, ts, data, error}
