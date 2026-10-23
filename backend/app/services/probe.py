@@ -6,6 +6,7 @@ through the agent channel; ping is executed by the agent itself.
 import asyncio
 import base64
 import logging
+import time
 from urllib.parse import urlparse, urlunparse
 
 from ..db import session
@@ -16,6 +17,19 @@ log = logging.getLogger("itm.probe")
 _tcp: dict[tuple, tuple[asyncio.AbstractServer, int]] = {}
 _udp: dict[tuple, tuple[asyncio.DatagramTransport, int]] = {}
 IDLE_TIMEOUT = 300  # relay without traffic in either direction is closed
+
+# When an agent drops, callers (e.g. the Sophos integration) retry several relay connects per second and each one
+# logs the same failure. Collapse repeats of an identical message per target to at most one line per this window.
+_LOG_WINDOW = 120
+_last_log: dict[tuple, float] = {}
+
+
+def _log_throttled(key: tuple, msg: str, *args) -> None:
+    now = time.monotonic()
+    if now - _last_log.get(key, 0.0) < _LOG_WINDOW:
+        return
+    _last_log[key] = now
+    log.info(msg, *args)
 
 
 class ProbeError(OSError):
@@ -53,7 +67,7 @@ async def _tcp_client(host_id: int, target: str, port: int, reader: asyncio.Stre
         if not r.get("ok"):
             raise ProbeError(r.get("error") or "Verbindung fehlgeschlagen")
     except Exception as e:  # noqa: BLE001
-        log.info("Sonde TCP %s:%s: %s", target, port, e)
+        _log_throttled((host_id, target, port, str(e)), "Sonde TCP %s:%s: %s", target, port, e)
         writer.close()
         return
 

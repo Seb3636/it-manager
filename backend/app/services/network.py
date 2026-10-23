@@ -74,13 +74,14 @@ async def _snmp_collect(d: NetworkDevice, prev: dict, profile: str, via_probe: b
 
 
 PING_OFFLINE_DELAY = 5  # minutes: short ping outages (Wi-Fi, reboots) should not alert
+DEFAULT_OFFLINE_DELAY = 5  # minutes before "nicht erreichbar"; also shields devices polled via a flapping probe host
 
 
 def offline_delay(d: NetworkDevice) -> int:
     """Minutes a device must be unreachable before „nicht erreichbar“ is raised."""
     if d.offline_delay is not None:
         return d.offline_delay
-    return PING_OFFLINE_DELAY if (d.method or "snmp") == "ping" else 0
+    return PING_OFFLINE_DELAY if (d.method or "snmp") == "ping" else DEFAULT_OFFLINE_DELAY
 
 
 def device_summary(d: NetworkDevice) -> dict:

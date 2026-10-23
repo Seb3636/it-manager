@@ -12,6 +12,10 @@ from .mail import route_event
 
 log = logging.getLogger("itm.alerts")
 
+# A host's agent may be silent this long (minutes) before "offline" becomes an alert – brief link flaps
+# (WAN failover, reboots, agent self-update) should not raise a critical. Per rule override: AlertRule.threshold.
+HOST_OFFLINE_GRACE = 5
+
 HOST_KINDS = {"cpu", "mem", "disk", "load", "offline", "service", "container", "updates", "reboot", "hv_replication", "hv_checkpoint"}
 LABELS = {
     "cpu": "CPU-Last", "mem": "RAM-Auslastung", "disk": "Festplattenbelegung", "load": "Load",
@@ -82,8 +86,16 @@ def _host_checks(rule: AlertRule, host: Host) -> list[tuple[str, str | None]]:
     s = host.snapshot or {}
     t = rule.threshold
     if rule.kind == "offline":
-        return [("", f"{host.name} ist offline" + (f": {host.last_error}" if host.last_error else ""))
-                if host.status == "offline" else ("", None)]
+        if host.status != "offline":
+            return [("", None)]  # back online – resolve any open alert
+        grace = rule.threshold if rule.threshold and rule.threshold > 0 else HOST_OFFLINE_GRACE
+        since = host.last_seen
+        if since and since.tzinfo is None:
+            since = since.replace(tzinfo=timezone.utc)
+        mins = (datetime.now(timezone.utc) - since).total_seconds() / 60 if since else 1e9
+        if mins < grace:
+            return []  # offline, but not long enough yet – don't open (and nothing to resolve)
+        return [("", f"{host.name} ist offline" + (f": {host.last_error}" if host.last_error else ""))]
     if rule.kind.startswith("hv_"):
         return _hyperv_checks(rule, host)
     if host.status != "online" or not s:
