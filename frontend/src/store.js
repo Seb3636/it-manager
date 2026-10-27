@@ -45,7 +45,7 @@ export const restricted = () => !!store.user?.customers?.length
 export const pageAreas = () => store.user?.pages || []
 export const pageLimited = () => (store.user?.pages?.length || 0) > 0
 // first landing path for a confined user
-export const PAGE_PATHS = { webscan: '/webscan' }
+export const PAGE_PATHS = { webscan: '/webscan', breachwatch: '/breachwatch' }
 export const homePath = () => (pageLimited() ? (PAGE_PATHS[store.user.pages[0]] || '/webscan') : '/')
 // live events of other customers are not shown while a customer is selected
 const foreign = d => store.customer && d && 'customer_id' in d && d.customer_id !== store.customer

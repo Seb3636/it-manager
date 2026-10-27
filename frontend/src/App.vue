@@ -74,6 +74,7 @@ const NAV = [
   { to: '/alerts', label: 'Alarme', ico: '⚠', module: 'alerts' },
   { to: '/checks', label: 'Checks', ico: '✓', module: 'alerts' },
   { to: '/webscan', label: 'Web-Sicherheit', ico: '🛡', role: 'operator', module: 'alerts', area: 'webscan' },
+  { to: '/breachwatch', label: 'Datenleck-Überwachung', ico: '🔓', role: 'operator', module: 'alerts', area: 'breachwatch' },
   { to: '/notifications', label: 'Benachrichtigungen', svg: 'bell', module: 'alerts' },
   { to: '/messages', label: 'Mitteilungen', ico: '✉', role: 'operator' },
   { section: 'Automatisierung' },

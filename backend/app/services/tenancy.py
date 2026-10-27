@@ -21,6 +21,7 @@ _page_users: dict[int, list[str]] = {}  # user id -> allowed areas, for users co
 # areas a user can be confined to: key -> (label, API prefix regex, frontend path)
 PAGE_AREAS = {
     "webscan": {"label": "Web-Sicherheit", "rx": re.compile(r"^/api/webscan(/|$)"), "path": "/webscan"},
+    "breachwatch": {"label": "Datenleck-Überwachung", "rx": re.compile(r"^/api/breachwatch(/|$)"), "path": "/breachwatch"},
 }
 # endpoints a confined user may always reach (login, own profile, theming, live updates, customer names)
 _PAGE_ALWAYS = re.compile(r"^/api/(auth(/|$)|health$|branding$|ws$|customers$|catalog(/|$)|push(/|$)|notifications(/|$))")
@@ -115,7 +116,7 @@ def of_cert(cid) -> int | None:
 
 def of_key(key: str) -> int | None:
     """Customer of an alert event from its key (host3:…, sw2:…, cert1:…, bkjob4:…, web5:…)."""
-    m = re.match(r"(host|sw|cert|bkjob|web)(\d+)", key or "")
+    m = re.match(r"(host|sw|cert|bkjob|web|brw)(\d+)", key or "")
     if not m:
         return None
     kind, oid = m.group(1), int(m.group(2))
@@ -129,6 +130,11 @@ def of_key(key: str) -> int | None:
         from ..models import WebScanTarget
         with session() as db:
             t = db.get(WebScanTarget, oid)
+            return t.customer_id if t else None
+    if kind == "brw":
+        from ..models import BreachWatch
+        with session() as db:
+            t = db.get(BreachWatch, oid)
             return t.customer_id if t else None
     with session() as db:
         j = db.get(BackupJob, oid)

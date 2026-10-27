@@ -500,6 +500,30 @@ class WebScanTarget(Base):
     last_error: Mapped[str | None] = mapped_column(String(400))
 
 
+class BreachWatch(Base):
+    """An identifier (an e-mail address or a whole domain) to monitor for data-breach exposure. Lookups are
+    read-only against public breach databases: the free public breach catalogue and – once a Have I Been Pwned
+    API key is configured – that account's/domain's breaches, pastes and infostealer ("stealer log") entries.
+    Passwords are never stored or sent; the password check uses the k-anonymity range API (only a hash prefix leaves)."""
+    __tablename__ = "breach_watch"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    customer_id: Mapped[int | None] = mapped_column(Integer, index=True)
+    kind: Mapped[str] = mapped_column(String(8), default="email")     # email | domain
+    value: Mapped[str] = mapped_column(String(320))                   # the e-mail address or domain (lowercased)
+    label: Mapped[str | None] = mapped_column(String(120))            # optional friendly name
+    interval_hours: Mapped[int] = mapped_column(Integer, default=0)   # 0 = only check manually
+    alert: Mapped[bool] = mapped_column(Boolean, default=True)        # raise a "breach_found" alert on new exposure
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    created: Mapped[datetime] = mapped_column(TS(), default=utcnow)
+    # cached result of the last check
+    last_checked: Mapped[datetime | None] = mapped_column(TS())
+    last_status: Mapped[str | None] = mapped_column(String(16))       # ok | exposed | error | pending | nokey
+    last_summary: Mapped[dict | None] = mapped_column(JSON)           # {breaches,pastes,stealer_logs,catalog} counts
+    last_findings: Mapped[list | None] = mapped_column(JSON)          # [{severity,title,detail,recommendation,source,when}]
+    seen: Mapped[list | None] = mapped_column(JSON)                   # identifiers already reported (to alert only on new)
+    last_error: Mapped[str | None] = mapped_column(String(400))
+
+
 class HostCheck(Base):
     """User-defined check that runs on all hosts in its scope (host ids and/or tags; empty = all hosts)."""
     __tablename__ = "host_checks"

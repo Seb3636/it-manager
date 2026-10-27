@@ -46,6 +46,7 @@ LABELS = {
     "ups_load": "USV-Last hoch", "ups_runtime": "USV-Restlaufzeit niedrig",
     "backup_failed": "Backup fehlgeschlagen",
     "web_vuln": "Sicherheitslücke auf Website",
+    "breach_found": "Datenleck (E-Mail/Domain betroffen)",
     "check": "Eigener Check nicht OK",
     "trigger": "Trigger auf einem Client ausgelöst",
 }
@@ -606,3 +607,11 @@ async def evaluate_web_scan(target_id: int, name: str, bad: bool, details: str):
         for rule in db.scalars(select(AlertRule).where(AlertRule.enabled, AlertRule.kind == "web_vuln")).all():
             msg = f"Website „{name}“: {details or 'Sicherheitslücke gefunden'}" if bad else None
             await _apply(db, rule, [("", msg)], f"web{target_id}", "critical")
+
+
+async def evaluate_breach(target_id: int, label: str, bad: bool, details: str):
+    """Stateful alert for breach monitoring (open while an e-mail/domain is exposed, resolve when clean)."""
+    with session() as db:
+        for rule in db.scalars(select(AlertRule).where(AlertRule.enabled, AlertRule.kind == "breach_found")).all():
+            msg = f"Datenleck „{label}“: {details or 'in einem Leak gefunden'}" if bad else None
+            await _apply(db, rule, [("", msg)], f"brw{target_id}", "critical")
