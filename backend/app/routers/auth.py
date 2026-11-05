@@ -313,7 +313,7 @@ async def oidc_callback(request: Request, code: str = "", state: str = "", db: S
         else:
             if not cfg.get("auto_create", True):
                 return RedirectResponse("/login?error=oidc_unknown_user")
-            user = User(username=username, oidc_sub=sub, role=role, email=claims.get("email"))
+            user = User(username=username, oidc_sub=sub, role=role, email=claims.get("email"), active=True)
             db.add(user)
     if cfg.get("sync_roles", True) and (cfg.get("admin_group") or cfg.get("operator_group")):
         user.role = role
