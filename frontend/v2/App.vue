@@ -78,7 +78,8 @@ async function logout() { await post('/auth/logout'); store.user = null }
       </header>
 
       <main class="content">
-        <router-view />
+        <!-- remount when the selected customer changes so each page reloads its (now filtered) data -->
+        <router-view :key="`${route.fullPath}#${store.customer ?? 'all'}`" />
       </main>
     </div>
   </div>
