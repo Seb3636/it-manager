@@ -21,6 +21,8 @@ const NAV = [
   { sep: true },
   { to: '/alerts', ico: '⚠', label: 'Alarme' },
   { to: '/checks', ico: '✓', label: 'Checks' },
+  { to: '/webscan', ico: '🛡', label: 'Web-Sicherheit', role: 'operator' },
+  { to: '/breachwatch', ico: '🔓', label: 'Datenleck-Überwachung', role: 'operator' },
   { to: '/runs', ico: '☰', label: 'Ausführungen' },
   { to: '/backups', ico: '⛁', label: 'Backups', role: 'operator' },
   { sep: true },
