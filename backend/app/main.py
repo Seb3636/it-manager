@@ -191,12 +191,15 @@ if STATIC_DIR.exists():
         f = STATIC_DIR / path
         if path and f.is_file() and STATIC_DIR in f.resolve().parents:
             return FileResponse(f)
+        # second UI: its own SPA under /v2 (shared API & login cookie, completely separate interface)
+        if (path == "v2" or path.startswith("v2/")) and (STATIC_DIR / "v2" / "index.html").is_file():
+            return HTMLResponse(render_index("v2"))
         return HTMLResponse(render_index())
 
-    def render_index() -> str:
+    def render_index(sub: str = "") -> str:
         """Inject branding (title, favicon, accent) server-side so the first paint is already branded."""
         b = branding.public_branding()
-        page = (STATIC_DIR / "index.html").read_text()
+        page = (STATIC_DIR / sub / "index.html").read_text()
         page = re.sub(r"<title>.*?</title>", f"<title>{html.escape(b['name'])}</title>", page, flags=re.S)
         if b["urls"].get("favicon"):
             page = re.sub(r'<link rel="icon" href="[^"]*" />', f'<link rel="icon" href="{b["urls"]["favicon"]}" />', page)

@@ -1,0 +1,90 @@
+<script setup>
+import { computed, onMounted, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import { branding } from '../src/branding'
+import {
+  connectWs, disconnectWs, dismiss, loadCustomers, restricted,
+  setCustomer, store, toggleTheme,
+} from './store'
+import { get, post } from './api'
+
+const router = useRouter()
+const route = useRoute()
+
+const NAV = [
+  { to: '/', ico: '▦', label: 'Übersicht' },
+  { to: '/hosts', ico: '▤', label: 'Hosts' },
+  { to: '/network', ico: '⇄', label: 'Netzwerk' },
+  { to: '/certificates', ico: '⛨', label: 'Zertifikate' },
+  { to: '/alerts', ico: '⚠', label: 'Alarme' },
+]
+const nav = computed(() => NAV)
+const title = computed(() => route.meta.title || branding.name)
+const initials = computed(() => (store.user?.username || '?').slice(0, 2).toUpperCase())
+
+async function checkAuth() {
+  try { store.user = await get('/auth/me', { silent: true }) } catch { store.user = null }
+  store.authChecked = true
+}
+onMounted(async () => { document.documentElement.dataset.theme = store.theme; await router.isReady(); checkAuth() })
+
+watch(() => store.user, u => {
+  if (u) { connectWs(); loadCustomers() }
+  else { disconnectWs(); if (store.authChecked && !route.meta.public) router.push('/login') }
+})
+watch(() => [store.authChecked, route.path], () => {
+  if (store.authChecked && !store.user && !route.meta.public) router.push('/login')
+})
+
+async function logout() { await post('/auth/logout'); store.user = null }
+</script>
+
+<template>
+  <div v-if="!store.authChecked" class="login-screen"><span class="spin"></span></div>
+
+  <router-view v-else-if="route.meta.public" />
+
+  <div v-else-if="store.user" class="app-shell">
+    <aside class="rail">
+      <div class="logo">{{ (branding.short_name || 'IT').slice(0, 2) }}</div>
+      <router-link v-for="n in nav" :key="n.to" :to="n.to" class="rail-link"
+        :class="{ active: n.to === '/' ? route.path === '/' : route.path.startsWith(n.to) }">
+        <span>{{ n.ico }}</span><span class="tip">{{ n.label }}</span>
+      </router-link>
+      <div class="grow"></div>
+      <button class="rail-link" title="Hell/Dunkel" @click="toggleTheme"><span>◐</span><span class="tip">Hell / Dunkel</span></button>
+      <a href="/" class="rail-link" title="Klassische Oberfläche"><span>⤵</span><span class="tip">Klassische Oberfläche</span></a>
+      <router-link to="/profile" class="rail-link" :class="{ active: route.path === '/profile' }">
+        <span>{{ initials }}</span><span class="tip">{{ store.user.username }} · abmelden</span>
+      </router-link>
+    </aside>
+
+    <div class="main">
+      <header class="topbar">
+        <div>
+          <h1>{{ title }}</h1>
+          <div class="sub">{{ branding.name }}</div>
+        </div>
+        <div class="spacer"></div>
+        <select v-if="store.customers.length > 1 || (store.customers.length && !restricted())"
+          :value="store.customer || ''" style="width:auto;min-width:160px" @change="setCustomer(+$event.target.value)">
+          <option v-if="!restricted() || store.customers.length > 1" value="">Alle Kunden</option>
+          <option v-for="c in store.customers" :key="c.id" :value="c.id">{{ c.name }}</option>
+        </select>
+        <span class="badge" :class="store.wsConnected ? 'ok' : 'warn'" :title="store.wsConnected ? 'Live-Verbindung aktiv' : 'keine Live-Verbindung'">
+          <span class="dot" :class="store.wsConnected ? 'ok' : 'warn'"></span> Live
+        </span>
+        <button class="icon-btn" title="Abmelden" @click="logout">⎋</button>
+      </header>
+
+      <main class="content">
+        <router-view />
+      </main>
+    </div>
+  </div>
+
+  <div v-if="store.serverDown" class="server-down"><span class="spin" style="width:16px;height:16px;border-width:2px"></span> Verbindung zum Server … wird wiederhergestellt</div>
+  <div class="toasts">
+    <div v-for="t in store.toasts" :key="t.id" class="toast" :class="t.type" @click="dismiss(t.id)">{{ t.message }}</div>
+  </div>
+</template>
