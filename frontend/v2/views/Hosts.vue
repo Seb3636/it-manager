@@ -1,8 +1,11 @@
 <script setup>
 import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { useRouter } from 'vue-router'
 import { get } from '../api'
 import { on } from '../store'
 import { ago, duration, level } from '../../src/utils'
+
+const router = useRouter()
 
 const hosts = ref([])
 const loading = ref(true)
@@ -53,7 +56,7 @@ const platIcon = h => h.proxmox ? '▦' : (PLAT[h.platform] || '▤')
   <div v-else-if="!shown.length" class="empty"><div class="big">▤</div>Keine Hosts gefunden</div>
 
   <div v-else class="grid cards">
-    <div v-for="h in shown" :key="h.id" class="ecard">
+    <div v-for="h in shown" :key="h.id" class="ecard link" @click="router.push(`/hosts/${h.id}`)">
       <div class="head">
         <div class="avatar">{{ platIcon(h) }}</div>
         <div class="grow" style="min-width:0">

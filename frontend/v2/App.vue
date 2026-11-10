@@ -20,6 +20,7 @@ const NAV = [
   { to: '/certificates', ico: '⛨', label: 'Zertifikate' },
   { sep: true },
   { to: '/alerts', ico: '⚠', label: 'Alarme' },
+  { to: '/checks', ico: '✓', label: 'Checks' },
   { to: '/runs', ico: '☰', label: 'Ausführungen' },
   { to: '/backups', ico: '⛁', label: 'Backups', role: 'operator' },
   { sep: true },

@@ -105,7 +105,7 @@ const sortedAlerts = computed(() => [...alerts.value].sort((a, b) => (sevRank[a.
         </div>
         <div v-if="!attention.length" class="empty"><div class="big">✓</div>Alle Hosts im grünen Bereich</div>
         <div v-else class="list">
-          <div v-for="h in attention" :key="h.id" class="list-row link" @click="router.push('/hosts')">
+          <div v-for="h in attention" :key="h.id" class="list-row link" @click="router.push(`/hosts/${h.id}`)">
             <span class="dot" :class="h.status === 'online' ? 'warn' : 'crit'"></span>
             <div class="grow">
               <div class="ellipsis"><strong>{{ h.name }}</strong></div>

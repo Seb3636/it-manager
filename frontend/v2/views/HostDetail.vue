@@ -1,0 +1,178 @@
+<script setup>
+import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import { get } from '../api'
+import { on } from '../store'
+import { ago, bytes, duration, level, rate } from '../../src/utils'
+import MetricChart from '../../src/components/MetricChart.vue'
+
+const route = useRoute()
+const router = useRouter()
+const id = Number(route.params.id)
+const host = ref(null)
+const metrics = ref([])
+const hours = ref(6)
+const loading = ref(true)
+let timer, off
+
+async function loadHost() {
+  try { host.value = await get(`/hosts/${id}`) } finally { loading.value = false }
+}
+async function loadMetrics() {
+  try { metrics.value = await get(`/hosts/${id}/metrics?hours=${hours.value}`) } catch { metrics.value = [] }
+}
+function setRange(h) { hours.value = h; loadMetrics() }
+
+onMounted(() => {
+  loadHost(); loadMetrics()
+  timer = setInterval(() => { loadHost(); loadMetrics() }, 60000)
+  off = on('host', d => { if (d.id === id) host.value = { ...host.value, ...d } })
+})
+onUnmounted(() => { clearInterval(timer); off && off() })
+
+const snap = computed(() => host.value?.snapshot || {})
+const disks = computed(() => (snap.value.disks || []).filter(d => d.percent != null))
+const containers = computed(() => (snap.value.docker?.containers || []))
+const updates = computed(() => (snap.value.updates?.items || []))
+const failed = computed(() => (snap.value.failed_units || []))
+const mem = computed(() => snap.value.mem || {})
+
+const PCT = v => (v == null ? '–' : Math.round(v) + '%')
+const RATE = v => rate(v)
+const platIcon = h => h?.proxmox ? '▦' : h?.platform === 'windows' ? '🪟' : h?.platform === 'linux' ? '🐧' : '▤'
+</script>
+
+<template>
+  <div v-if="loading && !host" class="grid tiles"><div v-for="i in 4" :key="i" class="skeleton" style="height:120px"></div></div>
+
+  <template v-else-if="host">
+    <!-- header -->
+    <div class="row wrap" style="gap:14px;margin-bottom:20px">
+      <button class="icon-btn" title="Zurück" @click="router.push('/hosts')">←</button>
+      <div class="avatar" style="width:46px;height:46px;border-radius:14px;font-size:22px;background:var(--surface-2);display:grid;place-items:center">{{ platIcon(host) }}</div>
+      <div>
+        <h2 style="margin:0;font-size:22px;letter-spacing:-.01em">{{ host.name }}</h2>
+        <div class="muted" style="font-size:13.5px">{{ host.subtitle || host.os }}<template v-if="host.address"> · {{ host.address }}</template></div>
+      </div>
+      <span class="badge" :class="host.status === 'online' ? 'ok' : host.status === 'offline' ? 'crit' : ''" style="margin-left:6px">
+        <span class="dot" :class="host.status === 'online' ? 'ok' : host.status === 'offline' ? 'crit' : ''"></span>
+        {{ host.status === 'online' ? 'Online' : host.status === 'offline' ? 'Offline' : 'Unbekannt' }}
+      </span>
+      <div class="right row wrap" style="gap:6px">
+        <span v-if="host.uptime" class="badge">⏱ {{ duration(host.uptime) }}</span>
+        <span v-if="host.agent_connected" class="badge ok">Agent</span>
+        <a :href="`/hosts/${id}`" class="btn sm ghost">klassische Ansicht →</a>
+      </div>
+    </div>
+
+    <div v-if="host.status === 'offline'" class="card" style="margin-bottom:18px">
+      <div class="row"><span class="dot crit"></span><strong>Offline</strong><span class="muted">· zuletzt gesehen {{ ago(host.last_seen) }}</span></div>
+      <div v-if="host.last_error" class="meta muted" style="margin-top:6px">{{ host.last_error }}</div>
+    </div>
+
+    <!-- current KPIs -->
+    <div class="grid tiles" style="margin-bottom:20px">
+      <div class="tile" :style="{ '--tint': level(host.cpu) === 'crit' ? 'var(--crit)' : level(host.cpu) === 'warn' ? 'var(--warn)' : 'var(--ok)' }">
+        <div class="tile-top"><div class="ico">◴</div><div class="muted small">{{ snap.cpu_count || '' }}<template v-if="snap.cpu_count"> Kerne</template></div></div>
+        <div class="value">{{ PCT(host.cpu) }}</div><div class="label">CPU</div>
+      </div>
+      <div class="tile" :style="{ '--tint': level(host.mem) === 'crit' ? 'var(--crit)' : level(host.mem) === 'warn' ? 'var(--warn)' : 'var(--ok)' }">
+        <div class="tile-top"><div class="ico">▨</div><div class="muted small">{{ mem.total ? bytes(mem.total) : '' }}</div></div>
+        <div class="value">{{ PCT(host.mem) }}</div><div class="label">Arbeitsspeicher</div>
+      </div>
+      <div class="tile" :style="{ '--tint': level(host.disk) === 'crit' ? 'var(--crit)' : level(host.disk) === 'warn' ? 'var(--warn)' : 'var(--ok)' }">
+        <div class="tile-top"><div class="ico">⛁</div></div>
+        <div class="value">{{ PCT(host.disk) }}</div><div class="label">Festplatte (max)</div>
+      </div>
+      <div class="tile" :style="{ '--tint': 'var(--info)' }">
+        <div class="tile-top"><div class="ico">⇅</div></div>
+        <div class="value" style="font-size:22px;margin-top:20px">↓ {{ RATE(snap.net?.rx) }}<br>↑ {{ RATE(snap.net?.tx) }}</div>
+        <div class="label">Netzwerk</div>
+      </div>
+    </div>
+
+    <!-- charts -->
+    <div class="card" style="margin-bottom:18px">
+      <div class="row" style="margin-bottom:12px">
+        <h3 style="margin:0;font-size:16px">Verlauf</h3>
+        <div class="pill-picker right">
+          <button v-for="h in [[1,'1 h'],[6,'6 h'],[24,'24 h'],[168,'7 Tage']]" :key="h[0]" :class="{ active: hours === h[0] }" @click="setRange(h[0])">{{ h[1] }}</button>
+        </div>
+      </div>
+      <div v-if="!metrics.length" class="empty">Noch keine Messdaten</div>
+      <div v-else class="grid" style="grid-template-columns: repeat(auto-fit, minmax(320px, 1fr))">
+        <div>
+          <div class="muted small" style="margin-bottom:4px">Auslastung (%)</div>
+          <MetricChart :data="metrics" :max="100" :format="v => Math.round(v) + '%'"
+            :series="[{ key: 'cpu', label: 'CPU', color: '#60a5fa' }, { key: 'mem', label: 'RAM', color: '#34d399' }, { key: 'disk', label: 'Disk', color: '#fbbf24' }]" />
+        </div>
+        <div>
+          <div class="muted small" style="margin-bottom:4px">Netzwerk</div>
+          <MetricChart :data="metrics" :format="v => rate(v)"
+            :series="[{ key: 'rx', label: 'Empfangen', color: '#60a5fa' }, { key: 'tx', label: 'Gesendet', color: '#a78bfa' }]" />
+        </div>
+      </div>
+    </div>
+
+    <div class="grid" style="grid-template-columns: repeat(auto-fit, minmax(330px, 1fr)); align-items: start">
+      <!-- disks -->
+      <div v-if="disks.length" class="card">
+        <h3 style="margin:0 0 12px;font-size:16px">Festplatten</h3>
+        <div class="metrics">
+          <div v-for="d in disks" :key="d.mount" style="margin-bottom:6px">
+            <div class="row" style="font-size:13px;margin-bottom:4px"><span class="mono">{{ d.mount }}</span><span class="muted right">{{ bytes(d.used) }} / {{ bytes(d.total) }}</span></div>
+            <div class="meter" :class="level(d.percent)"><span :style="{ width: Math.min(100, d.percent) + '%' }"></span></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- containers -->
+      <div v-if="containers.length" class="card">
+        <h3 style="margin:0 0 8px;font-size:16px">Container ({{ containers.length }})</h3>
+        <div class="list">
+          <div v-for="c in containers" :key="c.id || c.name" class="list-row" style="padding:9px 2px">
+            <span class="dot" :class="c.state === 'running' ? (c.health === 'unhealthy' ? 'warn' : 'ok') : 'crit'"></span>
+            <div class="grow"><div class="ellipsis">{{ c.name }}</div><div class="meta muted ellipsis mono">{{ c.image }}</div></div>
+            <span class="muted small nowrap">{{ c.state }}</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- updates -->
+      <div v-if="snap.updates?.count" class="card">
+        <h3 style="margin:0 0 8px;font-size:16px">Verfügbare Updates ({{ snap.updates.count }})</h3>
+        <div v-if="host.reboot_required" class="badge warn" style="margin-bottom:8px">Neustart erforderlich</div>
+        <div class="list" style="max-height:280px;overflow:auto">
+          <div v-for="u in updates.slice(0, 50)" :key="u.name" class="list-row" style="padding:7px 2px">
+            <div class="grow ellipsis mono small">{{ u.name }}</div>
+            <span class="muted small nowrap">{{ u.new || '' }}</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- failed services -->
+      <div v-if="failed.length" class="card">
+        <h3 style="margin:0 0 8px;font-size:16px">Fehlgeschlagene Dienste</h3>
+        <div class="list">
+          <div v-for="u in failed" :key="u.name || u" class="list-row" style="padding:7px 2px">
+            <span class="dot crit"></span><div class="grow ellipsis mono small">{{ u.name || u }}</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- system info -->
+      <div class="card">
+        <h3 style="margin:0 0 8px;font-size:16px">System</h3>
+        <div class="list">
+          <div class="list-row" style="padding:7px 2px"><div class="grow dim">Betriebssystem</div><span class="right ellipsis">{{ snap.os || '–' }}</span></div>
+          <div v-if="snap.kernel" class="list-row" style="padding:7px 2px"><div class="grow dim">Kernel</div><span class="mono small">{{ snap.kernel }}</span></div>
+          <div v-if="snap.cpu_model" class="list-row" style="padding:7px 2px"><div class="grow dim">CPU</div><span class="right ellipsis small">{{ snap.cpu_model }}</span></div>
+          <div v-if="snap.model || snap.manufacturer" class="list-row" style="padding:7px 2px"><div class="grow dim">Modell</div><span class="right ellipsis small">{{ [snap.manufacturer, snap.model].filter(Boolean).join(' ') }}</span></div>
+          <div v-if="snap.serial" class="list-row" style="padding:7px 2px"><div class="grow dim">Seriennr.</div><span class="mono small">{{ snap.serial }}</span></div>
+          <div v-if="host.agent_version" class="list-row" style="padding:7px 2px"><div class="grow dim">Agent</div><span class="mono small">v{{ host.agent_version }}</span></div>
+          <div v-if="snap.load" class="list-row" style="padding:7px 2px"><div class="grow dim">Load</div><span class="mono small">{{ (snap.load || []).map(l => l?.toFixed(2)).join('  ') }}</span></div>
+        </div>
+      </div>
+    </div>
+  </template>
+</template>
