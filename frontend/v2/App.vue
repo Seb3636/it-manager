@@ -3,7 +3,7 @@ import { computed, onMounted, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { branding } from '../src/branding'
 import {
-  connectWs, disconnectWs, dismiss, loadCustomers, restricted,
+  can, connectWs, disconnectWs, dismiss, loadCustomers, restricted,
   setCustomer, store, toggleTheme,
 } from './store'
 import { get, post } from './api'
@@ -13,12 +13,23 @@ const route = useRoute()
 
 const NAV = [
   { to: '/', ico: '▦', label: 'Übersicht' },
+  { to: '/customers', ico: '◫', label: 'Kunden' },
+  { sep: true },
   { to: '/hosts', ico: '▤', label: 'Hosts' },
-  { to: '/network', ico: '⇄', label: 'Netzwerk' },
+  { to: '/network', ico: '⇄', label: 'Netzwerkgeräte' },
   { to: '/certificates', ico: '⛨', label: 'Zertifikate' },
+  { sep: true },
   { to: '/alerts', ico: '⚠', label: 'Alarme' },
+  { to: '/runs', ico: '☰', label: 'Ausführungen' },
+  { to: '/backups', ico: '⛁', label: 'Backups', role: 'operator' },
+  { sep: true },
+  { to: '/audit', ico: '✎', label: 'Audit-Log', role: 'admin' },
 ]
-const nav = computed(() => NAV)
+const nav = computed(() => {
+  const items = NAV.filter(n => n.sep || !n.role || can(n.role))
+  // drop leading/trailing/duplicate separators left by hidden items
+  return items.filter((n, i) => !n.sep || (items[i - 1] && !items[i - 1].sep && items[i + 1] && !items[i + 1].sep))
+})
 const title = computed(() => route.meta.title || branding.name)
 const initials = computed(() => (store.user?.username || '?').slice(0, 2).toUpperCase())
 
@@ -47,10 +58,13 @@ async function logout() { await post('/auth/logout'); store.user = null }
   <div v-else-if="store.user" class="app-shell">
     <aside class="rail">
       <div class="logo">{{ (branding.short_name || 'IT').slice(0, 2) }}</div>
-      <router-link v-for="n in nav" :key="n.to" :to="n.to" class="rail-link"
-        :class="{ active: n.to === '/' ? route.path === '/' : route.path.startsWith(n.to) }">
-        <span>{{ n.ico }}</span><span class="tip">{{ n.label }}</span>
-      </router-link>
+      <template v-for="(n, i) in nav" :key="i">
+        <div v-if="n.sep" class="rail-sep"></div>
+        <router-link v-else :to="n.to" class="rail-link"
+          :class="{ active: n.to === '/' ? route.path === '/' : route.path.startsWith(n.to) }">
+          <span>{{ n.ico }}</span><span class="tip">{{ n.label }}</span>
+        </router-link>
+      </template>
       <div class="grow"></div>
       <button class="rail-link" title="Hell/Dunkel" @click="toggleTheme"><span>◐</span><span class="tip">Hell / Dunkel</span></button>
       <a href="/" class="rail-link" title="Klassische Oberfläche"><span>⤵</span><span class="tip">Klassische Oberfläche</span></a>
