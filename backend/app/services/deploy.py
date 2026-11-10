@@ -1,4 +1,4 @@
-"""Certificate deployment to targets: SFTP/SSH, Sophos XGS, Proxmox VE, webhook."""
+"""Certificate deployment to targets: SFTP/SSH, Sophos XGS, Proxmox VE, Nginx Proxy Manager, webhook."""
 import logging
 import re
 import secrets
@@ -210,6 +210,53 @@ async def deploy_webhook(target: DeployTarget, cert: Certificate, mat: dict, opt
     return f"HTTP {r.status_code}"
 
 
+# ---------------------------------------------------------------- Nginx Proxy Manager
+async def deploy_npm(target: DeployTarget, cert: Certificate, mat: dict, opts: dict) -> str:
+    cfg, sec = target.config or {}, decrypt_json(target.secrets)
+    base = (cfg.get("url") or "").rstrip("/")
+    if not base:
+        raise DeployError("Keine Nginx-Proxy-Manager-URL hinterlegt")
+    nice = (opts.get("nice_name") or cfg.get("nice_name") or cert.name or cert.domains[0]).strip()[:100]
+    verify = bool(cfg.get("verify_tls", False))
+    async with httpx.AsyncClient(verify=verify, timeout=60) as c:
+        # 1) authenticate – NPM issues a short-lived bearer token
+        r = await c.post(f"{base}/api/tokens",
+                         json={"identity": cfg.get("username", ""), "secret": sec.get("password", "")})
+        if r.status_code in (401, 403):
+            raise DeployError("Nginx Proxy Manager: Anmeldung fehlgeschlagen (Benutzer/Passwort prüfen)")
+        if r.status_code >= 400:
+            raise DeployError(f"Nginx Proxy Manager: Anmeldung HTTP {r.status_code} {r.text[:200]}")
+        token = (r.json() or {}).get("token")
+        if not token:
+            raise DeployError("Nginx Proxy Manager: kein Token erhalten")
+        c.headers["Authorization"] = f"Bearer {token}"
+        # 2) find an existing custom certificate with this name (update it in place on renewal)
+        r = await c.get(f"{base}/api/nginx/certificates")
+        if r.status_code >= 400:
+            raise DeployError(f"Nginx Proxy Manager: Zertifikatsliste HTTP {r.status_code} {r.text[:200]}")
+        found = next((x for x in r.json() if x.get("provider") == "other" and x.get("nice_name") == nice), None)
+        if found:
+            cid, action = found["id"], "aktualisiert"
+        else:
+            r = await c.post(f"{base}/api/nginx/certificates", json={"provider": "other", "nice_name": nice})
+            if r.status_code >= 400:
+                raise DeployError(f"Nginx Proxy Manager: Zertifikat anlegen HTTP {r.status_code} {r.text[:200]}")
+            cid, action = r.json()["id"], "neu angelegt"
+        # 3) upload key + leaf + intermediate (NPM builds the fullchain and reloads nginx itself)
+        files = {
+            "certificate": ("cert.pem", mat["cert"].encode(), "application/octet-stream"),
+            "certificate_key": ("privkey.pem", mat["key"].encode(), "application/octet-stream"),
+        }
+        if mat.get("chain"):
+            files["intermediate_certificate"] = ("chain.pem", mat["chain"].encode(), "application/octet-stream")
+        r = await c.post(f"{base}/api/nginx/certificates/{cid}/upload", files=files)
+        if r.status_code >= 400:
+            if not found:  # remove the empty shell we just created so retries do not pile up
+                await c.delete(f"{base}/api/nginx/certificates/{cid}")
+            raise DeployError(f"Nginx Proxy Manager: Hochladen HTTP {r.status_code} {r.text[:300]}")
+    return f"Zertifikat „{nice}“ (#{cid}) {action} und hochgeladen"
+
+
 # ---------------------------------------------------------------- Windows (cert store, IIS, RDP, files) over SSH
 async def deploy_windows(target: DeployTarget, cert: Certificate, mat: dict, opts: dict) -> str:
     import base64
@@ -299,8 +346,8 @@ $out -join "`n"
     return r.stdout.strip()
 
 
-HANDLERS = {"sftp": deploy_sftp, "sophos": deploy_sophos, "proxmox": deploy_proxmox, "webhook": deploy_webhook,
-            "windows": deploy_windows}
+HANDLERS = {"sftp": deploy_sftp, "sophos": deploy_sophos, "proxmox": deploy_proxmox, "npm": deploy_npm,
+            "webhook": deploy_webhook, "windows": deploy_windows}
 
 
 def make_pfx(mat: dict, password: str, name: str) -> bytes:

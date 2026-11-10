@@ -8,16 +8,17 @@ const items = ref([])
 const hosts = ref([])
 const edit = ref(null)
 const TYPES = {
-  sftp: 'Linux (SFTP/SSH)', windows: 'Windows (IIS / Zertifikatsspeicher / Dateien)', sophos: 'Sophos Firewall (XGS/XG)', proxmox: 'Proxmox VE', webhook: 'Webhook',
+  sftp: 'Linux (SFTP/SSH)', windows: 'Windows (IIS / Zertifikatsspeicher / Dateien)', sophos: 'Sophos Firewall (XGS/XG)', proxmox: 'Proxmox VE', npm: 'Nginx Proxy Manager', webhook: 'Webhook',
 }
 const DEFAULTS = {
   sftp: { directory: '/etc/ssl/itm', cert_mode: '644', key_mode: '600', owner: 'root:root', sudo: true, post_command: 'systemctl reload nginx' },
   sophos: { url: 'https://firewall.example.local:4444', username: 'api-user', verify_tls: false },
   proxmox: { url: 'https://pve.example.local:8006', node: 'pve', token_id: 'root@pam!itm', verify_tls: false },
+  npm: { url: 'http://192.168.250.10:81', username: '', verify_tls: false },
   webhook: { url: '', verify_tls: true, include_key: true },
   windows: { import_store: true, iis_site: '', iis_port: 443, iis_hostname: '', iis_sni: true, rdp: false, directory: '', formats: [], remove_old: true, post_command: '' },
 }
-const SECRETS = { sophos: ['password'], proxmox: ['token_secret'], webhook: ['auth_header'], sftp: [], windows: ['pfx_password'] }
+const SECRETS = { sophos: ['password'], proxmox: ['token_secret'], npm: ['password'], webhook: ['auth_header'], sftp: [], windows: ['pfx_password'] }
 const winHosts = () => hosts.value.filter(h => h.platform === 'windows')
 const pveHosts = () => hosts.value.filter(h => h.proxmox)
 
@@ -55,7 +56,8 @@ const hostName = id => hosts.value.find(h => h.id === id)?.name
         <td><span class="badge">{{ TYPES[t.type] }}</span></td>
         <td class="small mono">{{ t.type === 'sftp' ? `${hostName(t.host_id) || '?'}:${t.config.directory || ''}`
           : t.type === 'windows' ? [hostName(t.host_id) || '?', t.config.iis_site && `IIS ${t.config.iis_site}`, t.config.rdp && 'RDP', t.config.directory].filter(Boolean).join(' · ')
-          : t.type === 'proxmox' && t.host_id ? `Host ${hostName(t.host_id) || '?'}${t.config.node ? ' · ' + t.config.node : ' · alle Nodes'}` : t.config.url }}</td>
+          : t.type === 'proxmox' && t.host_id ? `Host ${hostName(t.host_id) || '?'}${t.config.node ? ' · ' + t.config.node : ' · alle Nodes'}`
+          : t.type === 'npm' ? `${t.config.url || '?'}${t.config.username ? ' · ' + t.config.username : ''}` : t.config.url }}</td>
         <td class="right nowrap" v-if="can('admin')"><button class="sm" @click="open(t)">Bearbeiten</button> <button class="sm danger" @click="remove(t)">Löschen</button></td>
       </tr>
       <tr v-if="!items.length"><td colspan="4" class="empty">Noch keine Ziele</td></tr>
@@ -122,6 +124,16 @@ const hostName = id => hosts.value.find(h => h.id === id)?.name
         </template>
         <label class="field full"><span>Node(s), kommagetrennt{{ edit.host_id ? ' – leer = alle Nodes des Clusters' : '' }}</span><input v-model="edit.config.node" /></label>
         <p class="hint full">Token benötigt die Berechtigung <code>Sys.Modify</code> auf /nodes/&lt;node&gt;. pveproxy wird automatisch neu gestartet.</p>
+      </template>
+
+      <template v-if="edit.type === 'npm'">
+        <label class="field full"><span>URL der Admin-Oberfläche (inkl. Port)</span><input v-model="edit.config.url" class="mono" placeholder="http://192.168.250.10:81" /></label>
+        <label class="field"><span>Benutzer (E-Mail)</span><input v-model="edit.config.username" autocomplete="off" placeholder="admin@firma.de" /></label>
+        <label class="field"><span>Passwort{{ edit.secret_keys?.includes('password') ? ' (gesetzt)' : '' }}</span><input v-model="edit.secrets.password" type="password" autocomplete="new-password" /></label>
+        <label class="field full"><span>Name im Nginx Proxy Manager (optional)</span><input v-model="edit.config.nice_name" placeholder="= Zertifikatsname" />
+          <span class="hint">Leer = Name des Zertifikats. Pro Zertifikat überschreibbar.</span></label>
+        <label class="check full"><input v-model="edit.config.verify_tls" type="checkbox" /> TLS-Zertifikat der Admin-Oberfläche prüfen</label>
+        <p class="hint full">Das Zertifikat wird als „Custom“-Zertifikat angelegt und bei jeder Erneuerung unter gleichem Namen aktualisiert (nginx wird automatisch neu geladen). Danach lässt es sich im Nginx Proxy Manager den Proxy-Hosts zuweisen. Der NPM-Benutzer braucht Rechte auf „SSL-Zertifikate“.</p>
       </template>
 
       <template v-if="edit.type === 'webhook'">
