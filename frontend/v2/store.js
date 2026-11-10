@@ -31,6 +31,8 @@ export function setCustomer(id) {
 }
 export const customerName = id => store.customers.find(c => c.id === id)?.name
 export const restricted = () => !!store.user?.customers?.length
+// live events of other customers must not leak into the lists while a customer is selected
+const foreign = d => store.customer && d && 'customer_id' in d && d.customer_id !== store.customer
 
 export function can(role) {
   const lvl = { viewer: 0, operator: 1, admin: 2 }
@@ -95,6 +97,8 @@ export function connectWs() {
     try {
       const { event, data } = JSON.parse(e.data)
       if (event === 'pong') return
+      // drop events belonging to a different customer than the one currently selected
+      if (['host', 'netdev', 'cert', 'alert'].includes(event) && foreign(data)) return
       store.listeners[event]?.forEach(fn => fn(data))
     } catch { /* ignore */ }
   }
