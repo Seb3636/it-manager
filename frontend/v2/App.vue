@@ -24,6 +24,7 @@ const NAV = [
   { to: '/checks', ico: '✓', label: 'Checks' },
   { to: '/webscan', ico: '🛡', label: 'Web-Sicherheit', role: 'operator' },
   { to: '/breachwatch', ico: '🔓', label: 'Datenleck-Überwachung', role: 'operator' },
+  { to: '/notifications', ico: '✉', label: 'Benachrichtigungen' },
   { sep: true },
   { to: '/scripts', ico: '❯', label: 'Skripte' },
   { to: '/jobs', ico: '◷', label: 'Zeitpläne' },

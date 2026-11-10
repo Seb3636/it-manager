@@ -15,6 +15,7 @@ const routes = [
   { path: '/checks', component: () => import('./views/Checks.vue'), meta: { title: 'Checks' } },
   { path: '/webscan', component: () => import('./views/WebScan.vue'), meta: { title: 'Web-Sicherheit' } },
   { path: '/breachwatch', component: () => import('./views/BreachWatch.vue'), meta: { title: 'Datenleck-Überwachung' } },
+  { path: '/notifications', component: () => import('./views/Notifications.vue'), meta: { title: 'Benachrichtigungen' } },
   { path: '/scripts', component: () => import('./views/Scripts.vue'), meta: { title: 'Skripte' } },
   { path: '/jobs', component: () => import('./views/Jobs.vue'), meta: { title: 'Zeitpläne' } },
   { path: '/runs', component: () => import('./views/Runs.vue'), meta: { title: 'Ausführungen' } },
