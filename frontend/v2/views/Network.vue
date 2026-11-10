@@ -1,8 +1,11 @@
 <script setup>
 import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { useRouter } from 'vue-router'
 import { get } from '../api'
 import { on } from '../store'
 import { ago, duration, kindIcon, rate } from '../../src/utils'
+
+const router = useRouter()
 
 const devices = ref([])
 const loading = ref(true)
@@ -36,7 +39,7 @@ const shown = computed(() => {
   <div v-else-if="!shown.length" class="empty"><div class="big">⇄</div>Keine Netzwerkgeräte</div>
 
   <div v-else class="grid cards">
-    <div v-for="d in shown" :key="d.id" class="ecard">
+    <div v-for="d in shown" :key="d.id" class="ecard link" @click="router.push(`/network/${d.id}`)">
       <div class="head">
         <div class="avatar">{{ kindIcon(d.kind) }}</div>
         <div class="grow" style="min-width:0">

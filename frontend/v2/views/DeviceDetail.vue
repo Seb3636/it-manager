@@ -1,0 +1,166 @@
+<script setup>
+import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import { get } from '../api'
+import { on } from '../store'
+import { ago, duration, kindIcon, rate, speed } from '../../src/utils'
+import MetricChart from '../../src/components/MetricChart.vue'
+
+const route = useRoute()
+const router = useRouter()
+const id = Number(route.params.id)
+const dev = ref(null)
+const metrics = ref([])
+const hours = ref(6)
+const loading = ref(true)
+const portQ = ref('')
+let timer, off
+
+async function loadDev() { try { dev.value = await get(`/network/devices/${id}`) } finally { loading.value = false } }
+async function loadMetrics() { try { metrics.value = await get(`/network/devices/${id}/metrics?hours=${hours.value}`) } catch { metrics.value = [] } }
+function setRange(h) { hours.value = h; loadMetrics() }
+
+onMounted(() => {
+  loadDev(); loadMetrics()
+  timer = setInterval(() => { loadDev(); loadMetrics() }, 60000)
+  off = on('netdev', d => { if (d.id === id) dev.value = { ...dev.value, ...d } })
+})
+onUnmounted(() => { clearInterval(timer); off && off() })
+
+const snap = computed(() => dev.value?.snapshot || {})
+const watched = computed(() => new Set(dev.value?.watched_ports || []))
+const ports = computed(() => (snap.value.ports || []).filter(p => p.physical))
+const shownPorts = computed(() => {
+  const t = portQ.value.trim().toLowerCase()
+  return ports.value.filter(p => !t || `${p.name} ${p.alias || ''} ${p.descr || ''}`.toLowerCase().includes(t))
+})
+const ups = computed(() => dev.value?.ups)
+const hasRtt = computed(() => metrics.value.some(m => m.rtt != null))
+const hasThroughput = computed(() => metrics.value.some(m => m.in_rate != null))
+const hasCpu = computed(() => metrics.value.some(m => m.cpu != null))
+const hasUps = computed(() => metrics.value.some(m => m.ups_charge != null))
+</script>
+
+<template>
+  <div v-if="loading && !dev" class="grid tiles"><div v-for="i in 4" :key="i" class="skeleton" style="height:120px"></div></div>
+
+  <template v-else-if="dev">
+    <div class="row wrap" style="gap:14px;margin-bottom:20px">
+      <button class="icon-btn" title="Zurück" @click="router.push('/network')">←</button>
+      <div class="avatar" style="width:46px;height:46px;border-radius:14px;font-size:22px;background:var(--surface-2);display:grid;place-items:center">{{ kindIcon(dev.kind) }}</div>
+      <div>
+        <h2 style="margin:0;font-size:22px;letter-spacing:-.01em">{{ dev.name }}</h2>
+        <div class="muted" style="font-size:13.5px">{{ dev.kind_label }}<template v-if="dev.address"> · {{ dev.address }}</template></div>
+      </div>
+      <span class="badge" :class="dev.paused ? '' : dev.status === 'online' ? 'ok' : dev.status === 'offline' ? 'crit' : 'warn'" style="margin-left:6px">
+        <span class="dot" :class="dev.status === 'online' ? 'ok' : dev.status === 'offline' ? 'crit' : 'warn'"></span>
+        {{ dev.paused ? 'Pausiert' : dev.status === 'online' ? 'Online' : dev.status === 'offline' ? 'Offline' : 'Unbekannt' }}
+      </span>
+      <div class="right row wrap" style="gap:6px">
+        <span v-if="dev.uptime" class="badge">⏱ {{ duration(dev.uptime) }}</span>
+        <a :href="`/network/${id}`" class="btn sm ghost">klassische Ansicht →</a>
+      </div>
+    </div>
+
+    <div v-if="dev.status === 'offline'" class="card" style="margin-bottom:18px">
+      <div class="row"><span class="dot crit"></span><strong>Offline</strong><span class="muted">· zuletzt gesehen {{ ago(dev.last_seen) }}</span></div>
+      <div v-if="dev.last_error" class="meta muted" style="margin-top:6px">{{ dev.last_error }}</div>
+    </div>
+
+    <!-- KPI tiles (adaptive) -->
+    <div class="grid tiles" style="margin-bottom:20px">
+      <div v-if="dev.ports_total" class="tile" :style="{ '--tint': dev.watched_down || dev.ports_errors ? 'var(--warn)' : 'var(--ok)' }">
+        <div class="tile-top"><div class="ico">⛛</div></div>
+        <div class="value">{{ dev.ports_up }}/{{ dev.ports_total }}</div><div class="label">Ports aktiv</div>
+        <div v-if="dev.ports_errors" class="foot">{{ dev.ports_errors }} mit Fehlern</div>
+      </div>
+      <div v-if="dev.in_rate != null" class="tile" :style="{ '--tint': 'var(--info)' }">
+        <div class="tile-top"><div class="ico">⇅</div></div>
+        <div class="value" style="font-size:20px;margin-top:20px">↓ {{ rate(dev.in_rate) }}<br>↑ {{ rate(dev.out_rate) }}</div>
+        <div class="label">Durchsatz</div>
+      </div>
+      <div v-if="dev.rtt != null" class="tile" :style="{ '--tint': dev.loss ? 'var(--warn)' : 'var(--ok)' }">
+        <div class="tile-top"><div class="ico">⟲</div></div>
+        <div class="value">{{ Math.round(dev.rtt) }} ms</div><div class="label">Latenz</div>
+        <div v-if="dev.loss" class="foot">{{ Math.round(dev.loss) }} % Verlust</div>
+      </div>
+      <div v-if="ups" class="tile" :style="{ '--tint': ups.on_battery ? 'var(--crit)' : 'var(--ok)' }">
+        <div class="tile-top"><div class="ico">🔋</div></div>
+        <div class="value">{{ ups.charge != null ? ups.charge + '%' : '–' }}</div><div class="label">USV-Ladung</div>
+        <div class="foot">{{ ups.on_battery ? 'Batteriebetrieb' : 'Netzbetrieb' }}<template v-if="ups.runtime_min != null"> · {{ ups.runtime_min }} min</template></div>
+      </div>
+      <div v-if="dev.vlans" class="tile" :style="{ '--tint': 'var(--accent)' }">
+        <div class="tile-top"><div class="ico">⧉</div></div>
+        <div class="value">{{ dev.vlans }}</div><div class="label">VLANs</div>
+      </div>
+    </div>
+
+    <!-- charts -->
+    <div v-if="metrics.length" class="card" style="margin-bottom:18px">
+      <div class="row" style="margin-bottom:12px">
+        <h3 style="margin:0;font-size:16px">Verlauf</h3>
+        <div class="pill-picker right">
+          <button v-for="h in [[1,'1 h'],[6,'6 h'],[24,'24 h'],[168,'7 Tage']]" :key="h[0]" :class="{ active: hours === h[0] }" @click="setRange(h[0])">{{ h[1] }}</button>
+        </div>
+      </div>
+      <div class="grid" style="grid-template-columns: repeat(auto-fit, minmax(320px, 1fr))">
+        <div v-if="hasThroughput">
+          <div class="muted small" style="margin-bottom:4px">Durchsatz</div>
+          <MetricChart :data="metrics" :format="v => rate(v)" :series="[{ key: 'in_rate', label: 'Ein', color: '#60a5fa' }, { key: 'out_rate', label: 'Aus', color: '#a78bfa' }]" />
+        </div>
+        <div v-if="hasRtt">
+          <div class="muted small" style="margin-bottom:4px">Latenz (ms)</div>
+          <MetricChart :data="metrics" :format="v => Math.round(v) + ' ms'" :series="[{ key: 'rtt', label: 'RTT', color: '#34d399' }, { key: 'loss', label: 'Verlust %', color: '#f87171' }]" />
+        </div>
+        <div v-if="hasCpu">
+          <div class="muted small" style="margin-bottom:4px">Auslastung (%)</div>
+          <MetricChart :data="metrics" :max="100" :format="v => Math.round(v) + '%'" :series="[{ key: 'cpu', label: 'CPU', color: '#60a5fa' }, { key: 'mem', label: 'RAM', color: '#34d399' }]" />
+        </div>
+        <div v-if="hasUps">
+          <div class="muted small" style="margin-bottom:4px">USV</div>
+          <MetricChart :data="metrics" :max="100" :format="v => Math.round(v) + '%'" :series="[{ key: 'ups_charge', label: 'Ladung %', color: '#34d399' }, { key: 'ups_load', label: 'Last %', color: '#fbbf24' }]" />
+        </div>
+      </div>
+    </div>
+
+    <!-- ports table (switches) -->
+    <div v-if="ports.length" class="card" style="margin-bottom:18px">
+      <div class="row" style="margin-bottom:12px">
+        <h3 style="margin:0;font-size:16px">Ports ({{ dev.ports_up }}/{{ ports.length }})</h3>
+        <div class="search right" style="max-width:240px"><input v-model="portQ" placeholder="Port suchen …" /></div>
+      </div>
+      <div class="list" style="max-height:480px;overflow:auto">
+        <div v-for="p in shownPorts" :key="p.index" class="list-row" style="padding:9px 2px">
+          <span class="dot" :class="p.oper === 'up' ? 'ok' : p.admin === 'down' ? '' : 'crit'"></span>
+          <div class="grow" style="min-width:0">
+            <div class="ellipsis"><strong>{{ p.name }}</strong>
+              <span v-if="watched.has(p.index)" class="badge info" style="margin-left:6px">überwacht</span>
+              <span v-if="p.poe" class="badge" style="margin-left:4px">PoE</span>
+            </div>
+            <div v-if="p.alias || p.descr" class="meta muted ellipsis">{{ p.alias || p.descr }}</div>
+          </div>
+          <div class="small muted nowrap" style="text-align:right">
+            <template v-if="p.oper === 'up'">↓ {{ rate(p.in_rate) }} · ↑ {{ rate(p.out_rate) }}</template>
+            <template v-else>{{ p.admin === 'down' ? 'deaktiviert' : 'down' }}</template>
+          </div>
+          <span class="badge nowrap" :class="p.err_delta ? 'warn' : ''" style="min-width:56px;justify-content:center">
+            {{ p.err_delta ? p.err_delta + ' Err' : (p.speed ? speed(p.speed) : '–') }}
+          </span>
+        </div>
+      </div>
+    </div>
+
+    <!-- system info -->
+    <div class="card">
+      <h3 style="margin:0 0 8px;font-size:16px">Gerät</h3>
+      <div class="list">
+        <div v-if="dev.model" class="list-row" style="padding:7px 2px"><div class="grow dim">Modell</div><span class="right ellipsis small">{{ dev.model }}</span></div>
+        <div v-if="dev.sys_name" class="list-row" style="padding:7px 2px"><div class="grow dim">Systemname</div><span class="small">{{ dev.sys_name }}</span></div>
+        <div class="list-row" style="padding:7px 2px"><div class="grow dim">Abfrage</div><span class="badge">{{ dev.method }}</span></div>
+        <div v-if="dev.version" class="list-row" style="padding:7px 2px"><div class="grow dim">Firmware</div><span class="mono small">{{ dev.version }}</span></div>
+        <div v-if="dev.mac_total || snap.mac_total" class="list-row" style="padding:7px 2px"><div class="grow dim">MAC-Adressen</div><span>{{ snap.mac_total || dev.mac_total }}</span></div>
+        <div v-if="dev.last_poll" class="list-row" style="padding:7px 2px"><div class="grow dim">Letzte Abfrage</div><span>{{ ago(dev.last_poll) }}</span></div>
+      </div>
+    </div>
+  </template>
+</template>
