@@ -1,8 +1,11 @@
 <script setup>
 import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { useRouter } from 'vue-router'
 import { get } from '../api'
 import { on } from '../store'
 import { dt } from '../../src/utils'
+
+const router = useRouter()
 
 const certs = ref([])
 const loading = ref(true)
@@ -45,7 +48,7 @@ function expiry(c) {
   <div v-else-if="!shown.length" class="empty"><div class="big">⛨</div>Keine Zertifikate</div>
 
   <div v-else class="grid cards">
-    <div v-for="c in shown" :key="c.id" class="ecard">
+    <div v-for="c in shown" :key="c.id" class="ecard link" @click="router.push(`/certificates/${c.id}`)">
       <div class="head">
         <div class="avatar">⛨</div>
         <div class="grow" style="min-width:0">

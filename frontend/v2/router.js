@@ -9,6 +9,7 @@ const routes = [
   { path: '/network', component: () => import('./views/Network.vue'), meta: { title: 'Netzwerk' } },
   { path: '/network/:id', component: () => import('./views/DeviceDetail.vue'), meta: { title: 'Netzwerkgerät' } },
   { path: '/certificates', component: () => import('./views/Certificates.vue'), meta: { title: 'Zertifikate' } },
+  { path: '/certificates/:id', component: () => import('./views/CertDetail.vue'), meta: { title: 'Zertifikat' } },
   { path: '/alerts', component: () => import('./views/Alerts.vue'), meta: { title: 'Alarme' } },
   { path: '/checks', component: () => import('./views/Checks.vue'), meta: { title: 'Checks' } },
   { path: '/webscan', component: () => import('./views/WebScan.vue'), meta: { title: 'Web-Sicherheit' } },
