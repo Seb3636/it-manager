@@ -14,6 +14,7 @@ const route = useRoute()
 const NAV = [
   { to: '/', ico: '▦', label: 'Übersicht' },
   { to: '/customers', ico: '◫', label: 'Kunden' },
+  { to: '/documents', ico: '▣', label: 'Dokumente' },
   { sep: true },
   { to: '/hosts', ico: '▤', label: 'Hosts' },
   { to: '/network', ico: '⇄', label: 'Netzwerkgeräte' },

@@ -4,6 +4,7 @@ const routes = [
   { path: '/login', component: () => import('./views/Login.vue'), meta: { public: true } },
   { path: '/', component: () => import('./views/Dashboard.vue'), meta: { title: 'Übersicht' } },
   { path: '/customers', component: () => import('./views/Customers.vue'), meta: { title: 'Kunden' } },
+  { path: '/documents', component: () => import('./views/Documents.vue'), meta: { title: 'Dokumente' } },
   { path: '/hosts', component: () => import('./views/Hosts.vue'), meta: { title: 'Hosts' } },
   { path: '/hosts/:id', component: () => import('./views/HostDetail.vue'), meta: { title: 'Host' } },
   { path: '/network', component: () => import('./views/Network.vue'), meta: { title: 'Netzwerk' } },
