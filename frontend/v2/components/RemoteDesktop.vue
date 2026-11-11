@@ -6,7 +6,11 @@ import { nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { get, post } from '../api'
 import { toast } from '../store'
 
-const props = defineProps({ host: Object, cfg: Object })
+const props = defineProps({
+  host: Object,
+  cfg: Object,
+  floating: { type: Boolean, default: true },   // false = fills its window (undocked popup)
+})
 const emit = defineEmits(['close'])
 
 const wrap = ref(null)
@@ -179,6 +183,14 @@ function requestClose() {
   emit('close')
 }
 
+// open the screen in its own browser window and close the docked overlay (current session is dropped)
+function undock() {
+  disconnect()
+  window.open(`/v2/screen/${props.host.id}`, `itm-screen-${props.host.id}`,
+    'width=1280,height=820,menubar=no,toolbar=no,location=no,status=no')
+  emit('close')
+}
+
 onMounted(() => {
   // auto-start when only one route is possible keeps it one click; otherwise the user picks
   if (props.cfg?.enabled && !props.cfg?.assist?.installed) start()
@@ -187,7 +199,7 @@ onBeforeUnmount(disconnect)
 </script>
 
 <template>
-  <div class="rd-overlay">
+  <div :class="floating ? 'rd-overlay' : 'rd-full'">
     <div class="rd-card">
       <div class="rd-head">
         <span class="dot" :class="state === 'connected' ? 'ok' : state === 'error' ? 'crit' : ''"></span>
@@ -215,6 +227,7 @@ onBeforeUnmount(disconnect)
         </template>
 
         <a :href="`/hosts/${host.id}`" class="btn sm ghost" title="Einstellungen in der klassischen Ansicht">⚙</a>
+        <button v-if="floating" class="btn sm ghost" title="In eigenem Fenster öffnen" @click="undock">⤢ Ausdocken</button>
         <button class="icon-btn" title="Schließen" @click="requestClose">✕</button>
       </div>
 
@@ -264,8 +277,10 @@ onBeforeUnmount(disconnect)
 .rd-overlay { position: fixed; inset: 0; z-index: 95; display: grid; place-items: center; padding: 14px;
   background: rgba(3, 6, 12, .66); backdrop-filter: blur(4px); animation: fade .15s ease; }
 @keyframes fade { from { opacity: 0; } }
+.rd-full { position: fixed; inset: 0; }
 .rd-card { width: min(1400px, 97vw); height: 94vh; display: flex; flex-direction: column;
   background: var(--surface-solid); border: 1px solid var(--border-strong); border-radius: var(--radius); box-shadow: var(--shadow-lg); overflow: hidden; }
+.rd-full .rd-card { width: 100%; height: 100%; max-width: none; border-radius: 0; border: 0; }
 .rd-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 10px 14px; border-bottom: 1px solid var(--border); }
 .rd-body { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 12px; padding: 12px; }
 .rd-panel { background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 14px 16px; }
