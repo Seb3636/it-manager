@@ -1,10 +1,11 @@
 <script setup>
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { get } from '../api'
-import { on } from '../store'
+import { get, post } from '../api'
+import { can, on, toast } from '../store'
 import { ago, bytes, duration, level, rate } from '../../src/utils'
 import MetricChart from '../../src/components/MetricChart.vue'
+import Modal from '../components/Modal.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -40,6 +41,42 @@ const mem = computed(() => snap.value.mem || {})
 const PCT = v => (v == null ? '–' : Math.round(v) + '%')
 const RATE = v => rate(v)
 const platIcon = h => h?.proxmox ? '▦' : h?.platform === 'windows' ? '🪟' : h?.platform === 'linux' ? '🐧' : '▤'
+
+// ---- live actions (operator) ----
+const busy = ref({})
+const setBusy = (k, v) => { busy.value = { ...busy.value, [k]: v } }
+const logsModal = ref(null)   // { name, loading, text }
+
+async function containerAction(c, action) {
+  const past = { start: 'gestartet', stop: 'gestoppt', restart: 'neu gestartet' }[action]
+  const inf = { start: 'starten', stop: 'stoppen', restart: 'neu starten' }[action]
+  if ((action === 'stop' || action === 'restart') && !confirm(`Container „${c.name}“ wirklich ${inf}?`)) return
+  const k = 'c:' + c.name
+  setBusy(k, true)
+  try {
+    const r = await post(`/hosts/${id}/docker/${encodeURIComponent(c.name)}/${action}`)
+    if (r.exit === 0 || r.exit == null) { toast(`Container „${c.name}“ ${past}`, 'success'); loadHost() }
+    else toast(r.stderr || r.stdout || `Aktion fehlgeschlagen (Exit ${r.exit})`, 'error')
+  } catch {} finally { setBusy(k, false) }
+}
+async function showLogs(c) {
+  logsModal.value = { name: c.name, loading: true, text: '' }
+  try {
+    const r = await get(`/hosts/${id}/docker/${encodeURIComponent(c.name)}/logs?tail=300`)
+    logsModal.value = { name: c.name, loading: false, text: (r.stdout || r.stderr || '(keine Ausgabe)') }
+  } catch { logsModal.value = null }
+}
+async function serviceAction(unit, action) {
+  const name = unit.name || unit
+  if (!confirm(`Dienst „${name}“ neu starten?`)) return
+  const k = 's:' + name
+  setBusy(k, true)
+  try {
+    const r = await post(`/hosts/${id}/services/${encodeURIComponent(name)}/${action}`)
+    if (r.exit === 0 || r.exit == null) { toast(`Dienst „${name}“ neu gestartet`, 'success'); loadHost() }
+    else toast(r.stderr || r.stdout || `Fehlgeschlagen (Exit ${r.exit})`, 'error')
+  } catch {} finally { setBusy(k, false) }
+}
 </script>
 
 <template>
@@ -132,8 +169,14 @@ const platIcon = h => h?.proxmox ? '▦' : h?.platform === 'windows' ? '🪟' : 
         <div class="list">
           <div v-for="c in containers" :key="c.id || c.name" class="list-row" style="padding:9px 2px">
             <span class="dot" :class="c.state === 'running' ? (c.health === 'unhealthy' ? 'warn' : 'ok') : 'crit'"></span>
-            <div class="grow"><div class="ellipsis">{{ c.name }}</div><div class="meta muted ellipsis mono">{{ c.image }}</div></div>
-            <span class="muted small nowrap">{{ c.state }}</span>
+            <div class="grow" style="min-width:0"><div class="ellipsis">{{ c.name }}</div><div class="meta muted ellipsis mono">{{ c.image }}</div></div>
+            <span v-if="!can('operator')" class="muted small nowrap">{{ c.state }}</span>
+            <div v-else class="row nowrap" style="gap:3px">
+              <button v-if="c.state !== 'running'" class="icon-btn sm" title="Starten" :disabled="busy['c:'+c.name]" @click="containerAction(c, 'start')">▶</button>
+              <button v-if="c.state === 'running'" class="icon-btn sm" title="Neu starten" :disabled="busy['c:'+c.name]" @click="containerAction(c, 'restart')">⟳</button>
+              <button v-if="c.state === 'running'" class="icon-btn sm" title="Stoppen" :disabled="busy['c:'+c.name]" @click="containerAction(c, 'stop')">■</button>
+              <button class="icon-btn sm" title="Logs anzeigen" @click="showLogs(c)">▤</button>
+            </div>
           </div>
         </div>
       </div>
@@ -156,6 +199,7 @@ const platIcon = h => h?.proxmox ? '▦' : h?.platform === 'windows' ? '🪟' : 
         <div class="list">
           <div v-for="u in failed" :key="u.name || u" class="list-row" style="padding:7px 2px">
             <span class="dot crit"></span><div class="grow ellipsis mono small">{{ u.name || u }}</div>
+            <button v-if="can('operator')" class="btn sm ghost nowrap" :disabled="busy['s:'+(u.name || u)]" @click="serviceAction(u, 'restart')">Neu starten</button>
           </div>
         </div>
       </div>
@@ -174,5 +218,10 @@ const platIcon = h => h?.proxmox ? '▦' : h?.platform === 'windows' ? '🪟' : 
         </div>
       </div>
     </div>
+
+    <Modal v-if="logsModal" :title="`Logs · ${logsModal.name}`" @close="logsModal = null">
+      <div v-if="logsModal.loading" class="row" style="justify-content:center;padding:34px"><span class="spin"></span></div>
+      <pre v-else class="code-block" style="max-height:60vh;white-space:pre-wrap">{{ logsModal.text }}</pre>
+    </Modal>
   </template>
 </template>
