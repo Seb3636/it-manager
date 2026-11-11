@@ -169,7 +169,7 @@ const svcDot = s => s.active === 'active' ? 'ok' : s.active === 'failed' ? 'crit
         <span v-if="host.agent_connected" class="badge ok">Agent</span>
         <button v-if="can('operator') && host.status === 'online'" class="btn sm ghost" @click="openServices">⚙ Dienste</button>
         <button v-if="can('operator') && host.status === 'online'" class="btn sm ghost" @click="termOpen = true">▸_ Terminal</button>
-        <button v-if="can('admin') && (host.desktop?.enabled || host.desktop?.assist)" class="btn sm ghost" @click="openDesktop">🖥 Bildschirm</button>
+        <button v-if="can('admin') && host.status === 'online' && (host.desktop?.enabled || host.desktop?.assist)" class="btn sm ghost" @click="openDesktop">🖥 Bildschirm</button>
         <a :href="`/hosts/${id}`" class="btn sm ghost">klassische Ansicht →</a>
       </div>
     </div>
@@ -241,7 +241,7 @@ const svcDot = s => s.active === 'active' ? 'ok' : s.active === 'failed' ? 'crit
         <div v-for="[p, list] in projects" :key="p" class="cmp-group">
           <div class="cmp-head">
             <span class="cmp-name ellipsis">{{ p === NO_PROJECT ? p : '⬡ ' + p }}</span>
-            <div v-if="can('operator') && p !== NO_PROJECT" class="row nowrap" style="gap:4px">
+            <div v-if="can('operator') && host.status === 'online' && p !== NO_PROJECT" class="row nowrap" style="gap:4px">
               <button class="btn sm ghost" :disabled="busy['p:'+p]" @click="composeAction(p, 'restart')">Neustart</button>
               <button class="btn sm ghost" :disabled="busy['p:'+p]" @click="composeAction(p, 'up')">Up</button>
               <button class="btn sm ghost danger" :disabled="busy['p:'+p]" @click="composeAction(p, 'down')">Down</button>
@@ -251,7 +251,7 @@ const svcDot = s => s.active === 'active' ? 'ok' : s.active === 'failed' ? 'crit
             <div v-for="c in list" :key="c.id || c.name" class="list-row" style="padding:9px 2px">
               <span class="dot" :class="c.state === 'running' ? (c.health === 'unhealthy' ? 'warn' : 'ok') : 'crit'"></span>
               <div class="grow" style="min-width:0"><div class="ellipsis">{{ c.name }}</div><div class="meta muted ellipsis mono">{{ c.image }}</div></div>
-              <span v-if="!can('operator')" class="muted small nowrap">{{ c.state }}</span>
+              <span v-if="!can('operator') || host.status !== 'online'" class="muted small nowrap">{{ c.state }}</span>
               <div v-else class="row nowrap" style="gap:3px">
                 <button v-if="c.state !== 'running'" class="icon-btn sm" title="Starten" :disabled="busy['c:'+c.name]" @click="containerAction(c, 'start')">▶</button>
                 <button v-if="c.state === 'running'" class="icon-btn sm" title="Neu starten" :disabled="busy['c:'+c.name]" @click="containerAction(c, 'restart')">⟳</button>
@@ -281,7 +281,7 @@ const svcDot = s => s.active === 'active' ? 'ok' : s.active === 'failed' ? 'crit
         <div class="list">
           <div v-for="u in failed" :key="u.name || u" class="list-row" style="padding:7px 2px">
             <span class="dot crit"></span><div class="grow ellipsis mono small">{{ u.name || u }}</div>
-            <button v-if="can('operator')" class="btn sm ghost nowrap" :disabled="busy['s:'+(u.name || u)]" @click="serviceAction(u, 'restart')">Neu starten</button>
+            <button v-if="can('operator') && host.status === 'online'" class="btn sm ghost nowrap" :disabled="busy['s:'+(u.name || u)]" @click="serviceAction(u, 'restart')">Neu starten</button>
           </div>
         </div>
       </div>

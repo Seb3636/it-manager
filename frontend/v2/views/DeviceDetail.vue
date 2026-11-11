@@ -149,7 +149,7 @@ const hasUps = computed(() => metrics.value.some(m => m.ups_charge != null))
             </div>
             <div class="meta muted ellipsis">{{ g.node }} · {{ g.status }}<template v-if="g.running && g.uptime"> · {{ duration(g.uptime) }}</template></div>
           </div>
-          <div v-if="can('operator')" class="row nowrap" style="gap:4px">
+          <div v-if="can('operator') && dev.status === 'online'" class="row nowrap" style="gap:4px">
             <button v-if="!g.running" class="btn sm ghost" :disabled="busy['g:'+g.vmid+':start']" @click="guestAction(g, 'start')">▶ Start</button>
             <template v-else>
               <button class="btn sm ghost" :disabled="busy['g:'+g.vmid+':shutdown']" @click="guestAction(g, 'shutdown')" title="Herunterfahren">⏻</button>
@@ -167,7 +167,7 @@ const hasUps = computed(() => metrics.value.some(m => m.ups_charge != null))
     <div v-if="dev.integration === 'fritzbox' && (wlans.length || smarthome.length)" class="card" style="margin-bottom:18px">
       <div class="row" style="margin-bottom:10px">
         <h3 style="margin:0;font-size:16px">FRITZ!Box-Steuerung</h3>
-        <button v-if="fbControl && can('operator')" class="btn sm ghost right" :disabled="busy['f:reconnect:']"
+        <button v-if="fbControl && can('operator') && dev.status === 'online'" class="btn sm ghost right" :disabled="busy['f:reconnect:']"
           @click="fritzAction('reconnect', {}, 'Internetverbindung neu aufbauen? Die Verbindung ist kurz unterbrochen, die öffentliche IP kann sich ändern.')">↻ Internet neu verbinden</button>
       </div>
 
@@ -186,7 +186,7 @@ const hasUps = computed(() => metrics.value.some(m => m.ups_charge != null))
               <div class="ellipsis"><strong>{{ w.ssid || '–' }}</strong><span v-if="w.guest" class="badge" style="margin-left:6px">Gast</span></div>
               <div class="meta muted ellipsis">{{ w.band }}<template v-if="w.channel"> · Kanal {{ w.channel }}</template><template v-if="w.enabled"> · {{ w.clients ?? 0 }} Clients</template></div>
             </div>
-            <button v-if="fbControl && can('operator')" class="btn sm ghost" :disabled="busy['f:wlan:'+w.id]"
+            <button v-if="fbControl && can('operator') && dev.status === 'online'" class="btn sm ghost" :disabled="busy['f:wlan:'+w.id]"
               @click="fritzAction('wlan', { wlan: w.id, enable: !w.enabled }, w.enabled ? `WLAN ${w.ssid} (${w.band}) ausschalten? Verbundene Geräte verlieren die Verbindung.` : null)">
               {{ w.enabled ? 'Ausschalten' : 'Einschalten' }}
             </button>
@@ -205,7 +205,7 @@ const hasUps = computed(() => metrics.value.some(m => m.ups_charge != null))
               <div class="ellipsis"><strong>{{ s.name }}</strong></div>
               <div class="meta muted ellipsis">{{ s.product }}<template v-if="s.power != null"> · {{ s.power.toFixed(1).replace('.', ',') }} W</template><template v-if="s.temp != null"> · {{ s.temp.toFixed(1).replace('.', ',') }} °C</template></div>
             </div>
-            <button v-if="fbControl && can('operator') && s.switch && s.ain && s.present" class="btn sm ghost" :disabled="busy['f:switch:'+s.ain]"
+            <button v-if="fbControl && can('operator') && dev.status === 'online' && s.switch && s.ain && s.present" class="btn sm ghost" :disabled="busy['f:switch:'+s.ain]"
               @click="fritzAction('switch', { ain: s.ain, state: s.switch === 'ON' ? 'OFF' : 'ON' }, s.switch === 'ON' ? `${s.name} ausschalten?` : null)">
               {{ s.switch === 'ON' ? 'Ausschalten' : 'Einschalten' }}
             </button>
