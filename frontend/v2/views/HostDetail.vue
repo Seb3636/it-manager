@@ -66,17 +66,33 @@ async function showLogs(c) {
     logsModal.value = { name: c.name, loading: false, text: (r.stdout || r.stderr || '(keine Ausgabe)') }
   } catch { logsModal.value = null }
 }
+const SVC_VERB = { start: ['starten', 'gestartet'], stop: ['stoppen', 'gestoppt'], restart: ['neu starten', 'neu gestartet'], reload: ['neu laden', 'neu geladen'] }
 async function serviceAction(unit, action) {
-  const name = unit.name || unit
-  if (!confirm(`Dienst „${name}“ neu starten?`)) return
+  const name = unit.unit || unit.name || unit
+  const [inf, past] = SVC_VERB[action] || [action, action]
+  if ((action === 'stop' || action === 'restart') && !confirm(`Dienst „${name}“ wirklich ${inf}?`)) return
   const k = 's:' + name
   setBusy(k, true)
   try {
     const r = await post(`/hosts/${id}/services/${encodeURIComponent(name)}/${action}`)
-    if (r.exit === 0 || r.exit == null) { toast(`Dienst „${name}“ neu gestartet`, 'success'); loadHost() }
+    if (r.exit === 0 || r.exit == null) { toast(`Dienst „${name}“ ${past}`, 'success'); loadHost(); if (svc.value?.open) loadServices() }
     else toast(r.stderr || r.stdout || `Fehlgeschlagen (Exit ${r.exit})`, 'error')
   } catch {} finally { setBusy(k, false) }
 }
+
+// ---- full services browser (operator) ----
+const svc = ref(null)   // { open, loading, list, q }
+async function openServices() { svc.value = { open: true, loading: true, list: [], q: '' }; loadServices() }
+async function loadServices() {
+  try { const list = await get(`/hosts/${id}/services`); svc.value = { ...svc.value, loading: false, list } }
+  catch { svc.value = { ...svc.value, loading: false, list: [] } }
+}
+const svcFiltered = computed(() => {
+  if (!svc.value) return []
+  const t = (svc.value.q || '').toLowerCase().trim()
+  return t ? svc.value.list.filter(s => `${s.unit} ${s.description || ''}`.toLowerCase().includes(t)) : svc.value.list
+})
+const svcDot = s => s.active === 'active' ? 'ok' : s.active === 'failed' ? 'crit' : ''
 </script>
 
 <template>
@@ -98,6 +114,7 @@ async function serviceAction(unit, action) {
       <div class="right row wrap" style="gap:6px">
         <span v-if="host.uptime" class="badge">⏱ {{ duration(host.uptime) }}</span>
         <span v-if="host.agent_connected" class="badge ok">Agent</span>
+        <button v-if="can('operator') && host.status === 'online'" class="btn sm ghost" @click="openServices">⚙ Dienste</button>
         <a :href="`/hosts/${id}`" class="btn sm ghost">klassische Ansicht →</a>
       </div>
     </div>
@@ -222,6 +239,29 @@ async function serviceAction(unit, action) {
     <Modal v-if="logsModal" :title="`Logs · ${logsModal.name}`" @close="logsModal = null">
       <div v-if="logsModal.loading" class="row" style="justify-content:center;padding:34px"><span class="spin"></span></div>
       <pre v-else class="code-block" style="max-height:60vh;white-space:pre-wrap">{{ logsModal.text }}</pre>
+    </Modal>
+
+    <Modal v-if="svc" title="Dienste" @close="svc = null">
+      <div class="search" style="max-width:none"><input v-model="svc.q" placeholder="Dienst suchen …" /></div>
+      <div v-if="svc.loading" class="row" style="justify-content:center;padding:34px"><span class="spin"></span></div>
+      <template v-else>
+        <div class="muted small" style="margin:2px">{{ svcFiltered.length }} von {{ svc.list.length }} Diensten</div>
+        <div class="list" style="max-height:52vh;overflow:auto">
+          <div v-for="s in svcFiltered" :key="s.unit" class="list-row" style="padding:9px 2px">
+            <span class="dot" :class="svcDot(s)"></span>
+            <div class="grow" style="min-width:0">
+              <div class="ellipsis mono small">{{ s.unit }}</div>
+              <div class="meta muted ellipsis">{{ s.description || s.sub }}<template v-if="s.description"> · {{ s.sub }}</template></div>
+            </div>
+            <div class="row nowrap" style="gap:3px">
+              <button v-if="s.active !== 'active'" class="icon-btn sm" title="Starten" :disabled="busy['s:'+s.unit]" @click="serviceAction(s, 'start')">▶</button>
+              <button v-if="s.active === 'active'" class="icon-btn sm" title="Neu starten" :disabled="busy['s:'+s.unit]" @click="serviceAction(s, 'restart')">⟳</button>
+              <button v-if="s.active === 'active'" class="icon-btn sm" title="Stoppen" :disabled="busy['s:'+s.unit]" @click="serviceAction(s, 'stop')">■</button>
+            </div>
+          </div>
+          <div v-if="!svcFiltered.length" class="empty" style="padding:30px">Keine Dienste</div>
+        </div>
+      </template>
     </Modal>
   </template>
 </template>
