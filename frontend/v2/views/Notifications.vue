@@ -15,9 +15,9 @@ const smtpBusy = ref(false)
 
 async function load() {
   try {
-    const tasks = [get('/notifications/routes'), get('/alert-kinds')]
-    if (can('admin')) tasks.push(get('/notifications/smtp'))
-    if (can('operator')) tasks.push(get('/notifications/log?limit=100'))
+    const tasks = [get('/mail/routes'), get('/alert-kinds')]
+    if (can('admin')) tasks.push(get('/mail/smtp'))
+    if (can('operator')) tasks.push(get('/mail/log?limit=100'))
     const [r, k, ...rest] = await Promise.all(tasks)
     routes.value = r; kinds.value = k
     if (can('admin')) smtp.value = rest.shift()
@@ -42,13 +42,13 @@ function kindText(r) {
 }
 async function testRoute(r) {
   testing.value = { ...testing.value, [r.id]: true }
-  try { await post(`/notifications/routes/${r.id}/test`); toast(`Test an „${r.name}“ gesendet`, 'success') }
+  try { await post(`/mail/routes/${r.id}/test`); toast(`Test an „${r.name}“ gesendet`, 'success') }
   catch {} finally { testing.value = { ...testing.value, [r.id]: false } }
 }
 async function testSmtp() {
   if (!testTo.value.trim()) return
   smtpBusy.value = true
-  try { await post('/notifications/smtp/test', { to: testTo.value.trim() }); toast('Test-E-Mail gesendet', 'success'); testTo.value = '' }
+  try { await post('/mail/smtp/test', { to: testTo.value.trim() }); toast('Test-E-Mail gesendet', 'success'); testTo.value = '' }
   catch {} finally { smtpBusy.value = false }
 }
 const logCls = s => s === 'sent' || s === 'ok' ? 'ok' : s === 'failed' || s === 'error' ? 'crit' : ''
@@ -73,7 +73,7 @@ const logCls = s => s === 'sent' || s === 'ok' ? 'ok' : s === 'failed' || s === 
         <button class="btn" :disabled="smtpBusy || !smtp?.server" @click="testSmtp">
           <span v-if="smtpBusy" class="spin" style="width:15px;height:15px;border-width:2px"></span><span v-else>Test-E-Mail senden</span>
         </button>
-        <a href="/notifications" class="btn ghost">Einrichten →</a>
+        <a href="/integrations/smtp" class="btn ghost">Einrichten →</a>
       </div>
     </div>
 

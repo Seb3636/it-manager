@@ -31,6 +31,7 @@ const NAV = [
   { to: '/runs', ico: '☰', label: 'Ausführungen' },
   { to: '/backups', ico: '⛁', label: 'Backups', role: 'operator' },
   { sep: true },
+  { to: '/users', ico: '◑', label: 'Benutzer', role: 'admin' },
   { to: '/audit', ico: '✎', label: 'Audit-Log', role: 'admin' },
 ]
 const nav = computed(() => {

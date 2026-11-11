@@ -20,6 +20,7 @@ const routes = [
   { path: '/jobs', component: () => import('./views/Jobs.vue'), meta: { title: 'Zeitpläne' } },
   { path: '/runs', component: () => import('./views/Runs.vue'), meta: { title: 'Ausführungen' } },
   { path: '/backups', component: () => import('./views/Backups.vue'), meta: { title: 'Backups' } },
+  { path: '/users', component: () => import('./views/Users.vue'), meta: { title: 'Benutzer' } },
   { path: '/audit', component: () => import('./views/Audit.vue'), meta: { title: 'Audit-Log' } },
   { path: '/profile', component: () => import('./views/Profile.vue'), meta: { title: 'Profil' } },
   { path: '/:pathMatch(.*)*', redirect: '/' },
