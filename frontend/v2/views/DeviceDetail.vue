@@ -98,6 +98,20 @@ const ups = computed(() => dev.value?.ups)
 const uSnap = computed(() => dev.value?.snapshot?.ups || null)
 const uFmt = (v, unit, d = 0) => v == null ? '–' : `${Number(v).toLocaleString('de-DE', { maximumFractionDigits: d })} ${unit}`
 const uRuntime = m => m == null ? '–' : m >= 60 ? `${Math.floor(m / 60)} h ${Math.round(m % 60)} min` : `${Math.round(m)} min`
+
+// ---- Sophos firewall (read-only summary) ----
+const sSum = computed(() => dev.value?.sophos || {})
+const sApi = computed(() => dev.value?.snapshot?.sophos?.api || {})
+const sUpd = computed(() => dev.value?.snapshot?.sophos?.updates || null)
+const sCounts = computed(() => sApi.value.counts || {})
+const sServices = computed(() => sApi.value.services || [])
+const sServicesActive = computed(() => sServices.value.filter(s => s.status !== 'UNREGISTERED').length)
+const sServicesOk = computed(() => sServices.value.filter(s => s.status === 'RUNNING').length)
+const sServicesBad = computed(() => sSum.value.services_down || [])
+const sIfaces = computed(() => (sApi.value.interfaces || []).slice()
+  .sort((a, b) => (b.connected - a.connected) || String(a.hardware || a.name).localeCompare(String(b.hardware || b.name), undefined, { numeric: true })))
+const sCertIssues = computed(() => ((dev.value?.snapshot?.sophos?.certs || {}).results || [])
+  .filter(r => r.error || r.days <= 21 || r.domain_ok === false || (r.trusted === false && !r.self_signed)).length)
 const hasRtt = computed(() => metrics.value.some(m => m.rtt != null))
 const hasThroughput = computed(() => metrics.value.some(m => m.in_rate != null))
 const hasCpu = computed(() => metrics.value.some(m => m.cpu != null))
@@ -219,6 +233,75 @@ const hasUps = computed(() => metrics.value.some(m => m.ups_charge != null))
       </template>
 
       <div class="meta muted" style="margin-top:12px">Neustart und FRITZ!OS-Update sind hier bewusst nicht enthalten – bei Bedarf über die klassische Ansicht.</div>
+    </div>
+
+    <!-- Sophos: Firmware-/Hauptversions-Hinweis (read-only) -->
+    <div v-if="dev.integration === 'sophos' && sUpd && (sUpd.update_available || sUpd.new_major)" class="card" style="margin-bottom:18px"
+      :style="{ borderColor: sUpd.update_available ? 'var(--warn)' : 'var(--border)' }">
+      <div class="row">
+        <span class="dot" :class="sUpd.update_available ? 'warn' : 'info'"></span>
+        <strong>{{ sUpd.update_available ? 'Firmware-Update verfügbar' : 'Neue Hauptversion verfügbar' }}</strong>
+        <span class="muted small">· installiert {{ sUpd.installed }}<template v-if="sUpd.newest?.version"> · neueste {{ sUpd.newest.version }}</template><template v-if="sUpd.newest?.released"> ({{ sUpd.newest.released }})</template></span>
+        <a v-if="sUpd.newest?.notes" :href="sUpd.newest.notes" target="_blank" rel="noopener" class="btn sm ghost right">Release-Notes →</a>
+      </div>
+      <div class="meta muted" style="margin-top:6px">Einspielen über die Sophos-Weboberfläche – hier bewusst nur Anzeige.</div>
+    </div>
+
+    <!-- Sophos-Firewall-Summary (read-only) -->
+    <div v-if="dev.integration === 'sophos'" class="card" style="margin-bottom:18px">
+      <div class="row" style="margin-bottom:10px">
+        <h3 style="margin:0;font-size:16px">Sophos-Firewall</h3>
+        <span class="badge right" :class="sSum.api_ok ? 'ok' : 'crit'" :title="sSum.api_error">API {{ sSum.api_ok ? '✓' : '✕' }}</span>
+        <span class="badge" :class="sSum.snmp_ok ? 'ok' : 'crit'" :title="sSum.snmp_error">SNMP {{ sSum.snmp_ok ? '✓' : '✕' }}</span>
+      </div>
+
+      <div v-if="sServicesBad.length" class="row wrap" style="gap:6px;margin-bottom:12px">
+        <span v-for="s in sServicesBad" :key="s" class="badge crit">⚠ {{ s }}</span>
+      </div>
+
+      <div class="grid" style="grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap:18px">
+        <div>
+          <div class="section-title" style="margin:0 2px 4px">Überblick</div>
+          <div class="list">
+            <div class="list-row" style="padding:7px 2px"><div class="grow dim">Modell / Firmware</div><span class="right ellipsis small">{{ sSum.model || 'Sophos Firewall' }}<template v-if="sSum.firmware"> · SFOS {{ sSum.firmware }}</template></span></div>
+            <div v-if="sApi.hostname" class="list-row" style="padding:7px 2px"><div class="grow dim">Hostname</div><span class="right ellipsis small">{{ sApi.hostname }}</span></div>
+            <div class="list-row" style="padding:7px 2px"><div class="grow dim">Dienste</div><span><span class="badge" :class="sServicesBad.length ? 'warn' : 'ok'">{{ sServicesOk }}/{{ sServicesActive }} aktiv</span></span></div>
+            <div v-if="sApi.atp" class="list-row" style="padding:7px 2px"><div class="grow dim">ATP (Threat Protection)</div><span><span class="badge" :class="sApi.atp.enabled ? 'ok' : ''">{{ sApi.atp.enabled ? 'aktiv' : 'aus' }}</span><span v-if="sApi.atp.policy" class="muted small"> · {{ sApi.atp.policy }}</span></span></div>
+            <div v-if="sApi.auto_updates" class="list-row" style="padding:7px 2px"><div class="grow dim">Auto-Pattern-Updates</div><span><span class="badge" :class="sApi.auto_updates.pattern_auto ? 'ok' : 'warn'">{{ sApi.auto_updates.pattern_auto ? 'ein' : 'aus' }}</span><span v-if="sApi.auto_updates.pattern_interval" class="muted small"> · {{ sApi.auto_updates.pattern_interval }}</span></span></div>
+            <div class="list-row" style="padding:7px 2px"><div class="grow dim">VPN-Tunnel</div><span><template v-if="sSum.vpn_total">{{ sSum.vpn_total - (sSum.vpn_down?.length || 0) }}/{{ sSum.vpn_total }} aktiv</template><template v-else>–</template></span></div>
+            <div v-if="(sApi.certificates || []).length || sCertIssues" class="list-row" style="padding:7px 2px"><div class="grow dim">Zertifikate</div><span><span class="badge" :class="sCertIssues ? 'warn' : 'ok'">{{ (sApi.certificates || []).length }}<template v-if="sCertIssues">, {{ sCertIssues }} prüfen</template></span></span></div>
+            <div v-if="sSum.license_min_days != null" class="list-row" style="padding:7px 2px"><div class="grow dim">Lizenz läuft (min.)</div><span><span class="badge" :class="sSum.license_min_days < 30 ? 'crit' : sSum.license_min_days < 90 ? 'warn' : 'ok'">{{ sSum.license_min_days }} Tage</span></span></div>
+          </div>
+        </div>
+        <div>
+          <div class="section-title" style="margin:0 2px 4px">Konfiguration</div>
+          <div class="list">
+            <div class="list-row" style="padding:7px 2px"><div class="grow dim">Firewall-Regeln</div><span>{{ sCounts.firewall_rules_enabled ?? '–' }} aktiv<template v-if="sCounts.firewall_rules"> / {{ sCounts.firewall_rules }}</template></span></div>
+            <div v-if="sCounts.nat_rules != null" class="list-row" style="padding:7px 2px"><div class="grow dim">NAT-Regeln</div><span>{{ sCounts.nat_rules }}</span></div>
+            <div v-if="sCounts.zones != null" class="list-row" style="padding:7px 2px"><div class="grow dim">Zonen</div><span>{{ sCounts.zones }}</span></div>
+            <div v-if="sCounts.web_policies != null || sCounts.ips_policies != null" class="list-row" style="padding:7px 2px"><div class="grow dim">Web- / IPS-Richtlinien</div><span>{{ sCounts.web_policies ?? 0 }} / {{ sCounts.ips_policies ?? 0 }}</span></div>
+            <div v-if="sCounts.users != null" class="list-row" style="padding:7px 2px"><div class="grow dim">Benutzer<template v-if="sSum.live_users != null"> · online</template></div><span>{{ sCounts.users }}<template v-if="sSum.live_users != null"> · {{ sSum.live_users }}</template></span></div>
+            <div v-if="sCounts.ip_hosts != null" class="list-row" style="padding:7px 2px"><div class="grow dim">IP-Hosts</div><span>{{ sCounts.ip_hosts }}</span></div>
+            <div v-for="g in (sApi.gateways || [])" :key="g.name" class="list-row" style="padding:7px 2px"><div class="grow dim ellipsis">Gateway {{ g.name }}</div><span class="right nowrap"><span class="badge" :class="(g.type || '').toLowerCase() === 'active' ? 'ok' : ''">{{ g.type }}</span><span v-if="g.ip" class="muted small mono"> · {{ g.ip }}</span></span></div>
+          </div>
+        </div>
+      </div>
+
+      <template v-if="sIfaces.length">
+        <div class="section-title" style="margin:14px 2px 6px">Schnittstellen</div>
+        <div class="list">
+          <div v-for="i in sIfaces" :key="i.name" class="list-row" style="padding:8px 2px" :style="{ opacity: i.connected ? 1 : .5 }">
+            <span class="dot" :class="i.connected ? 'ok' : ''"></span>
+            <div class="grow" style="min-width:0">
+              <div class="ellipsis"><strong>{{ i.name }}</strong><span v-if="i.zone" class="badge" style="margin-left:6px">{{ i.zone }}</span></div>
+              <div class="meta muted ellipsis">{{ i.hardware }}<template v-if="i.ip"> · {{ i.ip }}</template></div>
+            </div>
+            <span class="small muted nowrap">{{ i.connected ? (((i.speed ? i.speed + ' Mbit/s' : '') + (i.duplex ? ' · ' + i.duplex : '')) || 'verbunden') : 'getrennt' }}</span>
+          </div>
+        </div>
+      </template>
+
+      <div class="meta muted" style="margin-top:12px">Regel-, NAT- und Zertifikatsdetails sowie Verlauf in der klassischen Ansicht.</div>
     </div>
 
     <!-- USV: Stromausfall / Hinweise -->
