@@ -7,6 +7,7 @@ const routes = [
   { path: '/documents', component: () => import('./views/Documents.vue'), meta: { title: 'Dokumente' } },
   { path: '/hosts', component: () => import('./views/Hosts.vue'), meta: { title: 'Hosts' } },
   { path: '/hosts/:id', component: () => import('./views/HostDetail.vue'), meta: { title: 'Host' } },
+  { path: '/terminal/:id', component: () => import('./views/TerminalWindow.vue'), meta: { title: 'Terminal', bare: true } },
   { path: '/network', component: () => import('./views/Network.vue'), meta: { title: 'Netzwerk' } },
   { path: '/network/:id', component: () => import('./views/DeviceDetail.vue'), meta: { title: 'Netzwerkgerät' } },
   { path: '/certificates', component: () => import('./views/Certificates.vue'), meta: { title: 'Zertifikate' } },

@@ -66,6 +66,9 @@ async function logout() { await post('/auth/logout'); store.user = null }
 
   <router-view v-else-if="route.meta.public" />
 
+  <!-- bare pages (e.g. undocked terminal popup): authenticated but without the app chrome -->
+  <router-view v-else-if="route.meta.bare && store.user" />
+
   <div v-else-if="store.user" class="app-shell">
     <aside class="rail">
       <div class="logo">{{ (branding.short_name || 'IT').slice(0, 2) }}</div>

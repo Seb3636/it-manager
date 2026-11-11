@@ -7,6 +7,7 @@ import { ago, bytes, duration, level, rate } from '../../src/utils'
 import MetricChart from '../../src/components/MetricChart.vue'
 import Modal from '../components/Modal.vue'
 import Terminal from '../components/Terminal.vue'
+import RemoteDesktop from '../components/RemoteDesktop.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -124,6 +125,14 @@ function closeRun() { clearTimeout(runTimer); runModal.value = null }
 // ---- web terminal (operator) ----
 const termOpen = ref(false)
 
+// ---- remote desktop / screen access (admin) ----
+const deskOpen = ref(false)
+const deskCfg = ref(null)
+async function openDesktop() {
+  try { deskCfg.value = await get(`/hosts/${id}/desktop`); deskOpen.value = true }
+  catch {}
+}
+
 // ---- full services browser (operator) ----
 const svc = ref(null)   // { open, loading, list, q }
 async function openServices() { svc.value = { open: true, loading: true, list: [], q: '' }; loadServices() }
@@ -160,6 +169,7 @@ const svcDot = s => s.active === 'active' ? 'ok' : s.active === 'failed' ? 'crit
         <span v-if="host.agent_connected" class="badge ok">Agent</span>
         <button v-if="can('operator') && host.status === 'online'" class="btn sm ghost" @click="openServices">⚙ Dienste</button>
         <button v-if="can('operator') && host.status === 'online'" class="btn sm ghost" @click="termOpen = true">▸_ Terminal</button>
+        <button v-if="can('admin') && (host.desktop?.enabled || host.desktop?.assist)" class="btn sm ghost" @click="openDesktop">🖥 Bildschirm</button>
         <a :href="`/hosts/${id}`" class="btn sm ghost">klassische Ansicht →</a>
       </div>
     </div>
@@ -320,6 +330,8 @@ const svcDot = s => s.active === 'active' ? 'ok' : s.active === 'failed' ? 'crit
     </Modal>
 
     <Terminal v-if="termOpen" :host-id="id" :host-name="host.name" @close="termOpen = false" />
+
+    <RemoteDesktop v-if="deskOpen && deskCfg" :host="host" :cfg="deskCfg" @close="deskOpen = false" />
 
     <Modal v-if="runModal" :title="`Compose · ${runModal.title}`" @close="closeRun">
       <div class="row" style="gap:10px">
