@@ -1,10 +1,13 @@
 <script setup>
 import { computed, onMounted, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import DOMPurify from 'dompurify'
 import { marked } from 'marked'
 import { get } from '../api'
 import { ago } from '../../src/utils'
 import Modal from '../components/Modal.vue'
+
+const route = useRoute()
 
 marked.setOptions({ gfm: true, breaks: true })
 const html = text => DOMPurify.sanitize(marked.parse(text || ''), { ADD_ATTR: ['target'] })
@@ -21,7 +24,11 @@ async function load() {
   loading.value = true
   try { docs.value = await get(`/documents?q=${encodeURIComponent(q.value.trim())}`) } finally { loading.value = false }
 }
-onMounted(load)
+onMounted(async () => {
+  if (route.query.q) q.value = String(route.query.q)
+  await load()
+  if (route.query.doc) openDoc({ id: Number(route.query.doc) })
+})
 watch(q, () => { clearTimeout(t); t = setTimeout(load, 300) })
 
 const groups = computed(() => {

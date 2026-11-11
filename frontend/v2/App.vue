@@ -7,6 +7,7 @@ import {
   setCustomer, store, toggleTheme,
 } from './store'
 import { get, post } from './api'
+import Search from './components/Search.vue'
 
 const router = useRouter()
 const route = useRoute()
@@ -90,6 +91,7 @@ async function logout() { await post('/auth/logout'); store.user = null }
           <div class="sub">{{ branding.name }}</div>
         </div>
         <div class="spacer"></div>
+        <Search />
         <select v-if="store.customers.length > 1 || (store.customers.length && !restricted())"
           :value="store.customer || ''" style="width:auto;min-width:160px" @change="setCustomer(+$event.target.value)">
           <option v-if="!restricted() || store.customers.length > 1" value="">Alle Kunden</option>
