@@ -3,27 +3,45 @@ import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { get, post } from '../api'
 import { on, store } from '../store'
-import { ago } from '../../src/utils'
+import { ago, dt } from '../../src/utils'
 
 const router = useRouter()
 const data = ref(null)
+const runs = ref([])
 const loading = ref(true)
 let timer, offs = []
 
 async function load() {
   try { data.value = await get('/dashboard'); } finally { loading.value = false }
 }
+async function loadRuns() { try { runs.value = await get('/runs?limit=12', { silent: true }) } catch {} }
 onMounted(() => {
-  load()
-  timer = setInterval(load, 30000)
+  load(); loadRuns()
+  timer = setInterval(() => { load(); loadRuns() }, 30000)
   // live: refresh on any relevant event (debounced by the 30s poll anyway)
   for (const ev of ['alert', 'host', 'cert', 'netdev']) offs.push(on(ev, () => load()))
+  offs.push(on('jobrun', () => loadRuns()))
 })
 onUnmounted(() => { clearInterval(timer); offs.forEach(f => f()) })
 
 const s = computed(() => data.value?.stats || {})
 const alerts = computed(() => data.value?.alerts || [])
 const hosts = computed(() => data.value?.hosts || [])
+
+// ---- activity feed: running runs first, then most recent ----
+const RUN_STATUS = { success: ['ok', 'Erfolgreich'], failed: ['crit', 'Fehlgeschlagen'], partial: ['warn', 'Teilweise'], running: ['info', 'Läuft'], queued: ['', 'Wartet'] }
+const isActive = r => r.status === 'running' || r.status === 'queued'
+const runningCount = computed(() => runs.value.filter(isActive).length)
+const activity = computed(() => [...runs.value].sort((a, b) => {
+  if (isActive(a) !== isActive(b)) return isActive(a) ? -1 : 1
+  return new Date(b.started || 0) - new Date(a.started || 0)
+}).slice(0, 7))
+function dur(r) {
+  const end = r.finished ? new Date(r.finished) : new Date()
+  const s = r.started ? Math.round((end - new Date(r.started)) / 1000) : null
+  if (s == null) return ''
+  return s < 60 ? `${s}s` : s < 3600 ? `${Math.round(s / 60)} min` : `${(s / 3600).toFixed(1)} h`
+}
 
 const attention = computed(() => hosts.value
   .filter(h => h.status === 'offline' || (h.cpu ?? 0) >= 90 || (h.mem ?? 0) >= 90 || (h.disk ?? 0) >= 90)
@@ -115,6 +133,31 @@ const sortedAlerts = computed(() => [...alerts.value].sort((a, b) => (sevRank[a.
               </div>
             </div>
             <span class="badge" :class="h.status === 'online' ? 'warn' : 'crit'">{{ h.status === 'online' ? 'Last' : 'Offline' }}</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="row" style="margin-bottom:8px">
+          <h3 style="margin:0;font-size:16px">Aktivität</h3>
+          <span v-if="runningCount" class="badge info" style="margin-left:6px"><span class="spin" style="width:11px;height:11px;border-width:2px;margin-right:5px"></span>{{ runningCount }} läuft</span>
+          <router-link to="/runs" class="btn sm ghost right">Alle →</router-link>
+        </div>
+        <div v-if="!activity.length" class="empty"><div class="big">☰</div>Noch keine Ausführungen</div>
+        <div v-else class="list">
+          <div v-for="r in activity" :key="r.id" class="list-row link" @click="router.push('/runs')">
+            <span class="dot" :class="(RUN_STATUS[r.status] || [''])[0]"></span>
+            <div class="grow" style="min-width:0">
+              <div class="ellipsis"><strong>{{ r.title }}</strong></div>
+              <div class="meta muted ellipsis">
+                {{ r.hosts }} Host{{ r.hosts === 1 ? '' : 's' }} · {{ r.triggered_by || 'System' }} ·
+                <span :title="dt(r.started)">{{ ago(r.started) }}</span><template v-if="dur(r)"> · {{ dur(r) }}</template>
+              </div>
+            </div>
+            <div v-if="isActive(r) && r.progress != null" style="width:70px">
+              <div class="meter"><span :style="{ width: r.progress + '%' }"></span></div>
+            </div>
+            <span v-else class="badge" :class="(RUN_STATUS[r.status] || ['', r.status])[0]">{{ (RUN_STATUS[r.status] || ['', r.status])[1] }}</span>
           </div>
         </div>
       </div>
