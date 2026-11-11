@@ -13,8 +13,8 @@ const origin = location.origin.replace(/\/$/, '')
 
 // integration services – edited in the classic UI, here only status + deep link
 const ITEMS = [
-  { key: 'smtp', group: 'Benachrichtigung', ico: '✉', title: 'E-Mail (SMTP)', desc: 'Zentraler Mailserver für alle Benachrichtigungen', to: '/integrations/smtp' },
-  { key: 'channels', group: 'Benachrichtigung', ico: '➤', title: 'Benachrichtigungskanäle', desc: 'Teams, Slack, Discord, Matrix, Telegram, ntfy, Push …', to: '/integrations/channels' },
+  { key: 'smtp', group: 'Benachrichtigung', ico: '✉', title: 'E-Mail (SMTP)', desc: 'Zentraler Mailserver für alle Benachrichtigungen', to: '/integrations/smtp', v2: true },
+  { key: 'channels', group: 'Benachrichtigung', ico: '➤', title: 'Benachrichtigungskanäle', desc: 'Teams, Slack, Discord, Matrix, Telegram, ntfy, Push …', to: '/integrations/channels', v2: true },
   { key: 'sophos', group: 'Hersteller-Schnittstellen', ico: '⛨', title: 'Sophos Firewall', desc: 'XGS/SFOS per XML-API und SNMP', to: '/integrations/sophos', module: 'network', v2: true },
   { key: 'proxmox', group: 'Hersteller-Schnittstellen', ico: '▦', title: 'Proxmox VE', desc: 'Server/Cluster, VMs & Container per API-Token', to: '/integrations/proxmox', module: 'network', v2: true },
   { key: 'unifi', group: 'Hersteller-Schnittstellen', ico: '📶', title: 'UniFi Network', desc: 'Sites, Geräte und Clients per API-Key', to: '/integrations/unifi', module: 'network', v2: true },

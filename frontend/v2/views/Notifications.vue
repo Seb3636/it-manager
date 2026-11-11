@@ -75,7 +75,7 @@ const recips = r => Array.isArray(r) ? r.join(', ') : (r || '')
         <button class="btn" :disabled="smtpBusy || !smtp?.server" @click="testSmtp">
           <span v-if="smtpBusy" class="spin" style="width:15px;height:15px;border-width:2px"></span><span v-else>Test-E-Mail senden</span>
         </button>
-        <a href="/integrations/smtp" class="btn ghost">Einrichten →</a>
+        <router-link to="/integrations/smtp" class="btn ghost">Einrichten →</router-link>
       </div>
     </div>
 
