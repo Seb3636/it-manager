@@ -77,6 +77,22 @@ async function guestAction(g, act) {
   } catch {} finally { busy.value = { ...busy.value, [k]: false } }
 }
 
+// ---- fritzbox control (operator; requires "Steuerung erlauben" on the device) ----
+const fbApi = computed(() => dev.value?.snapshot?.fritzbox?.api || {})
+const fbControl = computed(() => !!dev.value?.integration_config?.control)
+const wlans = computed(() => fbApi.value.wlans || [])
+const smarthome = computed(() => fbApi.value.smarthome || [])
+async function fritzAction(action, params = {}, confirmText = null) {
+  if (confirmText && !confirm(confirmText)) return
+  const k = `f:${action}:${params.wlan ?? params.ain ?? ''}`
+  busy.value = { ...busy.value, [k]: true }
+  try {
+    const r = await post(`/network/devices/${id}/fritzbox/action`, { action, ...params })
+    toast(r?.message || 'Ausgeführt', 'success')
+    setTimeout(loadDev, 3000)
+  } catch {} finally { busy.value = { ...busy.value, [k]: false } }
+}
+
 const ups = computed(() => dev.value?.ups)
 const hasRtt = computed(() => metrics.value.some(m => m.rtt != null))
 const hasThroughput = computed(() => metrics.value.some(m => m.in_rate != null))
@@ -145,6 +161,60 @@ const hasUps = computed(() => metrics.value.some(m => m.ups_charge != null))
         </div>
         <div v-if="!shownGuests.length" class="empty" style="padding:24px">Keine Treffer</div>
       </div>
+    </div>
+
+    <!-- FRITZ!Box control (WLAN, Smart Home, Internet) -->
+    <div v-if="dev.integration === 'fritzbox' && (wlans.length || smarthome.length)" class="card" style="margin-bottom:18px">
+      <div class="row" style="margin-bottom:10px">
+        <h3 style="margin:0;font-size:16px">FRITZ!Box-Steuerung</h3>
+        <button v-if="fbControl && can('operator')" class="btn sm ghost right" :disabled="busy['f:reconnect:']"
+          @click="fritzAction('reconnect', {}, 'Internetverbindung neu aufbauen? Die Verbindung ist kurz unterbrochen, die öffentliche IP kann sich ändern.')">↻ Internet neu verbinden</button>
+      </div>
+
+      <div v-if="!fbControl" class="meta muted" style="margin-bottom:10px">
+        Steuerung ist für diese FRITZ!Box nicht freigegeben – nur Anzeige. Freigeben in der
+        <a :href="`/network/${id}`">klassischen Ansicht</a> (Gerät bearbeiten → „Steuerung erlauben").
+      </div>
+
+      <!-- WLAN -->
+      <template v-if="wlans.length">
+        <div class="section-title" style="margin:4px 2px 6px">WLAN</div>
+        <div class="list">
+          <div v-for="w in wlans" :key="w.id" class="list-row" style="padding:9px 2px" :style="{ opacity: w.enabled ? 1 : .6 }">
+            <span class="dot" :class="w.enabled ? 'ok' : ''"></span>
+            <div class="grow" style="min-width:0">
+              <div class="ellipsis"><strong>{{ w.ssid || '–' }}</strong><span v-if="w.guest" class="badge" style="margin-left:6px">Gast</span></div>
+              <div class="meta muted ellipsis">{{ w.band }}<template v-if="w.channel"> · Kanal {{ w.channel }}</template><template v-if="w.enabled"> · {{ w.clients ?? 0 }} Clients</template></div>
+            </div>
+            <button v-if="fbControl && can('operator')" class="btn sm ghost" :disabled="busy['f:wlan:'+w.id]"
+              @click="fritzAction('wlan', { wlan: w.id, enable: !w.enabled }, w.enabled ? `WLAN ${w.ssid} (${w.band}) ausschalten? Verbundene Geräte verlieren die Verbindung.` : null)">
+              {{ w.enabled ? 'Ausschalten' : 'Einschalten' }}
+            </button>
+            <span v-else class="badge" :class="w.enabled ? 'ok' : ''">{{ w.enabled ? 'an' : 'aus' }}</span>
+          </div>
+        </div>
+      </template>
+
+      <!-- Smart Home -->
+      <template v-if="smarthome.length">
+        <div class="section-title" style="margin:14px 2px 6px">Smart Home</div>
+        <div class="list">
+          <div v-for="(s, i) in smarthome" :key="i" class="list-row" style="padding:9px 2px" :style="{ opacity: s.present ? 1 : .55 }">
+            <span class="dot" :class="s.switch === 'ON' ? 'ok' : ''"></span>
+            <div class="grow" style="min-width:0">
+              <div class="ellipsis"><strong>{{ s.name }}</strong></div>
+              <div class="meta muted ellipsis">{{ s.product }}<template v-if="s.power != null"> · {{ s.power.toFixed(1).replace('.', ',') }} W</template><template v-if="s.temp != null"> · {{ s.temp.toFixed(1).replace('.', ',') }} °C</template></div>
+            </div>
+            <button v-if="fbControl && can('operator') && s.switch && s.ain && s.present" class="btn sm ghost" :disabled="busy['f:switch:'+s.ain]"
+              @click="fritzAction('switch', { ain: s.ain, state: s.switch === 'ON' ? 'OFF' : 'ON' }, s.switch === 'ON' ? `${s.name} ausschalten?` : null)">
+              {{ s.switch === 'ON' ? 'Ausschalten' : 'Einschalten' }}
+            </button>
+            <span v-else class="badge" :class="!s.present ? '' : s.switch === 'ON' ? 'ok' : ''">{{ !s.present ? 'getrennt' : s.switch === 'ON' ? 'an' : s.switch === 'OFF' ? 'aus' : 'verbunden' }}</span>
+          </div>
+        </div>
+      </template>
+
+      <div class="meta muted" style="margin-top:12px">Neustart und FRITZ!OS-Update sind hier bewusst nicht enthalten – bei Bedarf über die klassische Ansicht.</div>
     </div>
 
     <!-- KPI tiles (adaptive) -->
