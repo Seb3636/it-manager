@@ -1,6 +1,6 @@
 <script setup>
 import { onMounted, onUnmounted } from 'vue'
-const props = defineProps({ title: String })
+const props = defineProps({ title: String, size: String })
 const emit = defineEmits(['close'])
 function onKey(e) { if (e.key === 'Escape') emit('close') }
 onMounted(() => document.addEventListener('keydown', onKey))
@@ -9,7 +9,7 @@ onUnmounted(() => document.removeEventListener('keydown', onKey))
 
 <template>
   <div class="modal-backdrop" @click.self="emit('close')">
-    <div class="modal-card">
+    <div class="modal-card" :style="size === 'wide' ? 'max-width:880px' : size === 'full' ? 'max-width:1100px' : ''">
       <div class="modal-head">
         <h3>{{ title }}</h3>
         <button class="icon-btn" @click="emit('close')">✕</button>
