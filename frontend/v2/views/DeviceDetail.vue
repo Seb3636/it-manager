@@ -112,6 +112,16 @@ const sIfaces = computed(() => (sApi.value.interfaces || []).slice()
   .sort((a, b) => (b.connected - a.connected) || String(a.hardware || a.name).localeCompare(String(b.hardware || b.name), undefined, { numeric: true })))
 const sCertIssues = computed(() => ((dev.value?.snapshot?.sophos?.certs || {}).results || [])
   .filter(r => r.error || r.days <= 21 || r.domain_ok === false || (r.trusted === false && !r.self_signed)).length)
+
+// ---- UniFi controller (read-only summary) ----
+const uiSum = computed(() => dev.value?.unifi || {})
+const uiApi = computed(() => dev.value?.snapshot?.unifi?.api || {})
+const uiDevices = computed(() => (uiApi.value.devices || []).slice()
+  .sort((a, b) => (b.online - a.online) || String(a.name || '').localeCompare(String(b.name || ''))))
+const UI_TYPE = { WIRELESS: 'WLAN', WIRED: 'LAN', VPN: 'VPN', TELEPORT: 'Teleport' }
+const uiClientsByType = computed(() => Object.entries(uiSum.value.clients_by_type || {}).map(([k, v]) => `${v} ${UI_TYPE[k] || k}`).join(' · '))
+function uiRole(d) { const f = d.features || []; return f.includes('gateway') ? '⛨' : f.includes('accessPoint') ? '📶' : f.includes('switching') ? '⇄' : '●' }
+function uiBps(v) { if (v == null) return '–'; const u = ['bit/s', 'kbit/s', 'Mbit/s', 'Gbit/s']; let i = 0; while (v >= 1000 && i < u.length - 1) { v /= 1000; i++ } return `${v.toFixed(i ? 1 : 0)} ${u[i]}` }
 const hasRtt = computed(() => metrics.value.some(m => m.rtt != null))
 const hasThroughput = computed(() => metrics.value.some(m => m.in_rate != null))
 const hasCpu = computed(() => metrics.value.some(m => m.cpu != null))
@@ -302,6 +312,66 @@ const hasUps = computed(() => metrics.value.some(m => m.ups_charge != null))
       </template>
 
       <div class="meta muted" style="margin-top:12px">Regel-, NAT- und Zertifikatsdetails sowie Verlauf in der klassischen Ansicht.</div>
+    </div>
+
+    <!-- UniFi: Firmware-Updates-Hinweis (read-only) -->
+    <div v-if="dev.integration === 'unifi' && (uiSum.firmware_updates || []).length" class="card" style="margin-bottom:18px" :style="{ borderColor: 'var(--warn)' }">
+      <div class="row"><span class="dot warn"></span><strong>Firmware-Updates verfügbar für {{ uiSum.firmware_updates.length }} Gerät(e)</strong>
+        <span class="muted small">· {{ uiSum.firmware_updates.join(', ') }}</span></div>
+      <div class="meta muted" style="margin-top:6px">Aktualisieren im UniFi-Controller – hier bewusst nur Anzeige.</div>
+    </div>
+
+    <!-- UniFi Network summary (read-only) -->
+    <div v-if="dev.integration === 'unifi'" class="card" style="margin-bottom:18px">
+      <div class="row" style="margin-bottom:10px">
+        <h3 style="margin:0;font-size:16px">UniFi Network</h3>
+        <span class="muted small">{{ uiSum.version ? 'v' + uiSum.version : '' }}<template v-if="uiSum.site"> · Site {{ uiSum.site }}</template></span>
+        <span class="badge right" :class="uiSum.api_ok ? 'ok' : 'crit'" :title="uiSum.api_error">API {{ uiSum.api_ok ? '✓' : '✕' }}</span>
+      </div>
+      <div v-if="uiSum.api_error" class="meta" style="margin-bottom:10px;color:var(--crit)">{{ uiSum.api_error }}</div>
+
+      <div class="grid tiles" style="margin-bottom:6px">
+        <div class="tile" :style="{ '--tint': (uiSum.devices_offline || []).length ? 'var(--crit)' : 'var(--ok)' }">
+          <div class="tile-top"><div class="ico">⇄</div></div>
+          <div class="value">{{ uiSum.devices_online ?? 0 }}/{{ uiSum.devices_total ?? 0 }}</div><div class="label">Geräte online</div>
+          <div v-if="(uiSum.devices_offline || []).length" class="foot ellipsis">offline: {{ uiSum.devices_offline.join(', ') }}</div>
+        </div>
+        <div class="tile" :style="{ '--tint': 'var(--info)' }">
+          <div class="tile-top"><div class="ico">◎</div></div>
+          <div class="value">{{ uiSum.clients ?? 0 }}</div><div class="label">Clients</div>
+          <div v-if="uiClientsByType" class="foot ellipsis">{{ uiClientsByType }}</div>
+        </div>
+        <div class="tile" :style="{ '--tint': 'var(--accent)' }">
+          <div class="tile-top"><div class="ico">📶</div></div>
+          <div class="value">{{ uiSum.aps ?? 0 }} / {{ uiSum.switches ?? 0 }}</div><div class="label">APs / Switches</div>
+        </div>
+        <div class="tile" :style="{ '--tint': (uiSum.firmware_updates || []).length ? 'var(--warn)' : 'var(--ok)' }">
+          <div class="tile-top"><div class="ico">⟳</div></div>
+          <div class="value" style="font-size:18px;margin-top:22px">{{ (uiSum.firmware_updates || []).length ? uiSum.firmware_updates.length + ' Update(s)' : 'aktuell' }}</div><div class="label">Firmware</div>
+        </div>
+      </div>
+
+      <template v-if="uiDevices.length">
+        <div class="section-title" style="margin:12px 2px 6px">Geräte ({{ uiDevices.length }})</div>
+        <div class="list">
+          <div v-for="d in uiDevices" :key="d.id || d.mac || d.name" class="list-row" style="padding:9px 2px" :style="{ opacity: d.online ? 1 : .55 }">
+            <span class="dot" :class="d.online ? 'ok' : 'crit'"></span>
+            <div class="grow" style="min-width:0">
+              <div class="ellipsis"><strong>{{ uiRole(d) }} {{ d.name }}</strong>
+                <span v-if="d.firmware_updatable" class="badge warn" style="margin-left:6px">Update</span>
+                <span v-if="d.ports_total" class="badge" style="margin-left:4px">{{ d.ports_up }}/{{ d.ports_total }} Ports</span></div>
+              <div class="meta muted ellipsis">{{ d.model }}<template v-if="d.ip"> · {{ d.ip }}</template><template v-if="d.online && d.clients"> · {{ d.clients }} Clients</template></div>
+            </div>
+            <span class="small muted nowrap" style="text-align:right">
+              <template v-if="d.online">↓ {{ uiBps(d.rx_bps) }} · ↑ {{ uiBps(d.tx_bps) }}<br><span style="opacity:.8">{{ duration(d.uptime) }}</span></template>
+              <template v-else>{{ (d.state || 'offline').toLowerCase() }}</template>
+            </span>
+          </div>
+        </div>
+      </template>
+      <div v-else-if="uiSum.api_ok" class="empty" style="padding:24px">Keine UniFi-Geräte gemeldet</div>
+
+      <div class="meta muted" style="margin-top:12px">Client-Liste, Port-Details und Übernahme als Netzwerkgeräte in der klassischen Ansicht.</div>
     </div>
 
     <!-- USV: Stromausfall / Hinweise -->
