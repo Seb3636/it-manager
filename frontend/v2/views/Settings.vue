@@ -154,9 +154,12 @@ const sso = computed(() => s.value?.oidc || {})
       <router-link to="/settings/branding" class="ecard link" style="text-decoration:none">
         <div class="head"><div class="avatar">◧</div><div class="grow"><div class="name">Erscheinungsbild</div><div class="meta">Name, Logo, Farben, Theme</div></div><span class="dim">›</span></div>
       </router-link>
-      <a href="/settings?tab=catalog" class="ecard link" style="text-decoration:none">
+      <router-link to="/settings/catalog" class="ecard link" style="text-decoration:none">
         <div class="head"><div class="avatar">≡</div><div class="grow"><div class="name">Listen &amp; Typen</div><div class="meta">Auswahllisten und Gerätetypen</div></div><span class="dim">›</span></div>
-      </a>
+      </router-link>
+      <router-link to="/docs" class="ecard link" style="text-decoration:none">
+        <div class="head"><div class="avatar">❔</div><div class="grow"><div class="name">Dokumentation</div><div class="meta">Schnittstellen, OIDs, Endpunkte</div></div><span class="dim">›</span></div>
+      </router-link>
       <router-link to="/certificates/dns" class="ecard link" style="text-decoration:none">
         <div class="head"><div class="avatar">⚶</div><div class="grow"><div class="name">DNS-Provider</div><div class="meta">für DNS-01-Zertifikate</div></div><span class="dim">›</span></div>
       </router-link>
