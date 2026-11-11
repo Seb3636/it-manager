@@ -56,6 +56,27 @@ const shownPorts = computed(() => {
   const t = portQ.value.trim().toLowerCase()
   return ports.value.filter(p => !t || `${p.name} ${p.alias || ''} ${p.descr || ''}`.toLowerCase().includes(t))
 })
+// ---- proxmox guests (operator) ----
+const guestQ = ref('')
+const pxSum = computed(() => dev.value?.proxmox || {})
+const pxGuests = computed(() => dev.value?.snapshot?.proxmox?.api?.guests || [])
+const shownGuests = computed(() => {
+  const t = guestQ.value.trim().toLowerCase()
+  return pxGuests.value.filter(g => !t || `${g.vmid} ${g.name} ${(g.tags || []).join(' ')}`.toLowerCase().includes(t))
+})
+const PX_LABEL = { start: 'Starten', shutdown: 'Herunterfahren', reboot: 'Neu starten', stop: 'Hart stoppen' }
+async function guestAction(g, act) {
+  const kind = g.type === 'qemu' ? 'VM' : 'Container'
+  if (act !== 'start' && !confirm(`${kind} ${g.vmid} „${g.name}": ${PX_LABEL[act]}?${act === 'stop' ? '\n\nAchtung: wie Strom ziehen – ungespeicherte Daten gehen verloren.' : ''}`)) return
+  const k = `g:${g.vmid}:${act}`
+  busy.value = { ...busy.value, [k]: true }
+  try {
+    await post(`/network/devices/${id}/proxmox/action`, { node: g.node, type: g.type, vmid: g.vmid, action: act })
+    toast(`${kind} ${g.name}: ${PX_LABEL[act]} ausgelöst`, 'success')
+    setTimeout(loadDev, 5000)   // guest state settles a few seconds after the task is queued
+  } catch {} finally { busy.value = { ...busy.value, [k]: false } }
+}
+
 const ups = computed(() => dev.value?.ups)
 const hasRtt = computed(() => metrics.value.some(m => m.rtt != null))
 const hasThroughput = computed(() => metrics.value.some(m => m.in_rate != null))
@@ -93,6 +114,37 @@ const hasUps = computed(() => metrics.value.some(m => m.ups_charge != null))
     <div v-if="dev.status === 'offline'" class="card" style="margin-bottom:18px">
       <div class="row"><span class="dot crit"></span><strong>Offline</strong><span class="muted">· zuletzt gesehen {{ ago(dev.last_seen) }}</span></div>
       <div v-if="dev.last_error" class="meta muted" style="margin-top:6px">{{ dev.last_error }}</div>
+    </div>
+
+    <!-- Proxmox VMs & Container (live control) -->
+    <div v-if="dev.integration === 'proxmox' && pxGuests.length" class="card" style="margin-bottom:18px">
+      <div class="row" style="margin-bottom:10px">
+        <h3 style="margin:0;font-size:16px">VMs &amp; Container</h3>
+        <span class="muted small">{{ pxSum.guests_running ?? pxGuests.filter(g => g.running).length }} / {{ pxGuests.length }} aktiv</span>
+        <input v-model="guestQ" placeholder="Filter: ID, Name, Tag" class="right" style="max-width:220px" />
+      </div>
+      <div class="list">
+        <div v-for="g in shownGuests" :key="g.type + g.vmid" class="list-row" style="padding:9px 2px" :style="{ opacity: g.running ? 1 : .62 }">
+          <span class="dot" :class="g.running ? 'ok' : ''"></span>
+          <div class="grow" style="min-width:0">
+            <div class="ellipsis"><strong>{{ g.name }}</strong>
+              <span class="badge" style="margin-left:6px">{{ g.type === 'qemu' ? 'VM' : 'CT' }} {{ g.vmid }}</span>
+              <span v-if="g.lock" class="badge warn" style="margin-left:4px">🔒 {{ g.lock }}</span>
+            </div>
+            <div class="meta muted ellipsis">{{ g.node }} · {{ g.status }}<template v-if="g.running && g.uptime"> · {{ duration(g.uptime) }}</template></div>
+          </div>
+          <div v-if="can('operator')" class="row nowrap" style="gap:4px">
+            <button v-if="!g.running" class="btn sm ghost" :disabled="busy['g:'+g.vmid+':start']" @click="guestAction(g, 'start')">▶ Start</button>
+            <template v-else>
+              <button class="btn sm ghost" :disabled="busy['g:'+g.vmid+':shutdown']" @click="guestAction(g, 'shutdown')" title="Herunterfahren">⏻</button>
+              <button class="btn sm ghost" :disabled="busy['g:'+g.vmid+':reboot']" @click="guestAction(g, 'reboot')" title="Neu starten">⟳</button>
+              <button class="btn sm ghost" style="color:var(--crit)" :disabled="busy['g:'+g.vmid+':stop']" @click="guestAction(g, 'stop')" title="Hart stoppen">■</button>
+            </template>
+          </div>
+          <span v-else class="muted small nowrap">{{ g.status }}</span>
+        </div>
+        <div v-if="!shownGuests.length" class="empty" style="padding:24px">Keine Treffer</div>
+      </div>
     </div>
 
     <!-- KPI tiles (adaptive) -->
