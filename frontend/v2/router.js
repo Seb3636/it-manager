@@ -25,6 +25,8 @@ const routes = [
   { path: '/backups', component: () => import('./views/Backups.vue'), meta: { title: 'Backups' } },
   { path: '/users', component: () => import('./views/Users.vue'), meta: { title: 'Benutzer' } },
   { path: '/settings', component: () => import('./views/Settings.vue'), meta: { title: 'Einstellungen' } },
+  { path: '/integrations/ssh', component: () => import('./views/Credentials.vue'), meta: { title: 'SSH-Zugänge' } },
+  { path: '/integrations/snmp', component: () => import('./views/SnmpCredentials.vue'), meta: { title: 'SNMP-Zugänge' } },
   { path: '/audit', component: () => import('./views/Audit.vue'), meta: { title: 'Audit-Log' } },
   { path: '/profile', component: () => import('./views/Profile.vue'), meta: { title: 'Profil' } },
   { path: '/:pathMatch(.*)*', redirect: '/' },

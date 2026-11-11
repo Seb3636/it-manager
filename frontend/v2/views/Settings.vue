@@ -19,8 +19,8 @@ const ITEMS = [
   { key: 'proxmox', group: 'Hersteller-Schnittstellen', ico: '▦', title: 'Proxmox VE', desc: 'Server/Cluster, VMs & Container per API-Token', to: '/integrations/proxmox', module: 'network' },
   { key: 'unifi', group: 'Hersteller-Schnittstellen', ico: '📶', title: 'UniFi Network', desc: 'Sites, Geräte und Clients per API-Key', to: '/integrations/unifi', module: 'network' },
   { key: 'fritzbox', group: 'Hersteller-Schnittstellen', ico: '⇆', title: 'AVM FRITZ!Box', desc: 'Internet, WLAN, Geräte & Updates per TR-064', to: '/integrations/fritzbox', module: 'network' },
-  { key: 'ssh', group: 'Zugangsdaten', ico: '⚿', title: 'SSH-Zugänge', desc: 'Schlüssel und Passwörter für Hosts', to: '/integrations/ssh', module: 'hosts' },
-  { key: 'snmp', group: 'Zugangsdaten', ico: '⇄', title: 'SNMP-Zugänge', desc: 'v2c-Communities und v3-Benutzer', to: '/integrations/snmp', module: 'network' },
+  { key: 'ssh', group: 'Zugangsdaten', ico: '⚿', title: 'SSH-Zugänge', desc: 'Schlüssel und Passwörter für Hosts', to: '/integrations/ssh', module: 'hosts', v2: true },
+  { key: 'snmp', group: 'Zugangsdaten', ico: '⇄', title: 'SNMP-Zugänge', desc: 'v2c-Communities und v3-Benutzer', to: '/integrations/snmp', module: 'network', v2: true },
   { key: 'api', group: 'Externer Zugriff', ico: '⌘', title: 'API & Widgets', desc: 'Lesende Tokens für Homepage, Home Assistant, Grafana', to: '/integrations/api' },
 ]
 const items = computed(() => ITEMS.filter(i => !i.module || !(branding.hidden_modules || []).includes(i.module)))
@@ -127,7 +127,8 @@ const sso = computed(() => s.value?.oidc || {})
     <div v-for="g in groups" :key="g" style="margin-bottom:22px">
       <div class="section-title" style="margin:0 2px 12px">{{ g }}</div>
       <div class="grid cards">
-        <a v-for="i in items.filter(x => x.group === g)" :key="i.key" :href="i.to" class="ecard link" style="text-decoration:none">
+        <component :is="i.v2 ? 'router-link' : 'a'" v-for="i in items.filter(x => x.group === g)" :key="i.key"
+          :to="i.v2 ? i.to : undefined" :href="i.v2 ? undefined : i.to" class="ecard link" style="text-decoration:none">
           <div class="head">
             <div class="avatar">{{ i.ico }}</div>
             <div class="grow" style="min-width:0">
@@ -143,7 +144,7 @@ const sso = computed(() => s.value?.oidc || {})
             </template>
             <span v-else class="muted">…</span>
           </div>
-        </a>
+        </component>
       </div>
     </div>
 
