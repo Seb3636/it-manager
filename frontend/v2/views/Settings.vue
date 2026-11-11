@@ -157,12 +157,12 @@ const sso = computed(() => s.value?.oidc || {})
       <a href="/settings?tab=catalog" class="ecard link" style="text-decoration:none">
         <div class="head"><div class="avatar">≡</div><div class="grow"><div class="name">Listen &amp; Typen</div><div class="meta">Auswahllisten und Gerätetypen</div></div><span class="dim">›</span></div>
       </a>
-      <a href="/certificates?tab=dns" class="ecard link" style="text-decoration:none">
+      <router-link to="/certificates/dns" class="ecard link" style="text-decoration:none">
         <div class="head"><div class="avatar">⚶</div><div class="grow"><div class="name">DNS-Provider</div><div class="meta">für DNS-01-Zertifikate</div></div><span class="dim">›</span></div>
-      </a>
-      <a href="/certificates?tab=targets" class="ecard link" style="text-decoration:none">
+      </router-link>
+      <router-link to="/certificates/targets" class="ecard link" style="text-decoration:none">
         <div class="head"><div class="avatar">⇪</div><div class="grow"><div class="name">Verteilziele</div><div class="meta">SFTP, NPM, Sophos, Proxmox, Webhook …</div></div><span class="dim">›</span></div>
-      </a>
+      </router-link>
       <a href="/backups?tab=targets" class="ecard link" style="text-decoration:none">
         <div class="head"><div class="avatar">⛁</div><div class="grow"><div class="name">Backup-Ziele</div><div class="meta">Speicherorte für Sicherungen</div></div><span class="dim">›</span></div>
       </a>
