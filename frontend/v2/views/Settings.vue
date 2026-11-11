@@ -120,7 +120,7 @@ const sso = computed(() => s.value?.oidc || {})
         <div v-if="sso.enabled" class="list-row" style="padding:7px 2px"><div class="grow dim">Lokaler Login</div>
           <span class="small right">{{ sso.disable_local ? 'deaktiviert (außer Admins)' : 'erlaubt' }}</span></div>
       </div>
-      <a href="/settings?tab=sso" class="btn sm ghost" style="margin-top:12px">SSO konfigurieren →</a>
+      <router-link to="/settings/sso" class="btn sm ghost" style="margin-top:12px">SSO konfigurieren →</router-link>
     </div>
 
     <!-- integrations -->
@@ -151,9 +151,9 @@ const sso = computed(() => s.value?.oidc || {})
     <!-- more config shortcuts -->
     <div class="section-title" style="margin:0 2px 12px">Weitere Konfiguration</div>
     <div class="grid cards">
-      <a href="/settings?tab=branding" class="ecard link" style="text-decoration:none">
+      <router-link to="/settings/branding" class="ecard link" style="text-decoration:none">
         <div class="head"><div class="avatar">◧</div><div class="grow"><div class="name">Erscheinungsbild</div><div class="meta">Name, Logo, Farben, Theme</div></div><span class="dim">›</span></div>
-      </a>
+      </router-link>
       <a href="/settings?tab=catalog" class="ecard link" style="text-decoration:none">
         <div class="head"><div class="avatar">≡</div><div class="grow"><div class="name">Listen &amp; Typen</div><div class="meta">Auswahllisten und Gerätetypen</div></div><span class="dim">›</span></div>
       </a>
