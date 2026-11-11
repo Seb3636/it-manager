@@ -21,7 +21,7 @@ const ITEMS = [
   { key: 'fritzbox', group: 'Hersteller-Schnittstellen', ico: '⇆', title: 'AVM FRITZ!Box', desc: 'Internet, WLAN, Geräte & Updates per TR-064', to: '/integrations/fritzbox', module: 'network' },
   { key: 'ssh', group: 'Zugangsdaten', ico: '⚿', title: 'SSH-Zugänge', desc: 'Schlüssel und Passwörter für Hosts', to: '/integrations/ssh', module: 'hosts', v2: true },
   { key: 'snmp', group: 'Zugangsdaten', ico: '⇄', title: 'SNMP-Zugänge', desc: 'v2c-Communities und v3-Benutzer', to: '/integrations/snmp', module: 'network', v2: true },
-  { key: 'api', group: 'Externer Zugriff', ico: '⌘', title: 'API & Widgets', desc: 'Lesende Tokens für Homepage, Home Assistant, Grafana', to: '/integrations/api' },
+  { key: 'api', group: 'Externer Zugriff', ico: '⌘', title: 'API & Widgets', desc: 'Lesende Tokens für Homepage, Home Assistant, Grafana', to: '/integrations/api', v2: true },
 ]
 const items = computed(() => ITEMS.filter(i => !i.module || !(branding.hidden_modules || []).includes(i.module)))
 const groups = computed(() => [...new Set(items.value.map(i => i.group))])
