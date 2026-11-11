@@ -1,10 +1,18 @@
 <script setup>
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { get, post, put } from '../api'
+import { get, post, put, del } from '../api'
 import { can, on, toast } from '../store'
 import { ago, duration, kindIcon, rate, speed } from '../../src/utils'
 import MetricChart from '../../src/components/MetricChart.vue'
+import DeviceForm from '../components/DeviceForm.vue'
+
+const editing = ref(false)
+function onSaved() { editing.value = false; loadDev() }
+async function removeDevice() {
+  if (!confirm(`Netzwerkgerät „${dev.value.name}“ wirklich löschen? Verlauf und Zuordnungen gehen verloren.`)) return
+  try { await del(`/network/devices/${id}`); toast('Gerät gelöscht', 'success'); router.push('/network') } catch {}
+}
 
 const route = useRoute()
 const router = useRouter()
@@ -151,9 +159,12 @@ const hasUps = computed(() => metrics.value.some(m => m.ups_charge != null))
         <button v-if="can('operator')" class="btn sm ghost" :disabled="busy.pause" @click="togglePause">
           {{ dev.paused ? '▶ Fortsetzen' : '⏸ Pausieren' }}
         </button>
+        <button v-if="can('admin')" class="btn sm ghost" @click="editing = true">✎ Bearbeiten</button>
         <a :href="`/network/${id}`" class="btn sm ghost">klassische Ansicht →</a>
       </div>
     </div>
+
+    <DeviceForm v-if="editing" :device="dev" @close="editing = false" @saved="onSaved" />
 
     <div v-if="dev.status === 'offline'" class="card" style="margin-bottom:18px">
       <div class="row"><span class="dot crit"></span><strong>Offline</strong><span class="muted">· zuletzt gesehen {{ ago(dev.last_seen) }}</span></div>
@@ -517,6 +528,9 @@ const hasUps = computed(() => metrics.value.some(m => m.ups_charge != null))
         <div v-if="dev.version" class="list-row" style="padding:7px 2px"><div class="grow dim">Firmware</div><span class="mono small">{{ dev.version }}</span></div>
         <div v-if="dev.mac_total || snap.mac_total" class="list-row" style="padding:7px 2px"><div class="grow dim">MAC-Adressen</div><span>{{ snap.mac_total || dev.mac_total }}</span></div>
         <div v-if="dev.last_poll" class="list-row" style="padding:7px 2px"><div class="grow dim">Letzte Abfrage</div><span>{{ ago(dev.last_poll) }}</span></div>
+      </div>
+      <div v-if="can('admin')" class="row" style="margin-top:12px">
+        <button class="btn sm ghost" style="color:var(--crit)" @click="removeDevice">Gerät löschen</button>
       </div>
     </div>
   </template>

@@ -2,15 +2,19 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { get } from '../api'
-import { on } from '../store'
+import { can, on } from '../store'
 import { ago, duration, kindIcon, rate } from '../../src/utils'
+import DeviceForm from '../components/DeviceForm.vue'
 
 const router = useRouter()
 
 const devices = ref([])
 const loading = ref(true)
 const q = ref('')
+const adding = ref(false)
 let off
+
+function onSaved(dev) { adding.value = false; if (dev?.id) router.push(`/network/${dev.id}`) }
 
 async function load() {
   try { devices.value = await get('/network/devices') } finally { loading.value = false }
@@ -33,7 +37,10 @@ const shown = computed(() => {
 <template>
   <div class="row wrap" style="margin-bottom:18px">
     <div class="search"><input v-model="q" placeholder="Netzwerkgeräte durchsuchen …" /></div>
+    <button v-if="can('admin')" class="btn sm right" @click="adding = true">+ Gerät hinzufügen</button>
   </div>
+
+  <DeviceForm v-if="adding" @close="adding = false" @saved="onSaved" />
 
   <div v-if="loading" class="grid cards"><div v-for="i in 4" :key="i" class="skeleton" style="height:170px"></div></div>
   <div v-else-if="!shown.length" class="empty"><div class="big">⇄</div>Keine Netzwerkgeräte</div>
