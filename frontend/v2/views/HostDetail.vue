@@ -125,8 +125,8 @@ function closeRun() { clearTimeout(runTimer); runModal.value = null }
 // ---- quick action: run a saved script on this host (operator) ----
 const scriptPicker = ref(null)   // { loading, list, q }
 async function openScripts() {
-  scriptPicker.value = { loading: true, list: [], q: '' }
-  try { const list = await get('/scripts'); scriptPicker.value = { loading: false, list, q: '' } }
+  scriptPicker.value = { loading: true, list: [], q: '', mode: 'script', command: '', sudo: false }
+  try { const list = await get('/scripts'); scriptPicker.value = { ...scriptPicker.value, loading: false, list } }
   catch { scriptPicker.value = null }
 }
 const scriptsFiltered = computed(() => {
@@ -141,6 +141,18 @@ async function runScript(s) {
     const r = await post(`/scripts/${s.id}/run`, { host_ids: [id] })
     scriptPicker.value = null
     runModal.value = { id: r.run_id, title: `${s.name} @ ${host.value.name}`, kind: 'Skript', loading: true, status: 'running', result: null }
+    pollRun(r.run_id)
+  } catch {} finally { setBusy('script', false) }
+}
+async function runCommand() {
+  const cmd = (scriptPicker.value?.command || '').trim()
+  if (!cmd) return
+  if (!confirm(`Befehl auf „${host.value.name}“ ausführen?\n\n${cmd}${scriptPicker.value.sudo ? '\n\n(mit erhöhten Rechten / sudo)' : ''}`)) return
+  setBusy('script', true)
+  try {
+    const r = await post('/commands/run', { host_ids: [id], command: cmd, sudo: scriptPicker.value.sudo })
+    scriptPicker.value = null
+    runModal.value = { id: r.run_id, title: `$ ${cmd.slice(0, 60)} @ ${host.value.name}`, kind: 'Befehl', loading: true, status: 'running', result: null }
     pollRun(r.run_id)
   } catch {} finally { setBusy('script', false) }
 }
@@ -353,12 +365,17 @@ const svcDot = s => s.active === 'active' ? 'ok' : s.active === 'failed' ? 'crit
       </template>
     </Modal>
 
-    <Modal v-if="scriptPicker" title="Skript ausführen" @close="scriptPicker = null">
+    <Modal v-if="scriptPicker" title="Auf Host ausführen" @close="scriptPicker = null">
       <div class="muted small" style="margin:0 2px 8px">Läuft auf <strong>{{ host.name }}</strong></div>
-      <div class="search" style="max-width:none"><input v-model="scriptPicker.q" placeholder="Skript suchen …" /></div>
-      <div v-if="scriptPicker.loading" class="row" style="justify-content:center;padding:34px"><span class="spin"></span></div>
-      <template v-else>
-        <div class="list" style="max-height:52vh;overflow:auto">
+      <div class="pill-picker" style="margin-bottom:10px">
+        <button :class="{ active: scriptPicker.mode === 'script' }" @click="scriptPicker.mode = 'script'">Gespeichertes Skript</button>
+        <button :class="{ active: scriptPicker.mode === 'command' }" @click="scriptPicker.mode = 'command'">Befehl</button>
+      </div>
+
+      <template v-if="scriptPicker.mode === 'script'">
+        <div class="search" style="max-width:none"><input v-model="scriptPicker.q" placeholder="Skript suchen …" /></div>
+        <div v-if="scriptPicker.loading" class="row" style="justify-content:center;padding:34px"><span class="spin"></span></div>
+        <div v-else class="list" style="max-height:52vh;overflow:auto">
           <div v-for="s in scriptsFiltered" :key="s.id" class="list-row link" style="padding:9px 2px" @click="runScript(s)">
             <span style="font-size:15px">▷</span>
             <div class="grow" style="min-width:0">
@@ -371,6 +388,17 @@ const svcDot = s => s.active === 'active' ? 'ok' : s.active === 'failed' ? 'crit
           </div>
           <div v-if="!scriptsFiltered.length" class="empty" style="padding:30px">Keine Skripte{{ scriptPicker.q ? ' gefunden' : ' angelegt' }}</div>
         </div>
+      </template>
+
+      <template v-else>
+        <textarea v-model="scriptPicker.command" rows="5" spellcheck="false" placeholder="z. B. systemctl status nginx"
+          style="width:100%;font-family:var(--mono, monospace);font-size:13px;resize:vertical" @keydown.ctrl.enter="runCommand" @keydown.meta.enter="runCommand"></textarea>
+        <div class="row" style="margin-top:10px;gap:10px">
+          <label class="row" style="gap:6px;cursor:pointer"><input type="checkbox" v-model="scriptPicker.sudo" /> <span class="small">mit sudo</span></label>
+          <span class="muted small">{{ host.platform === 'windows' ? 'PowerShell' : 'Shell' }} · Strg+Enter</span>
+          <button class="btn sm right" :class="{ ghost: !scriptPicker.command.trim() }" :disabled="busy.script || !scriptPicker.command.trim()" @click="runCommand">Ausführen</button>
+        </div>
+        <div class="meta muted" style="margin-top:8px">Der Befehl läuft direkt auf dem Host. Ausgabe erscheint im Ergebnis-Fenster.</div>
       </template>
     </Modal>
 
