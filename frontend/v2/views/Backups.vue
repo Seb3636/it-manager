@@ -1,15 +1,26 @@
 <script setup>
-import { computed, onMounted, ref } from 'vue'
-import { get } from '../api'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { get, post } from '../api'
+import { can, on, toast } from '../store'
 import { ago, bytes, dt } from '../../src/utils'
 
 const jobs = ref([])
 const loading = ref(true)
+const running = ref({})
+let off
 
 async function load() {
   try { jobs.value = await get('/backup/jobs') } finally { loading.value = false }
 }
-onMounted(load)
+onMounted(() => { load(); off = on('backuprun', () => load()) })
+onUnmounted(() => off && off())
+
+async function runBackup(j) {
+  if (!confirm(`Backup „${j.name}“ jetzt starten?`)) return
+  running.value = { ...running.value, [j.id]: true }
+  try { await post(`/backup/jobs/${j.id}/run`); toast(`„${j.name}“ gestartet`, 'success'); setTimeout(load, 1500) }
+  catch {} finally { running.value = { ...running.value, [j.id]: false } }
+}
 
 const STATUS = {
   success: ['ok', 'Erfolgreich'], failed: ['crit', 'Fehlgeschlagen'], partial: ['warn', 'Teilweise'],
@@ -54,6 +65,9 @@ const stats = computed(() => ({
       <div class="row wrap" style="gap:6px">
         <span v-if="j.encrypt" class="badge ok">🔒 verschlüsselt</span>
         <span v-if="!j.enabled" class="badge">deaktiviert</span>
+        <button v-if="can('operator') && !j.running" class="btn sm ghost right" :disabled="running[j.id]" @click="runBackup(j)">
+          <span v-if="running[j.id]" class="spin" style="width:13px;height:13px;border-width:2px"></span><span v-else>Jetzt sichern</span>
+        </button>
       </div>
     </div>
   </div>

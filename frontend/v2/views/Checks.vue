@@ -1,13 +1,20 @@
 <script setup>
 import { computed, onMounted, onUnmounted, ref } from 'vue'
-import { get } from '../api'
-import { on } from '../store'
+import { get, post } from '../api'
+import { can, on, toast } from '../store'
 import { ago } from '../../src/utils'
 
 const checks = ref([])
 const problems = ref([])
 const loading = ref(true)
+const running = ref({})
 let off
+
+async function runCheck(c) {
+  running.value = { ...running.value, [c.id]: true }
+  try { await post(`/checks/${c.id}/run`); toast(`„${c.name}“ wird geprüft`, 'success'); setTimeout(load, 1500) }
+  catch {} finally { running.value = { ...running.value, [c.id]: false } }
+}
 
 async function load() {
   try { [checks.value, problems.value] = await Promise.all([get('/checks'), get('/checks/problems')]) }
@@ -72,6 +79,9 @@ function agg(c) {
         <span v-if="c.counts?.warn" class="badge warn">{{ c.counts.warn }} Warnung</span>
         <span v-if="c.counts?.crit" class="badge crit">{{ c.counts.crit }} kritisch</span>
         <span v-if="!c.enabled" class="badge">deaktiviert</span>
+        <button v-if="can('operator') && c.enabled" class="btn sm ghost right" :disabled="running[c.id]" @click="runCheck(c)">
+          <span v-if="running[c.id]" class="spin" style="width:13px;height:13px;border-width:2px"></span><span v-else>Jetzt prüfen</span>
+        </button>
       </div>
     </div>
   </div>
