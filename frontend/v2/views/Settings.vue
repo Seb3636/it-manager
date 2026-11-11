@@ -163,9 +163,9 @@ const sso = computed(() => s.value?.oidc || {})
       <router-link to="/certificates/targets" class="ecard link" style="text-decoration:none">
         <div class="head"><div class="avatar">⇪</div><div class="grow"><div class="name">Verteilziele</div><div class="meta">SFTP, NPM, Sophos, Proxmox, Webhook …</div></div><span class="dim">›</span></div>
       </router-link>
-      <a href="/backups?tab=targets" class="ecard link" style="text-decoration:none">
+      <router-link to="/backups?tab=targets" class="ecard link" style="text-decoration:none">
         <div class="head"><div class="avatar">⛁</div><div class="grow"><div class="name">Backup-Ziele</div><div class="meta">Speicherorte für Sicherungen</div></div><span class="dim">›</span></div>
-      </a>
+      </router-link>
     </div>
   </template>
 </template>
