@@ -30,7 +30,7 @@ onMounted(() => {
   timer = setInterval(() => { loadHost(); loadMetrics() }, 60000)
   off = on('host', d => { if (d.id === id) host.value = { ...host.value, ...d } })
 })
-onUnmounted(() => { clearInterval(timer); off && off() })
+onUnmounted(() => { clearInterval(timer); clearTimeout(runTimer); off && off() })
 
 const snap = computed(() => host.value?.snapshot || {})
 const disks = computed(() => (snap.value.disks || []).filter(d => d.percent != null))
@@ -80,6 +80,46 @@ async function serviceAction(unit, action) {
     else toast(r.stderr || r.stdout || `Fehlgeschlagen (Exit ${r.exit})`, 'error')
   } catch {} finally { setBusy(k, false) }
 }
+
+// ---- compose projects (operator) ----
+const NO_PROJECT = '— ohne Compose —'
+const projects = computed(() => {
+  const g = {}
+  for (const c of containers.value) (g[c.project || NO_PROJECT] ||= []).push(c)
+  // real compose projects first (alphabetical), the loose group always last
+  return Object.entries(g).sort(([a], [b]) =>
+    a === NO_PROJECT ? 1 : b === NO_PROJECT ? -1 : a.localeCompare(b))
+})
+const CMP_VERB = { restart: ['neu starten', 'Neustart läuft'], up: ['hochfahren (up -d)', 'Starte'], down: ['herunterfahren (down)', 'Fahre herunter'] }
+const runModal = ref(null)   // { id, title, loading, status, result }
+async function composeAction(project, action) {
+  const [inf] = CMP_VERB[action] || [action]
+  if (!confirm(`Compose-Projekt „${project}“ wirklich ${inf}?`)) return
+  const k = 'p:' + project
+  setBusy(k, true)
+  try {
+    const r = await post(`/hosts/${id}/docker/compose/${encodeURIComponent(project)}/${action}`)
+    runModal.value = { id: r.run_id, title: `${project} · ${action}`, loading: true, status: 'running', result: null }
+    pollRun(r.run_id)
+  } catch {} finally { setBusy(k, false) }
+}
+let runTimer
+async function pollRun(rid) {
+  if (!runModal.value || runModal.value.id !== rid) return
+  try {
+    const r = await get(`/runs/${rid}`, { silent: true })
+    if (!runModal.value || runModal.value.id !== rid) return
+    const res = Object.values(r.results || {})[0] || null
+    runModal.value = { ...runModal.value, loading: false, status: r.status, result: res }
+    if (r.status === 'running' || r.status === 'queued') {
+      runTimer = setTimeout(() => pollRun(rid), 1500)
+    } else {
+      loadHost()   // container states changed
+      if (r.status === 'success') toast(`Compose „${runModal.value.title}“ fertig`, 'success')
+    }
+  } catch { runTimer = setTimeout(() => pollRun(rid), 2500) }
+}
+function closeRun() { clearTimeout(runTimer); runModal.value = null }
 
 // ---- web terminal (operator) ----
 const termOpen = ref(false)
@@ -185,19 +225,29 @@ const svcDot = s => s.active === 'active' ? 'ok' : s.active === 'failed' ? 'crit
         </div>
       </div>
 
-      <!-- containers -->
+      <!-- containers, grouped by compose project -->
       <div v-if="containers.length" class="card">
         <h3 style="margin:0 0 8px;font-size:16px">Container ({{ containers.length }})</h3>
-        <div class="list">
-          <div v-for="c in containers" :key="c.id || c.name" class="list-row" style="padding:9px 2px">
-            <span class="dot" :class="c.state === 'running' ? (c.health === 'unhealthy' ? 'warn' : 'ok') : 'crit'"></span>
-            <div class="grow" style="min-width:0"><div class="ellipsis">{{ c.name }}</div><div class="meta muted ellipsis mono">{{ c.image }}</div></div>
-            <span v-if="!can('operator')" class="muted small nowrap">{{ c.state }}</span>
-            <div v-else class="row nowrap" style="gap:3px">
-              <button v-if="c.state !== 'running'" class="icon-btn sm" title="Starten" :disabled="busy['c:'+c.name]" @click="containerAction(c, 'start')">▶</button>
-              <button v-if="c.state === 'running'" class="icon-btn sm" title="Neu starten" :disabled="busy['c:'+c.name]" @click="containerAction(c, 'restart')">⟳</button>
-              <button v-if="c.state === 'running'" class="icon-btn sm" title="Stoppen" :disabled="busy['c:'+c.name]" @click="containerAction(c, 'stop')">■</button>
-              <button class="icon-btn sm" title="Logs anzeigen" @click="showLogs(c)">▤</button>
+        <div v-for="[p, list] in projects" :key="p" class="cmp-group">
+          <div class="cmp-head">
+            <span class="cmp-name ellipsis">{{ p === NO_PROJECT ? p : '⬡ ' + p }}</span>
+            <div v-if="can('operator') && p !== NO_PROJECT" class="row nowrap" style="gap:4px">
+              <button class="btn sm ghost" :disabled="busy['p:'+p]" @click="composeAction(p, 'restart')">Neustart</button>
+              <button class="btn sm ghost" :disabled="busy['p:'+p]" @click="composeAction(p, 'up')">Up</button>
+              <button class="btn sm ghost danger" :disabled="busy['p:'+p]" @click="composeAction(p, 'down')">Down</button>
+            </div>
+          </div>
+          <div class="list">
+            <div v-for="c in list" :key="c.id || c.name" class="list-row" style="padding:9px 2px">
+              <span class="dot" :class="c.state === 'running' ? (c.health === 'unhealthy' ? 'warn' : 'ok') : 'crit'"></span>
+              <div class="grow" style="min-width:0"><div class="ellipsis">{{ c.name }}</div><div class="meta muted ellipsis mono">{{ c.image }}</div></div>
+              <span v-if="!can('operator')" class="muted small nowrap">{{ c.state }}</span>
+              <div v-else class="row nowrap" style="gap:3px">
+                <button v-if="c.state !== 'running'" class="icon-btn sm" title="Starten" :disabled="busy['c:'+c.name]" @click="containerAction(c, 'start')">▶</button>
+                <button v-if="c.state === 'running'" class="icon-btn sm" title="Neu starten" :disabled="busy['c:'+c.name]" @click="containerAction(c, 'restart')">⟳</button>
+                <button v-if="c.state === 'running'" class="icon-btn sm" title="Stoppen" :disabled="busy['c:'+c.name]" @click="containerAction(c, 'stop')">■</button>
+                <button class="icon-btn sm" title="Logs anzeigen" @click="showLogs(c)">▤</button>
+              </div>
             </div>
           </div>
         </div>
@@ -270,5 +320,23 @@ const svcDot = s => s.active === 'active' ? 'ok' : s.active === 'failed' ? 'crit
     </Modal>
 
     <Terminal v-if="termOpen" :host-id="id" :host-name="host.name" @close="termOpen = false" />
+
+    <Modal v-if="runModal" :title="`Compose · ${runModal.title}`" @close="closeRun">
+      <div class="row" style="gap:10px">
+        <span v-if="runModal.status === 'running' || runModal.status === 'queued'" class="spin"></span>
+        <span class="dot" :class="runModal.status === 'success' ? 'ok' : (runModal.status === 'running' || runModal.status === 'queued') ? '' : 'crit'"></span>
+        <strong>{{ runModal.status === 'success' ? 'Fertig' : runModal.status === 'running' ? 'Läuft …' : runModal.status === 'queued' ? 'In Warteschlange …' : 'Fehlgeschlagen' }}</strong>
+        <span v-if="runModal.result?.progress?.phase" class="muted small">· {{ runModal.result.progress.phase }}</span>
+      </div>
+      <pre v-if="runModal.result?.stdout" class="code-block" style="max-height:52vh;white-space:pre-wrap">{{ runModal.result.stdout }}</pre>
+      <div v-else-if="runModal.loading" class="muted small">Starte Compose-Befehl …</div>
+    </Modal>
   </template>
 </template>
+
+<style scoped>
+.cmp-group + .cmp-group { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--border); }
+.cmp-head { display: flex; align-items: center; gap: 10px; margin: 2px 2px 4px; }
+.cmp-name { flex: 1; min-width: 0; font-weight: 600; font-size: 13px; color: var(--muted); letter-spacing: .02em; }
+.btn.danger { color: var(--crit); }
+</style>
