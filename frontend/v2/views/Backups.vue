@@ -7,7 +7,7 @@ const jobs = ref([])
 const loading = ref(true)
 
 async function load() {
-  try { jobs.value = await get('/backups/jobs') } finally { loading.value = false }
+  try { jobs.value = await get('/backup/jobs') } finally { loading.value = false }
 }
 onMounted(load)
 
