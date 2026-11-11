@@ -1,8 +1,8 @@
 <script setup>
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { get } from '../api'
-import { on } from '../store'
+import { get, post, put } from '../api'
+import { can, on, toast } from '../store'
 import { ago, duration, kindIcon, rate, speed } from '../../src/utils'
 import MetricChart from '../../src/components/MetricChart.vue'
 
@@ -19,6 +19,28 @@ let timer, off
 async function loadDev() { try { dev.value = await get(`/network/devices/${id}`) } finally { loading.value = false } }
 async function loadMetrics() { try { metrics.value = await get(`/network/devices/${id}/metrics?hours=${hours.value}`) } catch { metrics.value = [] } }
 function setRange(h) { hours.value = h; loadMetrics() }
+
+// ---- live actions (operator) ----
+const busy = ref({})
+async function pollNow() {
+  busy.value = { ...busy.value, poll: true }
+  try {
+    const d = await post(`/network/devices/${id}/poll`)   // single on-demand poll; returns the fresh device
+    if (d?.id) dev.value = d
+    loadMetrics()
+    toast('Gerät abgefragt', 'success')
+  } catch {} finally { busy.value = { ...busy.value, poll: false } }
+}
+async function togglePause() {
+  const next = !dev.value.paused
+  if (next && !confirm(`Überwachung von „${dev.value.name}“ pausieren? Es werden keine Abfragen mehr durchgeführt, bis du fortsetzt.`)) return
+  busy.value = { ...busy.value, pause: true }
+  try {
+    await put(`/network/devices/${id}/pause`, { paused: next })
+    dev.value = { ...dev.value, paused: next }
+    toast(next ? 'Überwachung pausiert' : 'Überwachung fortgesetzt', 'success')
+  } catch {} finally { busy.value = { ...busy.value, pause: false } }
+}
 
 onMounted(() => {
   loadDev(); loadMetrics()
@@ -58,6 +80,12 @@ const hasUps = computed(() => metrics.value.some(m => m.ups_charge != null))
       </span>
       <div class="right row wrap" style="gap:6px">
         <span v-if="dev.uptime" class="badge">⏱ {{ duration(dev.uptime) }}</span>
+        <button v-if="can('operator')" class="btn sm ghost" :disabled="busy.poll" @click="pollNow">
+          <span v-if="busy.poll" class="spin" style="width:14px;height:14px;border-width:2px"></span><span v-else>↻ Jetzt abfragen</span>
+        </button>
+        <button v-if="can('operator')" class="btn sm ghost" :disabled="busy.pause" @click="togglePause">
+          {{ dev.paused ? '▶ Fortsetzen' : '⏸ Pausieren' }}
+        </button>
         <a :href="`/network/${id}`" class="btn sm ghost">klassische Ansicht →</a>
       </div>
     </div>
