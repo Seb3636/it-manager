@@ -14,15 +14,15 @@ const testTo = ref('')
 const smtpBusy = ref(false)
 
 async function load() {
-  try {
-    const tasks = [get('/mail/routes'), get('/alert-kinds')]
-    if (can('admin')) tasks.push(get('/mail/smtp'))
-    if (can('operator')) tasks.push(get('/mail/log?limit=100'))
-    const [r, k, ...rest] = await Promise.all(tasks)
-    routes.value = r; kinds.value = k
-    if (can('admin')) smtp.value = rest.shift()
-    if (can('operator')) log.value = rest.shift() || []
-  } finally { loading.value = false }
+  // each section loads independently – one failing endpoint must never blank the whole page
+  const jobs = [
+    get('/mail/routes').then(r => { routes.value = r }).catch(() => {}),
+    get('/alert-kinds', { silent: true }).then(k => { kinds.value = k }).catch(() => {}),
+  ]
+  if (can('admin')) jobs.push(get('/mail/smtp', { silent: true }).then(s => { smtp.value = s }).catch(() => {}))
+  if (can('operator')) jobs.push(get('/mail/log?limit=100', { silent: true }).then(l => { log.value = l || [] }).catch(() => {}))
+  await Promise.allSettled(jobs)
+  loading.value = false
 }
 onMounted(load)
 
@@ -52,6 +52,8 @@ async function testSmtp() {
   catch {} finally { smtpBusy.value = false }
 }
 const logCls = s => s === 'sent' || s === 'ok' ? 'ok' : s === 'failed' || s === 'error' ? 'crit' : ''
+// recipients can arrive as an array (routes) or a comma-separated string (log) – render both safely
+const recips = r => Array.isArray(r) ? r.join(', ') : (r || '')
 </script>
 
 <template>
@@ -88,7 +90,7 @@ const logCls = s => s === 'sent' || s === 'ok' ? 'ok' : s === 'failed' || s === 
           <div class="avatar">✉</div>
           <div class="grow" style="min-width:0">
             <div class="name ellipsis">{{ r.name }}</div>
-            <div class="meta ellipsis">{{ (r.recipients || []).join(', ') || (r.channel_ids?.length ? r.channel_ids.length + ' Kanal/Kanäle' : 'keine Empfänger') }}</div>
+            <div class="meta ellipsis">{{ recips(r.recipients) || (r.channel_ids?.length ? r.channel_ids.length + ' Kanal/Kanäle' : 'keine Empfänger') }}</div>
           </div>
           <span class="badge" :class="SEV[r.min_severity]?.[0]">{{ SEV[r.min_severity]?.[1] || r.min_severity }}</span>
         </div>
@@ -117,7 +119,7 @@ const logCls = s => s === 'sent' || s === 'ok' ? 'ok' : s === 'failed' || s === 
             <span class="dot" :class="logCls(x.status)"></span>
             <div class="grow">
               <div class="ellipsis">{{ x.subject }}</div>
-              <div class="meta muted ellipsis">{{ x.route || x.channel }} · {{ (x.recipients || []).join(', ') }}<template v-if="x.error"> · {{ x.error }}</template></div>
+              <div class="meta muted ellipsis">{{ x.route || x.channel }} · {{ recips(x.recipients) }}<template v-if="x.error"> · {{ x.error }}</template></div>
             </div>
             <span class="muted small nowrap">{{ dt(x.ts) }}</span>
           </div>

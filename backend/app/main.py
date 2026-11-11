@@ -191,10 +191,14 @@ if STATIC_DIR.exists():
         f = STATIC_DIR / path
         if path and f.is_file() and STATIC_DIR in f.resolve().parents:
             return FileResponse(f)
+        # SPA shell must always revalidate so a redeploy's new chunk hashes are picked up
+        # (a stale cached index.html would reference chunks that no longer exist -> blank page).
+        # Hashed assets under /assets stay cacheable via their ETag.
+        no_cache = {"Cache-Control": "no-cache"}
         # second UI: its own SPA under /v2 (shared API & login cookie, completely separate interface)
         if (path == "v2" or path.startswith("v2/")) and (STATIC_DIR / "v2" / "index.html").is_file():
-            return HTMLResponse(render_index("v2"))
-        return HTMLResponse(render_index())
+            return HTMLResponse(render_index("v2"), headers=no_cache)
+        return HTMLResponse(render_index(), headers=no_cache)
 
     def render_index(sub: str = "") -> str:
         """Inject branding (title, favicon, accent) server-side so the first paint is already branded."""
