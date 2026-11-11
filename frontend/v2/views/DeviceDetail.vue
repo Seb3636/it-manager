@@ -94,6 +94,10 @@ async function fritzAction(action, params = {}, confirmText = null) {
 }
 
 const ups = computed(() => dev.value?.ups)
+// ---- UPS detail (read-only, full snapshot) ----
+const uSnap = computed(() => dev.value?.snapshot?.ups || null)
+const uFmt = (v, unit, d = 0) => v == null ? '–' : `${Number(v).toLocaleString('de-DE', { maximumFractionDigits: d })} ${unit}`
+const uRuntime = m => m == null ? '–' : m >= 60 ? `${Math.floor(m / 60)} h ${Math.round(m % 60)} min` : `${Math.round(m)} min`
 const hasRtt = computed(() => metrics.value.some(m => m.rtt != null))
 const hasThroughput = computed(() => metrics.value.some(m => m.in_rate != null))
 const hasCpu = computed(() => metrics.value.some(m => m.cpu != null))
@@ -215,6 +219,56 @@ const hasUps = computed(() => metrics.value.some(m => m.ups_charge != null))
       </template>
 
       <div class="meta muted" style="margin-top:12px">Neustart und FRITZ!OS-Update sind hier bewusst nicht enthalten – bei Bedarf über die klassische Ansicht.</div>
+    </div>
+
+    <!-- USV: Stromausfall / Hinweise -->
+    <div v-if="uSnap && (uSnap.on_battery || (uSnap.problems || []).length)" class="card" style="margin-bottom:18px"
+      :style="{ borderColor: uSnap.on_battery ? 'var(--crit)' : 'var(--warn)' }">
+      <div class="row">
+        <span class="dot" :class="uSnap.on_battery ? 'crit' : 'warn'"></span>
+        <strong>{{ uSnap.on_battery ? '⚡ Stromausfall – die USV versorgt aus der Batterie' : 'Hinweise zur USV' }}</strong>
+        <span v-if="uSnap.on_battery && uSnap.on_battery_min != null" class="muted">· seit {{ uRuntime(uSnap.on_battery_min) }}</span>
+      </div>
+      <ul v-if="(uSnap.problems || []).length" style="margin:8px 0 0;padding-left:20px">
+        <li v-for="p in uSnap.problems" :key="p" class="small">{{ p }}</li>
+      </ul>
+    </div>
+
+    <!-- USV-Details (read-only) -->
+    <div v-if="dev.integration === 'ups' && uSnap" class="card" style="margin-bottom:18px">
+      <h3 style="margin:0 0 10px;font-size:16px">USV-Details</h3>
+      <div class="grid" style="grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap:18px">
+        <div>
+          <div class="section-title" style="margin:0 2px 4px">Batterie &amp; Ausgang</div>
+          <div class="list">
+            <div class="list-row" style="padding:7px 2px"><div class="grow dim">Batteriezustand</div>
+              <span class="right row nowrap" style="gap:4px">
+                <span class="badge" :class="uSnap.battery_low ? 'crit' : 'ok'">{{ uSnap.battery_state || '–' }}</span>
+                <span v-if="uSnap.battery_replace" class="badge crit">Austausch nötig</span>
+              </span></div>
+            <div v-if="uSnap.battery_v != null" class="list-row" style="padding:7px 2px"><div class="grow dim">Batteriespannung</div><span>{{ uFmt(uSnap.battery_v, 'V', 1) }}</span></div>
+            <div v-if="uSnap.battery_temp != null" class="list-row" style="padding:7px 2px"><div class="grow dim">Batterietemperatur</div><span>{{ uFmt(uSnap.battery_temp, '°C') }}</span></div>
+            <div class="list-row" style="padding:7px 2px"><div class="grow dim">Selbsttest</div>
+              <span class="right"><span v-if="uSnap.test_result" class="badge" :class="uSnap.test_failed ? 'crit' : ''">{{ uSnap.test_result }}</span><span v-else>–</span><span v-if="uSnap.test_date" class="muted small"> · {{ uSnap.test_date }}</span></span></div>
+            <div class="list-row" style="padding:7px 2px"><div class="grow dim">Ausgang</div><span class="right ellipsis small">{{ uSnap.output_state }} · {{ uFmt(uSnap.output_v, 'V') }} · {{ uFmt(uSnap.output_freq, 'Hz', 1) }}<template v-if="uSnap.output_a != null"> · {{ uFmt(uSnap.output_a, 'A', 1) }}</template></span></div>
+            <div v-if="uSnap.alarms != null" class="list-row" style="padding:7px 2px"><div class="grow dim">Aktive Alarme</div><span>{{ uSnap.alarms }}</span></div>
+            <div v-if="uSnap.input_events != null" class="list-row" style="padding:7px 2px"><div class="grow dim">Netzereignisse</div><span>{{ uSnap.input_events }}</span></div>
+          </div>
+        </div>
+        <div>
+          <div class="section-title" style="margin:0 2px 4px">Gerät</div>
+          <div class="list">
+            <div class="list-row" style="padding:7px 2px"><div class="grow dim">Hersteller / Modell</div><span class="right ellipsis small">{{ [uSnap.manufacturer, uSnap.model].filter(Boolean).join(' ') || '–' }}</span></div>
+            <div v-if="uSnap.firmware" class="list-row" style="padding:7px 2px"><div class="grow dim">Firmware</div><span class="mono small">{{ uSnap.firmware }}<template v-if="uSnap.agent"> · Karte {{ uSnap.agent }}</template></span></div>
+            <div v-if="uSnap.serial" class="list-row" style="padding:7px 2px"><div class="grow dim">Seriennummer</div><span class="mono small">{{ uSnap.serial }}</span></div>
+            <div v-if="uSnap.rated_va" class="list-row" style="padding:7px 2px"><div class="grow dim">Nennleistung</div><span>{{ uFmt(uSnap.rated_va, 'VA') }}<template v-if="uSnap.rated_w"> / {{ uFmt(uSnap.rated_w, 'W') }}</template></span></div>
+            <div v-if="uSnap.location" class="list-row" style="padding:7px 2px"><div class="grow dim">Standort</div><span class="right ellipsis small">{{ uSnap.location }}</span></div>
+            <div v-if="uSnap.sys_descr" class="list-row" style="padding:7px 2px"><div class="grow dim">Netzwerkkarte</div><span class="right ellipsis small">{{ uSnap.sys_descr }}</span></div>
+            <div v-if="uSnap.mib" class="list-row" style="padding:7px 2px"><div class="grow dim">MIB</div><span class="small">{{ uSnap.mib }}</span></div>
+          </div>
+        </div>
+      </div>
+      <div class="meta muted" style="margin-top:10px">Nur lesend über SNMP. Steuerung (z. B. Selbsttest auslösen) bleibt der klassischen Ansicht vorbehalten.</div>
     </div>
 
     <!-- KPI tiles (adaptive) -->
