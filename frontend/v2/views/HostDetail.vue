@@ -6,6 +6,7 @@ import { can, on, toast } from '../store'
 import { ago, bytes, duration, level, rate } from '../../src/utils'
 import MetricChart from '../../src/components/MetricChart.vue'
 import Modal from '../components/Modal.vue'
+import Terminal from '../components/Terminal.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -80,6 +81,9 @@ async function serviceAction(unit, action) {
   } catch {} finally { setBusy(k, false) }
 }
 
+// ---- web terminal (operator) ----
+const termOpen = ref(false)
+
 // ---- full services browser (operator) ----
 const svc = ref(null)   // { open, loading, list, q }
 async function openServices() { svc.value = { open: true, loading: true, list: [], q: '' }; loadServices() }
@@ -115,6 +119,7 @@ const svcDot = s => s.active === 'active' ? 'ok' : s.active === 'failed' ? 'crit
         <span v-if="host.uptime" class="badge">⏱ {{ duration(host.uptime) }}</span>
         <span v-if="host.agent_connected" class="badge ok">Agent</span>
         <button v-if="can('operator') && host.status === 'online'" class="btn sm ghost" @click="openServices">⚙ Dienste</button>
+        <button v-if="can('operator') && host.status === 'online'" class="btn sm ghost" @click="termOpen = true">▸_ Terminal</button>
         <a :href="`/hosts/${id}`" class="btn sm ghost">klassische Ansicht →</a>
       </div>
     </div>
@@ -263,5 +268,7 @@ const svcDot = s => s.active === 'active' ? 'ok' : s.active === 'failed' ? 'crit
         </div>
       </template>
     </Modal>
+
+    <Terminal v-if="termOpen" :host-id="id" :host-name="host.name" @close="termOpen = false" />
   </template>
 </template>
