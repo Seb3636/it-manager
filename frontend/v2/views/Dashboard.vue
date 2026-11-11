@@ -145,7 +145,7 @@ const sortedAlerts = computed(() => [...alerts.value].sort((a, b) => (sevRank[a.
         </div>
         <div v-if="!activity.length" class="empty"><div class="big">☰</div>Noch keine Ausführungen</div>
         <div v-else class="list">
-          <div v-for="r in activity" :key="r.id" class="list-row link" @click="router.push('/runs')">
+          <div v-for="r in activity" :key="r.id" class="list-row link" @click="router.push('/runs/' + r.id)">
             <span class="dot" :class="(RUN_STATUS[r.status] || [''])[0]"></span>
             <div class="grow" style="min-width:0">
               <div class="ellipsis"><strong>{{ r.title }}</strong></div>
