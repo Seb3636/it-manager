@@ -100,7 +100,7 @@ async function composeAction(project, action) {
   setBusy(k, true)
   try {
     const r = await post(`/hosts/${id}/docker/compose/${encodeURIComponent(project)}/${action}`)
-    runModal.value = { id: r.run_id, title: `${project} · ${action}`, loading: true, status: 'running', result: null }
+    runModal.value = { id: r.run_id, title: `${project} · ${action}`, kind: 'Compose', loading: true, status: 'running', result: null }
     pollRun(r.run_id)
   } catch {} finally { setBusy(k, false) }
 }
@@ -121,6 +121,29 @@ async function pollRun(rid) {
   } catch { runTimer = setTimeout(() => pollRun(rid), 2500) }
 }
 function closeRun() { clearTimeout(runTimer); runModal.value = null }
+
+// ---- quick action: run a saved script on this host (operator) ----
+const scriptPicker = ref(null)   // { loading, list, q }
+async function openScripts() {
+  scriptPicker.value = { loading: true, list: [], q: '' }
+  try { const list = await get('/scripts'); scriptPicker.value = { loading: false, list, q: '' } }
+  catch { scriptPicker.value = null }
+}
+const scriptsFiltered = computed(() => {
+  if (!scriptPicker.value) return []
+  const t = (scriptPicker.value.q || '').toLowerCase().trim()
+  return t ? scriptPicker.value.list.filter(s => `${s.name} ${s.description || ''}`.toLowerCase().includes(t)) : scriptPicker.value.list
+})
+async function runScript(s) {
+  if (!confirm(`Skript „${s.name}“ auf „${host.value.name}“ ausführen?${s.sudo ? '\n\nLäuft mit erhöhten Rechten (sudo).' : ''}`)) return
+  setBusy('script', true)
+  try {
+    const r = await post(`/scripts/${s.id}/run`, { host_ids: [id] })
+    scriptPicker.value = null
+    runModal.value = { id: r.run_id, title: `${s.name} @ ${host.value.name}`, kind: 'Skript', loading: true, status: 'running', result: null }
+    pollRun(r.run_id)
+  } catch {} finally { setBusy('script', false) }
+}
 
 // ---- web terminal (operator) ----
 const termOpen = ref(false)
@@ -167,6 +190,7 @@ const svcDot = s => s.active === 'active' ? 'ok' : s.active === 'failed' ? 'crit
       <div class="right row wrap" style="gap:6px">
         <span v-if="host.uptime" class="badge">⏱ {{ duration(host.uptime) }}</span>
         <span v-if="host.agent_connected" class="badge ok">Agent</span>
+        <button v-if="can('operator') && host.status === 'online'" class="btn sm ghost" @click="openScripts">▷ Skript</button>
         <button v-if="can('operator') && host.status === 'online'" class="btn sm ghost" @click="openServices">⚙ Dienste</button>
         <button v-if="can('operator') && host.status === 'online'" class="btn sm ghost" @click="termOpen = true">▸_ Terminal</button>
         <button v-if="can('admin') && host.status === 'online' && (host.desktop?.enabled || host.desktop?.assist)" class="btn sm ghost" @click="openDesktop">🖥 Bildschirm</button>
@@ -329,11 +353,32 @@ const svcDot = s => s.active === 'active' ? 'ok' : s.active === 'failed' ? 'crit
       </template>
     </Modal>
 
+    <Modal v-if="scriptPicker" title="Skript ausführen" @close="scriptPicker = null">
+      <div class="muted small" style="margin:0 2px 8px">Läuft auf <strong>{{ host.name }}</strong></div>
+      <div class="search" style="max-width:none"><input v-model="scriptPicker.q" placeholder="Skript suchen …" /></div>
+      <div v-if="scriptPicker.loading" class="row" style="justify-content:center;padding:34px"><span class="spin"></span></div>
+      <template v-else>
+        <div class="list" style="max-height:52vh;overflow:auto">
+          <div v-for="s in scriptsFiltered" :key="s.id" class="list-row link" style="padding:9px 2px" @click="runScript(s)">
+            <span style="font-size:15px">▷</span>
+            <div class="grow" style="min-width:0">
+              <div class="ellipsis"><strong>{{ s.name }}</strong>
+                <span class="badge" style="margin-left:6px">{{ s.interpreter }}</span>
+                <span v-if="s.sudo" class="badge warn" style="margin-left:4px">sudo</span></div>
+              <div v-if="s.description" class="meta muted ellipsis">{{ s.description }}</div>
+            </div>
+            <button class="btn sm ghost nowrap" :disabled="busy.script" @click.stop="runScript(s)">Ausführen</button>
+          </div>
+          <div v-if="!scriptsFiltered.length" class="empty" style="padding:30px">Keine Skripte{{ scriptPicker.q ? ' gefunden' : ' angelegt' }}</div>
+        </div>
+      </template>
+    </Modal>
+
     <Terminal v-if="termOpen" :host-id="id" :host-name="host.name" @close="termOpen = false" />
 
     <RemoteDesktop v-if="deskOpen && deskCfg" :host="host" :cfg="deskCfg" @close="deskOpen = false" />
 
-    <Modal v-if="runModal" :title="`Compose · ${runModal.title}`" @close="closeRun">
+    <Modal v-if="runModal" :title="`${runModal.kind || 'Lauf'} · ${runModal.title}`" @close="closeRun">
       <div class="row" style="gap:10px">
         <span v-if="runModal.status === 'running' || runModal.status === 'queued'" class="spin"></span>
         <span class="dot" :class="runModal.status === 'success' ? 'ok' : (runModal.status === 'running' || runModal.status === 'queued') ? '' : 'crit'"></span>
