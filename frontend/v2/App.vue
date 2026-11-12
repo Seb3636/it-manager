@@ -19,6 +19,7 @@ const NAV = [
   { sep: true },
   { to: '/hosts', ico: '▤', label: 'Hosts' },
   { to: '/network', ico: '⇄', label: 'Netzwerkgeräte' },
+  { to: '/webproxy', ico: '◱', label: 'Virtueller Browser', role: 'operator', module: 'network' },
   { to: '/certificates', ico: '⛨', label: 'Zertifikate' },
   { sep: true },
   { to: '/alerts', ico: '⚠', label: 'Alarme' },
@@ -26,6 +27,7 @@ const NAV = [
   { to: '/webscan', ico: '🛡', label: 'Web-Sicherheit', role: 'operator' },
   { to: '/breachwatch', ico: '🔓', label: 'Datenleck-Überwachung', role: 'operator' },
   { to: '/notifications', ico: '✉', label: 'Benachrichtigungen' },
+  { to: '/messages', ico: '❏', label: 'Mitteilungen', role: 'operator' },
   { sep: true },
   { to: '/scripts', ico: '❯', label: 'Skripte' },
   { to: '/jobs', ico: '◷', label: 'Zeitpläne' },
@@ -37,7 +39,8 @@ const NAV = [
   { to: '/audit', ico: '✎', label: 'Audit-Log', role: 'admin' },
 ]
 const nav = computed(() => {
-  const items = NAV.filter(n => n.sep || !n.role || can(n.role))
+  const hidden = branding.hidden_modules || []
+  const items = NAV.filter(n => n.sep || ((!n.role || can(n.role)) && (!n.module || !hidden.includes(n.module))))
   // drop leading/trailing/duplicate separators left by hidden items
   return items.filter((n, i) => !n.sep || (items[i - 1] && !items[i - 1].sep && items[i + 1] && !items[i + 1].sep))
 })

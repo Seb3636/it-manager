@@ -2,6 +2,7 @@ import { createRouter, createWebHistory } from 'vue-router'
 
 const routes = [
   { path: '/login', component: () => import('./views/Login.vue'), meta: { public: true } },
+  { path: '/reset-password', component: () => import('./views/ResetPassword.vue'), meta: { public: true } },
   { path: '/', component: () => import('./views/Dashboard.vue'), meta: { title: 'Übersicht' } },
   { path: '/customers', component: () => import('./views/Customers.vue'), meta: { title: 'Kunden' } },
   { path: '/documents', component: () => import('./views/Documents.vue'), meta: { title: 'Dokumente' } },
@@ -12,6 +13,7 @@ const routes = [
   { path: '/terminal/:id', component: () => import('./views/TerminalWindow.vue'), meta: { title: 'Terminal', bare: true } },
   { path: '/screen/:id', component: () => import('./views/DesktopWindow.vue'), meta: { title: 'Bildschirm', bare: true } },
   { path: '/network', component: () => import('./views/Network.vue'), meta: { title: 'Netzwerk' } },
+  { path: '/webproxy', component: () => import('./views/VirtualBrowser.vue'), meta: { title: 'Virtueller Browser' } },
   { path: '/network/:id', component: () => import('./views/DeviceDetail.vue'), meta: { title: 'Netzwerkgerät' } },
   { path: '/certificates', component: () => import('./views/Certificates.vue'), meta: { title: 'Zertifikate' } },
   { path: '/certificates/dns', component: () => import('./views/DnsProviders.vue'), meta: { title: 'DNS-Provider' } },
@@ -22,6 +24,7 @@ const routes = [
   { path: '/webscan', component: () => import('./views/WebScan.vue'), meta: { title: 'Web-Sicherheit' } },
   { path: '/breachwatch', component: () => import('./views/BreachWatch.vue'), meta: { title: 'Datenleck-Überwachung' } },
   { path: '/notifications', component: () => import('./views/Notifications.vue'), meta: { title: 'Benachrichtigungen' } },
+  { path: '/messages', component: () => import('./views/Messages.vue'), meta: { title: 'Mitteilungen' } },
   { path: '/scripts', component: () => import('./views/Scripts.vue'), meta: { title: 'Skripte' } },
   { path: '/jobs', component: () => import('./views/Jobs.vue'), meta: { title: 'Zeitpläne' } },
   { path: '/runs', component: () => import('./views/Runs.vue'), meta: { title: 'Ausführungen' } },
