@@ -325,6 +325,13 @@ input:focus, select:focus { border-color: var(--accent); }
   .topbar .spacer { display: none; }
   .topbar > :first-child { flex: 1 1 100%; }      /* title block on its own line */
   .topbar select { flex: 1 1 auto; min-width: 0 !important; width: auto; }
+  /* primary list/card titles wrap fully instead of being cut off on narrow screens;
+     secondary meta lines (urls, dates, fingerprints: .meta/.small/.right/.mono) keep truncating */
+  .ecard .name, .list .name,
+  .content .ellipsis:has(> strong),
+  .content .grow > .ellipsis:not(.meta):not(.small):not(.right):not(.mono) {
+    white-space: normal; overflow: visible; text-overflow: clip; overflow-wrap: break-word;
+  }
 }
 
 /* ----------------------------------------------------------------- a11y & polish */
