@@ -204,9 +204,10 @@ button { font-family: inherit; }
 .icon-btn.sm { width: 30px; height: 30px; border-radius: 9px; font-size: 13px; }
 .icon-btn:disabled, .btn:disabled { opacity: .5; cursor: default; }
 
-input, select { font-family: inherit; font-size: 14px; color: var(--text); background: var(--surface-solid);
+input, select, textarea { font-family: inherit; font-size: 14px; color: var(--text); background: var(--surface-solid);
   border: 1px solid var(--border-strong); border-radius: 11px; padding: 10px 13px; outline: none; transition: border-color .14s ease; width: 100%; }
-input:focus, select:focus { border-color: var(--accent); }
+textarea { resize: vertical; }
+input:focus, select:focus, textarea:focus { border-color: var(--accent); }
 .field { display: flex; flex-direction: column; gap: 6px; }
 .field > span { font-size: 13px; color: var(--text-dim); font-weight: 600; }
 
@@ -225,7 +226,13 @@ input:focus, select:focus { border-color: var(--accent); }
 .list-row.link { cursor: pointer; border-radius: 10px; transition: background .12s ease; }
 .list-row.link:hover { background: var(--surface-2); }
 .list-row .grow { flex: 1; min-width: 0; }
-.ellipsis { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* key/value label: keep its natural width (grow to push the value right, but never
+   collapse to 0), so a long ellipsis value shrinks and truncates instead of the
+   label text spilling over it (fingerprint, OS, alarm types …) */
+.list-row .grow.dim { flex: 1 0 auto; }
+/* min-width:0 lets an ellipsis element shrink inside a flex row so it truncates
+   instead of overflowing and overlapping the neighbouring label (e.g. fingerprint, OS, alarm types) */
+.ellipsis { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .muted { color: var(--muted); }
 .dim { color: var(--text-dim); }
 .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
@@ -345,7 +352,7 @@ input:focus, select:focus { border-color: var(--accent); }
 .search-trigger:focus-visible, a:focus-visible {
   outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 10px;
 }
-input:focus-visible, select:focus-visible { outline: 2px solid color-mix(in srgb, var(--accent) 45%, transparent); outline-offset: 1px; }
+input:focus-visible, select:focus-visible, textarea:focus-visible { outline: 2px solid color-mix(in srgb, var(--accent) 45%, transparent); outline-offset: 1px; }
 /* respect reduced-motion preference */
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .001ms !important; animation-iteration-count: 1 !important; transition-duration: .001ms !important; scroll-behavior: auto !important; }

@@ -3,7 +3,7 @@ import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { get, post } from '../api'
 import { can, on, toast } from '../store'
-import { ago, bytes, duration, level, rate } from '../../src/utils'
+import { ago, bytes, dt, duration, fmtValue, level, rate } from '../../src/utils'
 import MetricChart from '../../src/components/MetricChart.vue'
 import Modal from '../components/Modal.vue'
 import Terminal from '../components/Terminal.vue'
@@ -27,11 +27,34 @@ async function loadMetrics() {
 function setRange(h) { hours.value = h; loadMetrics() }
 
 onMounted(() => {
-  loadHost(); loadMetrics()
+  loadHost(); loadMetrics(); loadChecks()
   timer = setInterval(() => { loadHost(); loadMetrics() }, 60000)
   off = on('host', d => { if (d.id === id) host.value = { ...host.value, ...d } })
+  offCheck = on('check', () => { loadChecks(); if (checkOpen.value) reloadOpen() })
 })
-onUnmounted(() => { clearInterval(timer); clearTimeout(runTimer); off && off() })
+onUnmounted(() => { clearInterval(timer); clearTimeout(runTimer); off && off(); offCheck && offCheck() })
+
+// ---- custom checks ----
+const checkRows = ref([])
+const checkOpen = ref(null)
+const checkHist = ref([])
+const checkEvents = ref([])
+const checkHours = ref(24)
+let offCheck
+const CHECK_STATUS = { ok: 'OK', warn: 'Warnung', crit: 'Kritisch', unknown: 'Unbekannt', pending: 'ausstehend' }
+async function loadChecks() { checkRows.value = await get(`/hosts/${id}/checks`, { silent: true }).catch(() => []) }
+async function runChecks() {
+  setBusy('checks', true)
+  try { checkRows.value = await post(`/hosts/${id}/checks/run`) } catch {} finally { setBusy('checks', false) }
+}
+async function loadHist() { checkHist.value = await get(`/hosts/${id}/checks/${checkOpen.value}/history?hours=${checkHours.value}`).catch(() => []) }
+async function loadEvents() { checkEvents.value = await get(`/hosts/${id}/checks/${checkOpen.value}/events`).catch(() => []) }
+function reloadOpen() { const r = checkRows.value.find(x => x.check_id === checkOpen.value); r?.type === 'trigger' ? loadEvents() : loadHist() }
+function toggleHist(r) { checkOpen.value = checkOpen.value === r.check_id ? null : r.check_id; if (checkOpen.value) reloadOpen() }
+function setCheckHours(h) { checkHours.value = h; if (checkOpen.value) loadHist() }
+const checkCounts = computed(() => checkRows.value.reduce((a, r) => ({ ...a, [r.status]: (a[r.status] || 0) + 1 }), {}))
+const histUptime = computed(() => checkHist.value.length ? Math.round(checkHist.value.filter(h => h.status === 'ok').length / checkHist.value.length * 1000) / 10 : null)
+const checkDot = s => (['ok', 'warn', 'crit'].includes(s) ? s : '')
 
 const snap = computed(() => host.value?.snapshot || {})
 const disks = computed(() => (snap.value.disks || []).filter(d => d.percent != null))
@@ -333,6 +356,60 @@ const svcDot = s => s.active === 'active' ? 'ok' : s.active === 'failed' ? 'crit
           <div v-if="snap.serial" class="list-row" style="padding:7px 2px"><div class="grow dim">Seriennr.</div><span class="mono small">{{ snap.serial }}</span></div>
           <div v-if="host.agent_version" class="list-row" style="padding:7px 2px"><div class="grow dim">Agent</div><span class="mono small">v{{ host.agent_version }}</span></div>
           <div v-if="snap.load" class="list-row" style="padding:7px 2px"><div class="grow dim">Load</div><span class="mono small">{{ (snap.load || []).map(l => l?.toFixed(2)).join('  ') }}</span></div>
+        </div>
+      </div>
+
+      <!-- custom checks -->
+      <div v-if="checkRows.length" class="card">
+        <div class="row" style="margin-bottom:8px;gap:8px">
+          <h3 style="margin:0;font-size:16px">Checks</h3>
+          <div class="row wrap" style="gap:5px">
+            <span v-for="s in ['crit', 'warn', 'unknown', 'pending', 'ok']" :key="s">
+              <span v-if="checkCounts[s]" class="badge" :class="checkDot(s)">{{ checkCounts[s] }} {{ CHECK_STATUS[s] }}</span></span>
+          </div>
+          <span class="grow"></span>
+          <button v-if="can('operator')" class="btn sm ghost" :disabled="busy.checks" @click="runChecks">
+            <span v-if="busy.checks" class="spin" style="width:13px;height:13px;border-width:2px"></span><span v-else>Alle prüfen</span></button>
+          <router-link to="/checks" class="btn sm ghost">Verwalten →</router-link>
+        </div>
+        <div class="list">
+          <template v-for="r in checkRows" :key="r.check_id">
+            <div class="list-row link" style="padding:9px 2px" @click="toggleHist(r)">
+              <span class="dot" :class="checkDot(r.status)"></span>
+              <div class="grow" style="min-width:0">
+                <div class="ellipsis"><strong>{{ r.name }}</strong>
+                  <span v-if="r.value != null" class="badge" style="margin-left:6px">{{ fmtValue(r.value, r.unit) }}</span></div>
+                <div v-if="r.output" class="meta muted ellipsis">{{ r.output }}</div>
+              </div>
+              <span class="muted small nowrap">{{ r.ts ? ago(r.ts) : '–' }}</span>
+              <span class="dim">{{ checkOpen === r.check_id ? '▾' : '▸' }}</span>
+            </div>
+            <div v-if="checkOpen === r.check_id" style="padding:6px 2px 12px;border-bottom:1px solid var(--border)">
+              <template v-if="r.type === 'trigger'">
+                <div class="small dim" style="margin-bottom:6px">Zuletzt ausgelöst</div>
+                <div v-for="e in checkEvents" :key="e.id" class="list-row" style="padding:6px 2px;align-items:flex-start">
+                  <span class="badge" :class="e.severity === 'crit' ? 'crit' : 'warn'">{{ e.severity === 'crit' ? 'Kritisch' : 'Warnung' }}</span>
+                  <div class="grow" style="min-width:0"><strong class="small">{{ e.title }}</strong>
+                    <div v-if="e.detail" class="muted small" style="white-space:pre-wrap;max-height:8em;overflow:auto">{{ e.detail }}</div></div>
+                  <span class="muted small nowrap">{{ dt(e.ts) }}</span>
+                </div>
+                <div v-if="!checkEvents.length" class="muted small" style="padding:8px 2px">Noch nicht ausgelöst.</div>
+              </template>
+              <template v-else>
+                <div class="row" style="margin-bottom:8px;gap:8px"><strong class="small">Verlauf</strong>
+                  <select :value="checkHours" style="width:auto" @change="setCheckHours(+$event.target.value)">
+                    <option :value="6">6 h</option><option :value="24">24 h</option><option :value="168">7 Tage</option><option :value="336">14 Tage</option></select>
+                  <span v-if="histUptime != null" class="muted small">{{ histUptime }} % OK ({{ checkHist.length }})</span></div>
+                <MetricChart v-if="checkHist.some(h => h.value != null)" :data="checkHist" :format="v => fmtValue(v, r.unit) || '–'"
+                  :series="[{ key: 'value', label: r.name, color: 'var(--accent)' }]" style="height:160px" />
+                <div class="row" style="gap:1px;height:12px;flex-wrap:nowrap;overflow:hidden;margin-top:6px" title="Statusverlauf">
+                  <span v-for="(h, i) in checkHist" :key="i" style="flex:1;min-width:1px;height:100%"
+                    :style="{ background: { ok: 'var(--ok)', warn: 'var(--warn)', crit: 'var(--crit)' }[h.status] || 'var(--muted)' }"></span>
+                </div>
+                <pre v-if="r.output" class="code-block" style="max-height:200px;margin-top:8px;white-space:pre-wrap">{{ r.output }}</pre>
+              </template>
+            </div>
+          </template>
         </div>
       </div>
     </div>
