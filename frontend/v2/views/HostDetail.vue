@@ -1,8 +1,8 @@
 <script setup>
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { get, post } from '../api'
-import { can, on, toast } from '../store'
+import { del, get, post, put } from '../api'
+import { can, on, store, toast } from '../store'
 import { ago, bytes, dt, duration, fmtValue, level, rate } from '../../src/utils'
 import MetricChart from '../../src/components/MetricChart.vue'
 import Modal from '../components/Modal.vue'
@@ -204,6 +204,84 @@ const svcFiltered = computed(() => {
   return t ? svc.value.list.filter(s => `${s.unit} ${s.description || ''}`.toLowerCase().includes(t)) : svc.value.list
 })
 const svcDot = s => s.active === 'active' ? 'ok' : s.active === 'failed' ? 'crit' : ''
+
+const isWin = computed(() => host.value?.platform === 'windows')
+
+// ---- host-wide update / reboot actions (operator/admin) ----
+const UPD_LABELS = { refresh: 'Paketlisten aktualisieren', upgrade: 'Alle Updates installieren', security: 'Sicherheitsupdates installieren', reboot: 'Neustart in 1 Minute' }
+async function hostAction(action) {
+  if (!confirm(`${UPD_LABELS[action] || action} auf „${host.value.name}“?`)) return
+  setBusy('upd', true)
+  try {
+    const r = await post(`/hosts/actions/${action}`, { host_ids: [id] })
+    runModal.value = { id: r.run_id, title: `${UPD_LABELS[action]} @ ${host.value.name}`, kind: 'Aktion', loading: true, status: 'running', result: null }
+    pollRun(r.run_id)
+  } catch {} finally { setBusy('upd', false) }
+}
+
+// ---- installed software / programs (operator) ----
+const swModal = ref(null)   // { loading }
+const software = ref(null)
+const swFilter = ref('')
+const swManual = ref(true)
+const swUpdOnly = ref(false)
+const swHasManual = computed(() => (software.value?.items || []).some(i => i.manual !== null))
+const swUpdates = computed(() => (software.value?.items || []).filter(i => i.update))
+const swItems = computed(() => {
+  const q = swFilter.value.trim().toLowerCase()
+  return (software.value?.items || []).filter(i => swUpdOnly.value ? i.update : !(swHasManual.value && swManual.value && i.manual === false))
+    .filter(i => !q || `${i.name} ${i.publisher || ''} ${i.description || ''} ${i.version || ''}`.toLowerCase().includes(q))
+})
+async function openSoftware() { swModal.value = { loading: !software.value }; if (!software.value) loadSoftware() }
+async function loadSoftware() {
+  swModal.value = { loading: true }
+  try { software.value = await get(`/hosts/${id}/software`) } catch {} finally { swModal.value = { loading: false } }
+}
+async function updateSoftware(list) {
+  const names = list.map(i => i.name)
+  const what = list.length === 1 ? `„${names[0]}“ auf ${list[0].update.version}` : `${list.length} Programme`
+  if (!confirm(`${what} auf ${host.value.name} aktualisieren?\n\nLäuft im Hintergrund als Lauf mit Protokoll. Laufende Programme werden dabei ggf. beendet.`)) return
+  try {
+    const r = await post(`/hosts/${id}/software/update`, { items: list.map(i => ({ via: i.update.via, id: i.update.id, name: i.name })) })
+    swModal.value = null
+    runModal.value = { id: r.run_id, title: `Update @ ${host.value.name}`, kind: 'Update', loading: true, status: 'running', result: null }
+    pollRun(r.run_id)
+  } catch {}
+}
+function swDate(d) { return d ? new Date(d + 'T00:00:00').toLocaleDateString('de-DE') : '–' }
+
+// ---- logs / event viewer (operator) ----
+const logView = ref(null)   // { unit, lines, priority, out, loading }
+function openLogs() { logView.value = { unit: '', lines: 200, priority: '', out: '', loading: false } }
+async function loadJournal() {
+  logView.value.loading = true
+  try {
+    const q = new URLSearchParams({ unit: logView.value.unit, lines: logView.value.lines, priority: logView.value.priority }).toString()
+    const r = await get(`/hosts/${id}/journal?${q}`)
+    logView.value = { ...logView.value, loading: false, out: (r.stdout || '') + (r.stderr || '') || '(keine Ausgabe)' }
+  } catch { logView.value = { ...logView.value, loading: false } }
+}
+
+// ---- host settings (admin) ----
+const settings = ref(null)   // the editable form
+const creds = ref([])
+async function openSettings() {
+  const h = host.value
+  settings.value = { name: h.name, address: h.address, port: h.port, credential_id: h.credential_id, tags: [...(h.tags || [])],
+    description: h.description || '', subtitle: h.subtitle || '', monitor_mode: h.monitor_mode, platform: h.platform || 'linux', customer_id: h.customer_id }
+  try { if (can('operator')) creds.value = await get('/credentials', { silent: true }) } catch {}
+}
+const tagDraft = ref('')
+function addTag() { const t = tagDraft.value.trim(); if (t && !settings.value.tags.includes(t)) settings.value.tags.push(t); tagDraft.value = '' }
+function rmTag(t) { settings.value.tags = settings.value.tags.filter(x => x !== t) }
+async function saveHost() {
+  try { await put(`/hosts/${id}`, settings.value); toast('Gespeichert', 'success'); settings.value = null; loadHost() } catch {}
+}
+async function setAccess(body) { try { await put(`/hosts/${id}/access`, body); toast('Gespeichert', 'success'); loadHost() } catch {} }
+async function removeHost() {
+  if (!confirm(`Host „${host.value.name}“ wirklich löschen? Verlauf, Checks, Backups-Zuordnung und offene Alarme werden entfernt.`)) return
+  try { await del(`/hosts/${id}`); toast('Host gelöscht', 'success'); router.push('/hosts') } catch {}
+}
 </script>
 
 <template>
@@ -227,8 +305,11 @@ const svcDot = s => s.active === 'active' ? 'ok' : s.active === 'failed' ? 'crit
         <span v-if="host.agent_connected" class="badge ok">Agent</span>
         <button v-if="can('operator') && host.status === 'online'" class="btn sm ghost" @click="openScripts">▷ Skript</button>
         <button v-if="can('operator') && host.status === 'online'" class="btn sm ghost" @click="openServices">⚙ Dienste</button>
+        <button v-if="can('operator') && host.status === 'online'" class="btn sm ghost" @click="openSoftware">▦ Programme</button>
+        <button v-if="can('operator') && host.status === 'online'" class="btn sm ghost" @click="openLogs">☰ {{ isWin ? 'Ereignisse' : 'Logs' }}</button>
         <button v-if="can('operator') && host.status === 'online'" class="btn sm ghost" @click="termOpen = true">▸_ Terminal</button>
         <button v-if="can('admin') && host.status === 'online' && (host.desktop?.enabled || host.desktop?.assist)" class="btn sm ghost" @click="openDesktop">🖥 Bildschirm</button>
+        <button v-if="can('admin')" class="btn sm ghost" @click="openSettings">⚙ Einstellungen</button>
         <a :href="`/hosts/${id}`" class="btn sm ghost">klassische Ansicht →</a>
       </div>
     </div>
@@ -324,8 +405,18 @@ const svcDot = s => s.active === 'active' ? 'ok' : s.active === 'failed' ? 'crit
 
       <!-- updates -->
       <div v-if="snap.updates?.count" class="card">
-        <h3 style="margin:0 0 8px;font-size:16px">Verfügbare Updates ({{ snap.updates.count }})</h3>
-        <div v-if="host.reboot_required" class="badge warn" style="margin-bottom:8px">Neustart erforderlich</div>
+        <div class="row" style="margin-bottom:8px;gap:8px">
+          <h3 style="margin:0;font-size:16px">Verfügbare Updates ({{ snap.updates.count }})</h3>
+          <div v-if="can('operator') && host.status === 'online'" class="row wrap right" style="gap:5px">
+            <button class="btn sm ghost" :disabled="busy.upd" @click="hostAction('refresh')">Prüfen</button>
+            <button class="btn sm ghost" :disabled="busy.upd" @click="hostAction('security')">Sicherheit</button>
+            <button class="btn sm" :disabled="busy.upd" @click="hostAction('upgrade')">Alle installieren</button>
+          </div>
+        </div>
+        <div v-if="host.reboot_required" class="row" style="margin-bottom:8px;gap:8px">
+          <span class="badge warn">Neustart erforderlich</span>
+          <button v-if="can('admin') && host.status === 'online'" class="btn sm ghost" style="color:var(--crit)" :disabled="busy.upd" @click="hostAction('reboot')">Neustart (in 1 min)</button>
+        </div>
         <div class="list" style="max-height:280px;overflow:auto">
           <div v-for="u in updates.slice(0, 50)" :key="u.name" class="list-row" style="padding:7px 2px">
             <div class="grow ellipsis mono small">{{ u.name }}</div>
@@ -491,7 +582,90 @@ const svcDot = s => s.active === 'active' ? 'ok' : s.active === 'failed' ? 'crit
         <span v-if="runModal.result?.progress?.phase" class="muted small">· {{ runModal.result.progress.phase }}</span>
       </div>
       <pre v-if="runModal.result?.stdout" class="code-block" style="max-height:52vh;white-space:pre-wrap">{{ runModal.result.stdout }}</pre>
-      <div v-else-if="runModal.loading" class="muted small">Starte Compose-Befehl …</div>
+      <div v-else-if="runModal.loading" class="muted small">Starte Lauf …</div>
+    </Modal>
+
+    <!-- installed software -->
+    <Modal v-if="swModal" title="Programme" size="wide" @close="swModal = null">
+      <div v-if="swModal.loading || !software" class="row" style="justify-content:center;padding:34px"><span class="spin"></span></div>
+      <template v-else>
+        <div class="row wrap" style="gap:8px;margin-bottom:8px">
+          <input v-model="swFilter" placeholder="Filter (Name, Hersteller, Version)" style="max-width:260px" />
+          <label v-if="swHasManual" class="row small" style="gap:6px"><input v-model="swManual" type="checkbox" style="width:auto" /> nur von Hand installierte</label>
+          <label v-if="swUpdates.length" class="row small" style="gap:6px"><input v-model="swUpdOnly" type="checkbox" style="width:auto" /> nur mit Update</label>
+          <span class="grow"></span>
+          <template v-if="swUpdates.length">
+            <span class="badge warn">{{ swUpdates.length }} {{ swUpdates.length === 1 ? 'Update' : 'Updates' }}</span>
+            <button class="btn sm" @click="updateSoftware(swUpdates)">Alle aktualisieren</button>
+          </template>
+          <span v-else class="badge ok">alles aktuell</span>
+          <button class="btn sm ghost" @click="loadSoftware">Neu laden</button>
+        </div>
+        <div class="muted small" style="margin-bottom:6px">{{ swItems.length }} von {{ software.items.length }} · Stand {{ new Date(software.ts).toLocaleTimeString('de-DE') }}</div>
+        <div class="list" style="max-height:56vh;overflow:auto">
+          <div v-for="i in swItems" :key="`${i.source}|${i.name}|${i.version}`" class="list-row" style="padding:8px 2px">
+            <div class="grow" style="min-width:0">
+              <div class="ellipsis"><strong>{{ i.name }}</strong> <span class="muted mono small">{{ i.version || '' }}</span></div>
+              <div class="meta muted ellipsis">{{ [i.publisher, i.source, swDate(i.installed), i.size ? bytes(i.size) : ''].filter(Boolean).join(' · ') }}</div>
+            </div>
+            <template v-if="i.update">
+              <span class="badge nowrap" :class="i.update.security ? 'crit' : 'warn'" :title="i.update.security ? 'Sicherheitsupdate' : ('über ' + i.update.via)">{{ i.update.version || 'neu' }}</span>
+              <button class="btn sm ghost nowrap" @click="updateSoftware([i])">Aktualisieren</button>
+            </template>
+          </div>
+          <div v-if="!swItems.length" class="empty" style="padding:24px">Keine Programme gefunden</div>
+        </div>
+        <div class="muted small" style="margin-top:8px">{{ isWin ? 'Programme wie in „Programme und Features“. Updates über winget, installiert als SYSTEM.' : 'Paket-Updates (apt/dnf) aus der stündlichen Agent-Prüfung; Snap/Flatpak live abgefragt.' }}</div>
+      </template>
+    </Modal>
+
+    <!-- logs / event viewer -->
+    <Modal v-if="logView" :title="isWin ? 'Ereignisanzeige' : 'Logs / Journal'" size="wide" @close="logView = null">
+      <div class="row wrap" style="gap:8px;margin-bottom:10px">
+        <select v-if="isWin" v-model="logView.unit" style="width:auto">
+          <option value="">System + Anwendung</option><option>System</option><option>Application</option><option>Security</option><option>Setup</option></select>
+        <input v-else v-model="logView.unit" placeholder="Unit (optional, z. B. nginx)" style="max-width:240px" />
+        <select v-model="logView.priority" style="width:auto"><option value="">Alle Prioritäten</option><option value="3">Fehler+</option><option value="4">Warnungen+</option></select>
+        <select v-model.number="logView.lines" style="width:auto"><option :value="100">100</option><option :value="200">200</option><option :value="1000">1000</option></select>
+        <button class="btn sm primary" :disabled="logView.loading" @click="loadJournal"><span v-if="logView.loading" class="spin" style="width:13px;height:13px;border-width:2px"></span><span v-else>Laden</span></button>
+      </div>
+      <pre v-if="logView.out" class="code-block" style="max-height:62vh;white-space:pre-wrap">{{ logView.out }}</pre>
+      <div v-else class="empty" style="padding:24px">Filter wählen und „Laden“ drücken.</div>
+    </Modal>
+
+    <!-- host settings -->
+    <Modal v-if="settings" title="Host-Einstellungen" size="wide" @close="settings = null">
+      <div class="fg2">
+        <label class="field"><span>Name</span><input v-model="settings.name" /></label>
+        <label class="field"><span>Adresse</span><input v-model="settings.address" /></label>
+        <label class="field"><span>Port</span><input v-model.number="settings.port" type="number" /></label>
+        <label class="field"><span>Betriebssystem</span><select v-model="settings.platform"><option value="auto">automatisch</option><option value="linux">Linux</option><option value="windows">Windows</option></select></label>
+        <label class="field"><span>SSH-Zugang</span><select v-model="settings.credential_id"><option :value="null">–</option><option v-for="c in creds" :key="c.id" :value="c.id">{{ c.name }} ({{ c.username }})</option></select></label>
+        <label class="field"><span>Kunde</span><select v-model.number="settings.customer_id"><option :value="null">–</option><option v-for="c in store.customers" :key="c.id" :value="c.id">{{ c.name }}</option></select></label>
+        <label class="field"><span>Monitoring</span><select v-model="settings.monitor_mode"><option v-if="host.agent_installed" value="agent">Agent</option><option value="ssh">SSH-Polling</option><option value="none">Keins</option></select></label>
+      </div>
+      <label class="field"><span>Untertitel</span><input v-model="settings.subtitle" maxlength="200" placeholder="z. B. Empfang – Frau Müller" /></label>
+      <label class="field"><span>Beschreibung</span><input v-model="settings.description" /></label>
+      <div class="field"><span>Tags</span>
+        <div v-if="settings.tags.length" class="row wrap" style="gap:5px;margin-bottom:6px"><span v-for="t in settings.tags" :key="t" class="badge">#{{ t }} <span style="cursor:pointer;color:var(--crit)" @click="rmTag(t)">✕</span></span></div>
+        <input v-model="tagDraft" placeholder="Tag hinzufügen + Enter" style="max-width:240px" @keydown.enter.prevent="addTag" />
+      </div>
+
+      <div class="card" style="padding:12px;margin-top:6px">
+        <div class="row wrap" style="gap:14px;margin-bottom:6px">
+          <label class="row" style="gap:6px"><input type="radio" :checked="host.transport !== 'agent'" style="width:auto" @change="setAccess({ transport: 'ssh' })" /> SSH (Server → Host)</label>
+          <label class="row" style="gap:6px" :style="{ opacity: host.agent_installed ? 1 : .5 }"><input type="radio" :checked="host.transport === 'agent'" :disabled="!host.agent_installed" style="width:auto" @change="setAccess({ transport: 'agent' })" /> Agent-Kanal</label>
+          <span v-if="host.transport === 'agent'" class="badge" :class="host.agent_connected ? 'ok' : ''">{{ host.agent_connected ? 'verbunden' : 'nicht verbunden' }}</span>
+        </div>
+        <label class="row" style="gap:6px"><input type="checkbox" :checked="host.monitor_only" style="width:auto" @change="setAccess({ monitor_only: $event.target.checked })" /> Nur-Monitoring – keine Befehle an diesen Host senden</label>
+        <div class="muted small" style="margin-top:8px">Agent installieren/entfernen, Proxmox-API, Bildschirm-Fernzugriff und UniFi-Sites in der <a :href="`/hosts/${id}`" class="link">klassischen Ansicht</a>.</div>
+      </div>
+
+      <template #foot>
+        <button class="btn ghost" style="margin-right:auto;color:var(--crit)" @click="removeHost">Host löschen</button>
+        <button class="btn ghost" @click="settings = null">Abbrechen</button>
+        <button class="btn primary" @click="saveHost">Speichern</button>
+      </template>
     </Modal>
   </template>
 </template>
@@ -501,4 +675,7 @@ const svcDot = s => s.active === 'active' ? 'ok' : s.active === 'failed' ? 'crit
 .cmp-head { display: flex; align-items: center; gap: 10px; margin: 2px 2px 4px; }
 .cmp-name { flex: 1; min-width: 0; font-weight: 600; font-size: 13px; color: var(--muted); letter-spacing: .02em; }
 .btn.danger { color: var(--crit); }
+.fg2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.fg2 .field, .field { margin-bottom: 10px; }
+@media (max-width: 560px) { .fg2 { grid-template-columns: 1fr; } }
 </style>
