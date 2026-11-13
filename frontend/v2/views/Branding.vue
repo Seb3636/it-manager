@@ -62,7 +62,7 @@ function toggleModule(m) { const s = new Set(draft.value.hidden_modules); s.has(
 
   <div v-if="!draft" class="card"><div class="row" style="justify-content:center;padding:40px"><span class="spin"></span></div></div>
 
-  <div v-else class="grid" style="grid-template-columns: minmax(0, 1fr) minmax(280px, 400px); align-items: start; gap:18px">
+  <div v-else class="brand-grid">
     <div style="display:flex;flex-direction:column;gap:16px">
       <div class="card">
         <h3 style="margin:0 0 10px;font-size:15px">Name & Texte</h3>
@@ -143,7 +143,7 @@ function toggleModule(m) { const s = new Set(draft.value.hidden_modules); s.has(
       </div>
     </div>
 
-    <div style="position:sticky;top:16px">
+    <div class="brand-aside" style="position:sticky;top:16px">
       <div class="card">
         <div class="row" style="margin-bottom:10px"><h3 style="margin:0;font-size:15px">Vorschau Login</h3>
           <select v-model="previewTheme" class="right" style="width:auto"><option value="dark">Dunkel</option><option value="light">Hell</option></select></div>
@@ -169,6 +169,12 @@ function toggleModule(m) { const s = new Set(draft.value.hidden_modules); s.has(
 </template>
 
 <style scoped>
+.brand-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(280px, 400px); align-items: start; gap: 18px; }
 .fg2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 @media (max-width: 560px) { .fg2 { grid-template-columns: 1fr; } }
+/* on narrow screens the form + live preview stack instead of squeezing the form to 0 width */
+@media (max-width: 760px) {
+  .brand-grid { grid-template-columns: 1fr; }
+  .brand-aside { position: static !important; }
+}
 </style>
