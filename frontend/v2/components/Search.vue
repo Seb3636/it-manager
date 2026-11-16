@@ -97,7 +97,7 @@ const flat = computed(() => results.value)
 function go(r) {
   hide()
   if (r.customer != null) { setCustomer(r.customer); router.push('/'); return }
-  if (r.doc != null) { router.push(`/documents?doc=${r.doc}`); return }
+  if (r.doc != null) { router.push(`/documents/${r.doc}`); return }
   router.push(r.to)
 }
 function onKeydown(e) {
