@@ -260,8 +260,13 @@ def _redirect_uri(request: Request) -> str:
     return base.rstrip("/") + "/api/auth/oidc/callback"
 
 
+def _safe_next(target: str | None) -> str:
+    # only same-site absolute paths; never "//host" (open redirect) or external URLs
+    return target if target and target.startswith("/") and not target.startswith("//") else "/"
+
+
 @router.get("/oidc/login")
-async def oidc_login(request: Request):
+async def oidc_login(request: Request, next: str = "/"):
     cfg = get_setting("oidc") or {}
     if not cfg.get("enabled"):
         raise HTTPException(404, "OIDC nicht aktiviert")
@@ -271,7 +276,7 @@ async def oidc_login(request: Request):
                                scope=cfg.get("scopes") or "openid profile email")
     url, _ = client.create_authorization_url(disc["authorization_endpoint"], state=state, nonce=nonce)
     resp = RedirectResponse(url)
-    resp.set_cookie("itm_oidc", make_token({"purpose": "oidc", "state": state, "nonce": nonce}, 10),
+    resp.set_cookie("itm_oidc", make_token({"purpose": "oidc", "state": state, "nonce": nonce, "next": _safe_next(next)}, 10),
                     httponly=True, samesite="lax", secure=COOKIE_SECURE, max_age=600)
     return resp
 
@@ -281,8 +286,10 @@ async def oidc_callback(request: Request, code: str = "", state: str = "", db: S
     cfg = get_setting("oidc") or {}
     sec = decrypt_json(get_setting("oidc_secret"))
     st = read_token(request.cookies.get("itm_oidc", ""), "oidc")
+    nxt = _safe_next((st or {}).get("next"))
+    login_url = "/v2/login" if nxt.startswith("/v2") else "/login"
     if not st or st["state"] != state or not code:
-        return RedirectResponse("/login?error=oidc_state")
+        return RedirectResponse(f"{login_url}?error=oidc_state")
     disc = await _discovery(cfg["issuer"])
     async with AsyncOAuth2Client(cfg["client_id"], sec.get("client_secret"), redirect_uri=_redirect_uri(request)) as client:
         token = await client.fetch_token(disc["token_endpoint"], code=code, grant_type="authorization_code")
@@ -301,7 +308,7 @@ async def oidc_callback(request: Request, code: str = "", state: str = "", db: S
     elif cfg.get("operator_group") and cfg["operator_group"] in groups:
         role = "operator"
     elif cfg.get("required_group") and cfg["required_group"] not in groups:
-        return RedirectResponse("/login?error=oidc_forbidden")
+        return RedirectResponse(f"{login_url}?error=oidc_forbidden")
     user = db.scalar(select(User).where(User.oidc_sub == sub))
     if not user:
         user = db.scalar(select(User).where(User.username == username, User.oidc_sub.is_(None)))
@@ -312,15 +319,15 @@ async def oidc_callback(request: Request, code: str = "", state: str = "", db: S
             user.oidc_sub = sub
         else:
             if not cfg.get("auto_create", True):
-                return RedirectResponse("/login?error=oidc_unknown_user")
+                return RedirectResponse(f"{login_url}?error=oidc_unknown_user")
             user = User(username=username, oidc_sub=sub, role=role, email=claims.get("email"), active=True)
             db.add(user)
     if cfg.get("sync_roles", True) and (cfg.get("admin_group") or cfg.get("operator_group")):
         user.role = role
     if not user.active:
-        return RedirectResponse("/login?error=disabled")
+        return RedirectResponse(f"{login_url}?error=disabled")
     db.commit()
-    resp = RedirectResponse("/")
+    resp = RedirectResponse(nxt)
     _set_session(resp, user, db, request)
     resp.delete_cookie("itm_oidc")
     audit(user, "login", detail="oidc", request=request)
