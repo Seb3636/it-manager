@@ -1213,6 +1213,35 @@ def all_reports(request: Request, status: str | None = None, db: Session = Depen
     return out
 
 
+class ReportCreateIn(BaseModel):
+    host_id: int
+    name: str | None = None
+    contact: str | None = None
+    scope: str = "user"
+    short: str
+    details: str | None = None
+    priority: str = "normal"
+
+
+@router.post("/reports")
+async def create_report(data: ReportCreateIn, db: Session = Depends(get_db), user=Depends(require("operator"))):
+    """Log a ticket by hand from the web UI (e.g. a phone/e-mail request) – same alarm/notification path as the agent."""
+    from ..services import helpdesk
+    if not (data.short or "").strip():
+        raise HTTPException(400, "Kurzbeschreibung fehlt")
+    host = db.get(Host, data.host_id)
+    if not host:
+        raise HTTPException(404, "Host nicht gefunden")
+    if not tenancy.visible(host.customer_id, tenancy.allowed(user)):
+        raise HTTPException(403, "Kein Zugriff auf diesen Host")
+    payload = data.model_dump()
+    payload["user"] = None                      # manual ticket: no OS account
+    payload["name"] = (data.name or "").strip() or f"erfasst von {user.username}"
+    r = await helpdesk.create(host.id, payload)
+    audit(user, "report_created", f"#{r.id}", data.short[:120])
+    return helpdesk.as_dict(r)
+
+
 class ReportDoneIn(BaseModel):
     note: str | None = None
 

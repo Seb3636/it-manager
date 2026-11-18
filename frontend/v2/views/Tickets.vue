@@ -1,9 +1,10 @@
 <script setup>
-// Central inbox for problems users reported via the "Hilfe" shortcut on their hosts.
+// Central inbox for problems users reported via the "Hilfe" shortcut on their hosts (and tickets logged by hand).
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { get, post } from '../api'
 import { can, customerName, on, store, toast } from '../store'
 import { ago, dt } from '../../src/utils'
+import Modal from '../components/Modal.vue'
 
 const rows = ref([])
 const loading = ref(true)
@@ -11,6 +12,28 @@ const showDone = ref(false)
 const open = ref(null)
 const note = ref('')
 const busy = ref(false)
+
+// --- create a ticket by hand (e.g. a phone/e-mail request) ---
+const hosts = ref([])
+const form = ref(null)
+const SCOPES = { user: 'Einzelner Benutzer', department: 'Abteilung', company: 'Ganzes Unternehmen' }
+const PRIOS = { high: 'Sehr wichtig', normal: 'Wichtig', low: 'Nicht wichtig' }
+function blankForm() { return { host_id: '', name: '', contact: '', scope: 'user', short: '', details: '', priority: 'normal' } }
+async function openCreate() {
+  if (!hosts.value.length) { try { hosts.value = await get('/hosts', { silent: true }) } catch {} }
+  form.value = blankForm()
+}
+async function submitNew() {
+  if (!form.value.short.trim()) return toast('Bitte eine Kurzbeschreibung eingeben', 'error')
+  if (!form.value.host_id) return toast('Bitte einen betroffenen Host wählen', 'error')
+  busy.value = true
+  try {
+    await post('/reports', { ...form.value, host_id: Number(form.value.host_id) })
+    toast('Ticket erstellt', 'success')
+    form.value = null
+    await load()
+  } catch {} finally { busy.value = false }
+}
 
 async function load() {
   try { rows.value = await get('/reports') } finally { loading.value = false }
@@ -44,12 +67,13 @@ async function done(r) {
 <template>
   <div style="margin-bottom:14px">
     <h2 style="margin:0;font-size:20px">Tickets</h2>
-    <div class="muted small" style="margin-top:2px">Probleme, die Benutzer über die „Hilfe"-Verknüpfung auf ihren Rechnern gemeldet haben.</div>
+    <div class="muted small" style="margin-top:2px">Probleme, die Benutzer über die „Hilfe"-Verknüpfung gemeldet haben – oder von Hand erfasste Anliegen (z. B. telefonisch).</div>
   </div>
 
   <div class="row" style="align-items:center;gap:10px;margin-bottom:14px">
     <span class="badge" :class="openCount ? 'warn' : 'ok'">{{ openCount }} offen</span>
     <span class="grow"></span>
+    <button v-if="can('operator')" class="btn sm primary" @click="openCreate">+ Neues Ticket</button>
     <label class="row small muted" style="gap:6px;cursor:pointer"><input v-model="showDone" type="checkbox" style="width:auto" /> erledigte anzeigen</label>
   </div>
 
@@ -85,6 +109,36 @@ async function done(r) {
       </div>
     </template>
   </div>
+
+  <Modal v-if="form" title="Neues Ticket" @close="form = null">
+    <label class="field"><span>Betroffener Host</span>
+      <select v-model="form.host_id">
+        <option value="" disabled>– bitte wählen –</option>
+        <option v-for="h in hosts" :key="h.id" :value="h.id">{{ h.name }}<template v-if="multiCustomer && h.customer_id"> · {{ customerName(h.customer_id) }}</template></option>
+      </select></label>
+    <label class="field"><span>Kurzbeschreibung</span>
+      <input v-model="form.short" maxlength="160" placeholder="z. B. Drucker im Büro geht nicht" /></label>
+    <label class="field"><span>Details</span>
+      <textarea v-model="form.details" rows="4" maxlength="8000" placeholder="Was genau ist das Problem?"></textarea></label>
+    <div class="row wrap" style="gap:12px">
+      <label class="field grow" style="min-width:160px"><span>Wichtigkeit</span>
+        <select v-model="form.priority"><option v-for="(l, k) in PRIOS" :key="k" :value="k">{{ l }}</option></select></label>
+      <label class="field grow" style="min-width:160px"><span>Betrifft</span>
+        <select v-model="form.scope"><option v-for="(l, k) in SCOPES" :key="k" :value="k">{{ l }}</option></select></label>
+    </div>
+    <div class="row wrap" style="gap:12px">
+      <label class="field grow" style="min-width:160px"><span>Gemeldet von (optional)</span>
+        <input v-model="form.name" maxlength="128" placeholder="Name der Person" /></label>
+      <label class="field grow" style="min-width:160px"><span>Rückruf / Kontakt (optional)</span>
+        <input v-model="form.contact" maxlength="128" placeholder="Telefon oder E-Mail" /></label>
+    </div>
+    <template #foot>
+      <button class="btn ghost" @click="form = null">Abbrechen</button>
+      <button class="btn primary" :disabled="busy || !form.short.trim() || !form.host_id" @click="submitNew">
+        <span v-if="busy" class="spin" style="width:14px;height:14px;border-width:2px"></span><span v-else>Ticket erstellen</span>
+      </button>
+    </template>
+  </Modal>
 </template>
 
 <style scoped>
