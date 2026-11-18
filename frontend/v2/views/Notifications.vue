@@ -40,7 +40,7 @@ async function load() {
 onMounted(load)
 
 // ---- route editor (admin) ----
-const HOST_KINDS = ['offline', 'cpu', 'mem', 'disk', 'load', 'service', 'container', 'updates', 'reboot', 'check', 'job_failed', 'backup_failed', 'hv_replication', 'hv_checkpoint']
+const HOST_KINDS = ['offline', 'cpu', 'mem', 'disk', 'load', 'service', 'container', 'updates', 'reboot', 'check', 'job_failed', 'backup_failed', 'hv_replication', 'hv_checkpoint', 'veeam_failed', 'veeam_overdue']
 const CERT_KINDS = ['cert_expiry', 'cert_error']
 const DEVICE_KINDS = ['switch_offline', 'port_down', 'port_errors', 'ping_latency', 'packet_loss', 'fw_service', 'fw_license', 'fw_vpn', 'fw_resource', 'fw_ha', 'fw_update', 'fw_cert', 'fw_backup', 'px_node', 'px_guest', 'px_storage', 'px_backup', 'px_disk', 'px_updates', 'ui_device', 'ui_firmware', 'fb_wan', 'fb_update', 'ups_power', 'ups_battery', 'ups_load', 'ups_runtime']
 const GROUPS = [
@@ -53,6 +53,7 @@ const GROUPS = [
   ['FRITZ!Box', ['fb_wan', 'fb_update']],
   ['Zertifikate', ['cert_expiry', 'cert_error']],
   ['Automatisierung & Backups', ['job_failed', 'backup_failed']],
+  ['Veeam', ['veeam_failed', 'veeam_overdue']],
 ]
 function openEdit(r) {
   edit.value = r ? JSON.parse(JSON.stringify(r)) : { name: '', recipients: [], kinds: [], host_ids: [], tags: [], cert_ids: [],

@@ -208,6 +208,21 @@ const svcDot = s => s.active === 'active' ? 'ok' : s.active === 'failed' ? 'crit
 
 const isWin = computed(() => host.value?.platform === 'windows')
 
+// ---- Veeam backup (read-only) ----
+const veeam = computed(() => host.value?.veeam || {})
+const veeamJobs = computed(() => veeam.value.data?.jobs || [])
+const veeamShow = computed(() => !!veeam.value.installed || veeamJobs.value.length)
+const VEEAM_DOT = { success: 'ok', warning: 'warn', failed: 'crit', none: '', running: '' }
+const VEEAM_LABEL = { success: 'Erfolgreich', warning: 'Warnung', failed: 'Fehler', none: '—', running: 'läuft' }
+const veeamDot = r => VEEAM_DOT[(r || '').toLowerCase()] ?? ''
+const veeamLabel = r => VEEAM_LABEL[(r || '').toLowerCase()] || r || '—'
+const veeamProduct = computed(() => veeam.value.product === 'vbr' ? 'Backup & Replication' : veeam.value.product === 'agent' ? 'Agent for Windows' : '')
+async function refreshVeeam() {
+  setBusy('veeam', true)
+  try { const v = await post(`/hosts/${id}/veeam/refresh`); if (host.value) host.value = { ...host.value, veeam: v }; toast('Veeam aktualisiert', 'success') }
+  catch {} finally { setBusy('veeam', false) }
+}
+
 // ---- host-wide update / reboot actions (operator/admin) ----
 const UPD_LABELS = { refresh: 'Paketlisten aktualisieren', upgrade: 'Alle Updates installieren', security: 'Sicherheitsupdates installieren', reboot: 'Neustart in 1 Minute' }
 async function hostAction(action) {
@@ -435,6 +450,35 @@ async function removeHost() {
             <button v-if="can('operator') && host.status === 'online'" class="btn sm ghost nowrap" :disabled="busy['s:'+(u.name || u)]" @click="serviceAction(u, 'restart')">Neu starten</button>
           </div>
         </div>
+      </div>
+
+      <!-- Veeam backup (read-only) -->
+      <div v-if="veeamShow" class="card">
+        <div class="row" style="margin-bottom:8px;gap:8px;align-items:center">
+          <h3 style="margin:0;font-size:16px">Veeam-Backup</h3>
+          <span v-if="veeamProduct" class="badge info nowrap">{{ veeamProduct }}</span>
+          <span class="grow"></span>
+          <button v-if="can('operator') && host.status === 'online'" class="btn sm ghost" :disabled="busy.veeam" @click="refreshVeeam">
+            <span v-if="busy.veeam" class="spin" style="width:13px;height:13px;border-width:2px"></span><span v-else>Aktualisieren</span>
+          </button>
+        </div>
+        <div v-if="veeam.error && !veeamJobs.length" class="meta muted" style="padding:4px 2px">{{ veeam.error }}</div>
+        <div v-else-if="!veeamJobs.length" class="empty">Keine Backup-Jobs gefunden</div>
+        <div v-else class="list">
+          <div v-for="(j, i) in veeamJobs" :key="j.name + i" class="list-row" style="padding:8px 2px;align-items:center;gap:8px">
+            <span class="dot" :class="veeamDot(j.last_result)"></span>
+            <div class="grow" style="min-width:0">
+              <div class="ellipsis"><strong>{{ j.name }}</strong><span v-if="j.type" class="muted small"> · {{ j.type }}</span></div>
+              <div v-if="j.message" class="meta muted ellipsis">{{ j.message }}</div>
+            </div>
+            <div class="row nowrap" style="gap:8px;align-items:center">
+              <span class="badge" :class="veeamDot(j.last_result)">{{ veeamLabel(j.last_result) }}</span>
+              <span v-if="j.last_end && j.last_end > '2000'" class="muted small nowrap" :title="dt(j.last_end)">{{ ago(j.last_end) }}</span>
+              <span v-else class="muted small nowrap">noch kein Lauf</span>
+            </div>
+          </div>
+        </div>
+        <div v-if="veeam.ts" class="meta muted" style="margin-top:6px">Stand: {{ ago(new Date(veeam.ts * 1000).toISOString()) }}</div>
       </div>
 
       <!-- system info -->

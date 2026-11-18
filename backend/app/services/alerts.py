@@ -21,7 +21,8 @@ HOST_OFFLINE_GRACE = 5
 FLAP_WINDOW_HOURS = 6
 FLAP_DEFAULT_COUNT = 3  # recoveries within the window before "instabil" fires; per rule override: AlertRule.threshold
 
-HOST_KINDS = {"cpu", "mem", "disk", "load", "offline", "flapping", "service", "container", "updates", "reboot", "hv_replication", "hv_checkpoint"}
+HOST_KINDS = {"cpu", "mem", "disk", "load", "offline", "flapping", "service", "container", "updates", "reboot",
+              "hv_replication", "hv_checkpoint", "veeam_failed", "veeam_overdue"}
 LABELS = {
     "cpu": "CPU-Last", "mem": "RAM-Auslastung", "disk": "Festplattenbelegung", "load": "Load",
     "offline": "Host offline", "flapping": "Host instabil (wiederholte Neustarts)",
@@ -41,6 +42,7 @@ LABELS = {
     "ui_device": "UniFi-Gerät offline", "ui_firmware": "UniFi-Firmware-Update verfügbar",
     "fb_wan": "FRITZ!Box: Internet getrennt", "fb_update": "FRITZ!OS-Update verfügbar",
     "hv_replication": "Hyper-V-Replikation gestört", "hv_checkpoint": "Hyper-V-Prüfpunkt zu alt",
+    "veeam_failed": "Veeam-Backup fehlgeschlagen", "veeam_overdue": "Veeam-Backup überfällig",
     "user_report": "Problem vom Benutzer gemeldet",
     "ups_power": "USV im Batteriebetrieb", "ups_battery": "USV-Batterie: niedrig, Fehler oder Austausch nötig",
     "ups_load": "USV-Last hoch", "ups_runtime": "USV-Restlaufzeit niedrig",
@@ -88,6 +90,39 @@ def _hyperv_checks(rule: AlertRule, host: Host) -> list[tuple[str, str | None]]:
     return out
 
 
+def _veeam_checks(rule: AlertRule, host: Host) -> list[tuple[str, str | None]]:
+    v = host.veeam or {}
+    jobs = ((v.get("data") or {}).get("jobs")) or []
+    if not v.get("installed") or not jobs:
+        return []
+    out = []
+    now = datetime.now(timezone.utc)
+    for j in jobs:
+        name = j.get("name") or "Backup"
+        key = f"veeam:{name}"
+        if rule.kind == "veeam_failed":
+            bad = (j.get("last_result") or "").lower() == "failed"
+            msg = j.get("message") or j.get("last_state") or ""
+            out.append((key, (f"Veeam-Backup {name} auf {host.name} fehlgeschlagen"
+                        + (f": {msg}" if msg else "")) if bad else None))
+        elif rule.kind == "veeam_overdue":
+            ts = j.get("last_end") or j.get("last_start")
+            thr = rule.threshold if rule.threshold and rule.threshold > 0 else 36
+            dt = None
+            if ts:
+                try:
+                    dt = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+                except (ValueError, TypeError, AttributeError):
+                    dt = None
+            if dt is None or dt.year < 2000:  # never run / placeholder date → don't alarm (veeam_failed covers failures)
+                out.append((key, None))
+                continue
+            hrs = (now - dt).total_seconds() / 3600
+            out.append((key, f"Veeam-Backup {name} auf {host.name} seit {hrs:.0f} h ohne Lauf "
+                        f"(Schwelle {thr:g} h)" if hrs >= thr else None))
+    return out
+
+
 def _host_checks(rule: AlertRule, host: Host) -> list[tuple[str, str | None]]:
     """Returns list of (key-suffix, message or None if ok)."""
     s = host.snapshot or {}
@@ -120,6 +155,8 @@ def _host_checks(rule: AlertRule, host: Host) -> list[tuple[str, str | None]]:
                      f"hochgekommen – Host instabil (Strom/Reboot/Hardware prüfen)" if n >= thr else None)]
     if rule.kind.startswith("hv_"):
         return _hyperv_checks(rule, host)
+    if rule.kind.startswith("veeam_"):
+        return _veeam_checks(rule, host)
     if host.status != "online" or not s:
         return []
     if rule.kind == "cpu":

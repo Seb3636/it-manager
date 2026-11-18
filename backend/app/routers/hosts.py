@@ -146,7 +146,7 @@ def get_host(hid: int, db: Session = Depends(get_db), _=Depends(current_user)):
     return {**monitor.host_summary(h), "port": h.port, "credential_id": h.credential_id,
             "description": h.description, "host_key": h.host_key, "agent_version": h.agent_version,
             "agent_installed": bool(h.agent_token_hash), "snapshot": h.snapshot,
-            "created": h.created, "machine_id": h.machine_id,
+            "created": h.created, "machine_id": h.machine_id, "veeam": h.veeam,
             "is_self": monitor.self_host_id() == h.id}
 
 
@@ -994,6 +994,27 @@ async def hyperv_action(hid: int, data: HyperVActionIn, db: Session = Depends(ge
         await hyperv.collect(h)
     asyncio.create_task(later())
     return {"ok": True, "message": msg}
+
+
+# ------------------------------------------------------------------ Veeam backup (Windows hosts, read-only)
+@router.get("/hosts/{hid}/veeam")
+def get_veeam(hid: int, db: Session = Depends(get_db), _=Depends(current_user)):
+    h = _host(db, hid)
+    return h.veeam or {}
+
+
+@router.post("/hosts/{hid}/veeam/refresh")
+async def refresh_veeam(hid: int, db: Session = Depends(get_db), _=Depends(require("operator"))):
+    from ..services import veeam
+    h = _host(db, hid)
+    db.expunge(h)
+    if not veeam.usable(h):
+        raise HTTPException(400, "Host nicht erreichbar oder Befehle nicht erlaubt (Nur-Monitoring/Freigabe)")
+    if not await veeam.detect(h):
+        raise HTTPException(400, "Veeam ist auf diesem Host nicht installiert")
+    await veeam.collect(h)
+    with session() as s2:
+        return s2.get(Host, hid).veeam or {}
 
 
 # ------------------------------------------------------------------ assisted support (UltraVNC, the user confirms)
