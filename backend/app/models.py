@@ -652,7 +652,8 @@ class UserReport(Base):
     """Problem reported by a user through the "Hilfe" shortcut on a host (raises an alert event until marked done)."""
     __tablename__ = "user_reports"
     id: Mapped[int] = mapped_column(primary_key=True)
-    host_id: Mapped[int] = mapped_column(ForeignKey("hosts.id", ondelete="CASCADE"), index=True)
+    host_id: Mapped[int | None] = mapped_column(ForeignKey("hosts.id", ondelete="SET NULL"), index=True)  # null = allgemeines Anliegen
+    customer_id: Mapped[int | None] = mapped_column(ForeignKey("customers.id", ondelete="SET NULL"), index=True, default=None)
     event_id: Mapped[int | None] = mapped_column(Integer)
     created: Mapped[datetime] = mapped_column(TS(), default=utcnow)
     reporter: Mapped[str | None] = mapped_column(String(128))  # Windows/Linux account

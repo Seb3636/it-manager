@@ -1199,22 +1199,25 @@ def all_reports(request: Request, status: str | None = None, db: Session = Depen
     from ..models import UserReport
     from ..services import helpdesk
     scope = tenancy.selection(request, user)
-    q = select(UserReport, Host).join(Host, Host.id == UserReport.host_id).order_by(UserReport.id.desc()).limit(500)
+    q = (select(UserReport, Host).join(Host, Host.id == UserReport.host_id, isouter=True)
+         .order_by(UserReport.id.desc()).limit(500))
     if status in ("open", "done"):
         q = q.where(UserReport.status == status)
     out = []
     for r, h in db.execute(q).all():
-        if not tenancy.visible(h.customer_id, scope):
+        cust = h.customer_id if h else r.customer_id          # host-less tickets carry their own customer
+        if not tenancy.visible(cust, scope):
             continue
         d = helpdesk.as_dict(r)
-        d["host"] = h.name
-        d["customer_id"] = h.customer_id
+        d["host"] = h.name if h else None
+        d["customer_id"] = cust
         out.append(d)
     return out
 
 
 class ReportCreateIn(BaseModel):
-    host_id: int
+    host_id: int | None = None
+    customer_id: int | None = None          # for a ticket without a host (general request)
     name: str | None = None
     contact: str | None = None
     scope: str = "user"
@@ -1225,19 +1228,30 @@ class ReportCreateIn(BaseModel):
 
 @router.post("/reports")
 async def create_report(data: ReportCreateIn, db: Session = Depends(get_db), user=Depends(require("operator"))):
-    """Log a ticket by hand from the web UI (e.g. a phone/e-mail request) – same alarm/notification path as the agent."""
+    """Log a ticket by hand from the web UI (e.g. a phone/e-mail request) – same alarm/notification path as the agent.
+    Either tied to a host, or host-less (then optionally scoped to a customer)."""
     from ..services import helpdesk
     if not (data.short or "").strip():
         raise HTTPException(400, "Kurzbeschreibung fehlt")
-    host = db.get(Host, data.host_id)
-    if not host:
-        raise HTTPException(404, "Host nicht gefunden")
-    if not tenancy.visible(host.customer_id, tenancy.allowed(user)):
-        raise HTTPException(403, "Kein Zugriff auf diesen Host")
+    allowed = tenancy.allowed(user)
+    customer_id = data.customer_id
+    if data.host_id:
+        host = db.get(Host, data.host_id)
+        if not host:
+            raise HTTPException(404, "Host nicht gefunden")
+        if not tenancy.visible(host.customer_id, allowed):
+            raise HTTPException(403, "Kein Zugriff auf diesen Host")
+        customer_id = host.customer_id
+    else:  # host-less: a customer is required unless the user may see everything
+        if customer_id is None and allowed is not None:
+            raise HTTPException(400, "Bitte einen Kunden wählen")
+        if customer_id is not None and not tenancy.visible(customer_id, allowed):
+            raise HTTPException(403, "Kein Zugriff auf diesen Kunden")
     payload = data.model_dump()
     payload["user"] = None                      # manual ticket: no OS account
     payload["name"] = (data.name or "").strip() or f"erfasst von {user.username}"
-    r = await helpdesk.create(host.id, payload)
+    payload["customer_id"] = customer_id
+    r = await helpdesk.create(data.host_id, payload)
     audit(user, "report_created", f"#{r.id}", data.short[:120])
     return helpdesk.as_dict(r)
 

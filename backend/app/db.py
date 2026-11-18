@@ -73,3 +73,40 @@ def migrate():
                         default = ""
                 conn.execute(text(f'ALTER TABLE "{table.name}" ADD COLUMN "{col.name}" {ddl_type}{default}'))
                 log.info("Migration: %s.%s hinzugefügt", table.name, col.name)
+    _user_reports_host_optional()
+
+
+def _user_reports_host_optional():
+    """user_reports.host_id war NOT NULL; für allgemeine (host-lose) Tickets muss es nullbar sein. SQLite kann ein
+    NOT NULL nicht per ALTER lösen, daher einmalig die Tabelle neu aufbauen (nichts verweist per FK auf sie)."""
+    import logging
+
+    from sqlalchemy import inspect, text
+    log = logging.getLogger("itm.db")
+    insp = inspect(engine)
+    if not insp.has_table("user_reports"):
+        return
+    cols = insp.get_columns("user_reports")
+    hid = next((c for c in cols if c["name"] == "host_id"), None)
+    if not hid or hid.get("nullable", True):
+        return  # bereits nullbar (oder frische DB)
+    names = [c["name"] for c in cols]
+    defs = []
+    for c in cols:
+        line = f'"{c["name"]}" {c["type"].compile(dialect=engine.dialect)}'
+        if c.get("primary_key"):
+            line += " PRIMARY KEY"
+        elif c["name"] != "host_id" and not c.get("nullable", True):
+            line += " NOT NULL"
+        defs.append(line)
+    defs.append('FOREIGN KEY("host_id") REFERENCES hosts(id) ON DELETE SET NULL')
+    collist = ", ".join(f'"{n}"' for n in names)
+    with engine.begin() as conn:
+        conn.execute(text("DROP TABLE IF EXISTS _user_reports_new"))
+        conn.execute(text(f'CREATE TABLE _user_reports_new ({", ".join(defs)})'))
+        conn.execute(text(f'INSERT INTO _user_reports_new ({collist}) SELECT {collist} FROM user_reports'))
+        conn.execute(text("DROP TABLE user_reports"))
+        conn.execute(text("ALTER TABLE _user_reports_new RENAME TO user_reports"))
+        conn.execute(text('CREATE INDEX IF NOT EXISTS ix_user_reports_host_id ON user_reports (host_id)'))
+        conn.execute(text('CREATE INDEX IF NOT EXISTS ix_user_reports_customer_id ON user_reports (customer_id)'))
+    log.info("Migration: user_reports.host_id auf optional umgestellt (Tabelle neu aufgebaut)")

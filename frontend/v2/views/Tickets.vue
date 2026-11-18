@@ -18,17 +18,21 @@ const hosts = ref([])
 const form = ref(null)
 const SCOPES = { user: 'Einzelner Benutzer', department: 'Abteilung', company: 'Ganzes Unternehmen' }
 const PRIOS = { high: 'Sehr wichtig', normal: 'Wichtig', low: 'Nicht wichtig' }
-function blankForm() { return { host_id: '', name: '', contact: '', scope: 'user', short: '', details: '', priority: 'normal' } }
+function blankForm() { return { host_id: '', customer_id: store.customer || '', name: '', contact: '', scope: 'user', short: '', details: '', priority: 'normal' } }
 async function openCreate() {
   if (!hosts.value.length) { try { hosts.value = await get('/hosts', { silent: true }) } catch {} }
   form.value = blankForm()
 }
 async function submitNew() {
-  if (!form.value.short.trim()) return toast('Bitte eine Kurzbeschreibung eingeben', 'error')
-  if (!form.value.host_id) return toast('Bitte einen betroffenen Host wählen', 'error')
+  const f = form.value
+  if (!f.short.trim()) return toast('Bitte eine Kurzbeschreibung eingeben', 'error')
   busy.value = true
   try {
-    await post('/reports', { ...form.value, host_id: Number(form.value.host_id) })
+    await post('/reports', {
+      ...f,
+      host_id: f.host_id ? Number(f.host_id) : null,
+      customer_id: !f.host_id && f.customer_id ? Number(f.customer_id) : null,
+    })
     toast('Ticket erstellt', 'success')
     form.value = null
     await load()
@@ -87,7 +91,8 @@ async function done(r) {
         <div class="grow" style="min-width:0">
           <div class="ellipsis"><strong>{{ r.short }}</strong></div>
           <div class="small muted ellipsis">
-            <router-link class="link" :to="`/hosts/${r.host_id}`" @click.stop>{{ r.host }}</router-link>
+            <router-link v-if="r.host_id" class="link" :to="`/hosts/${r.host_id}`" @click.stop>{{ r.host }}</router-link>
+            <span v-else>Allgemein</span>
             · {{ r.reporter_name || r.reporter || 'unbekannt' }} · {{ r.scope_label }}
           </div>
         </div>
@@ -113,8 +118,13 @@ async function done(r) {
   <Modal v-if="form" title="Neues Ticket" @close="form = null">
     <label class="field"><span>Betroffener Host</span>
       <select v-model="form.host_id">
-        <option value="" disabled>– bitte wählen –</option>
+        <option value="">Kein bestimmter Host (allgemeines Anliegen)</option>
         <option v-for="h in hosts" :key="h.id" :value="h.id">{{ h.name }}<template v-if="multiCustomer && h.customer_id"> · {{ customerName(h.customer_id) }}</template></option>
+      </select></label>
+    <label v-if="!form.host_id && store.customers.length" class="field"><span>Kunde</span>
+      <select v-model="form.customer_id">
+        <option value="">– kein bestimmter Kunde –</option>
+        <option v-for="c in store.customers" :key="c.id" :value="c.id">{{ c.name }}</option>
       </select></label>
     <label class="field"><span>Kurzbeschreibung</span>
       <input v-model="form.short" maxlength="160" placeholder="z. B. Drucker im Büro geht nicht" /></label>
@@ -134,7 +144,7 @@ async function done(r) {
     </div>
     <template #foot>
       <button class="btn ghost" @click="form = null">Abbrechen</button>
-      <button class="btn primary" :disabled="busy || !form.short.trim() || !form.host_id" @click="submitNew">
+      <button class="btn primary" :disabled="busy || !form.short.trim()" @click="submitNew">
         <span v-if="busy" class="spin" style="width:14px;height:14px;border-width:2px"></span><span v-else>Ticket erstellen</span>
       </button>
     </template>
