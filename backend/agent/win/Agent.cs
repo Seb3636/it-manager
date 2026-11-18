@@ -111,6 +111,7 @@ Get-CimInstance Win32_Process -Filter ""Name='powershell.exe'"" | Where-Object {
                     HttpReport();
                 }
             } catch (Exception e) { Error("Meldung fehlgeschlagen: " + e.Message); }
+            try { Help.ForwardOutbox(_cfg["url"], _cfg["token"]); } catch (Exception e) { Error("Hilfe-Meldungen: " + e.Message); }
             for (int i = 0; i < interval * 2 && !_stop; i++) Thread.Sleep(500);
         }
         Log("Agent wird beendet (Dienst gestoppt)");
