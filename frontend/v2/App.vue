@@ -1,9 +1,9 @@
 <script setup>
-import { computed, onMounted, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { branding } from '../src/branding'
 import {
-  can, connectWs, disconnectWs, dismiss, loadCustomers, restricted,
+  can, connectWs, disconnectWs, dismiss, loadCustomers, on, restricted,
   setCustomer, store, toggleTheme,
 } from './store'
 import { get, post } from './api'
@@ -23,6 +23,7 @@ const NAV = [
   { to: '/certificates', ico: '⛨', label: 'Zertifikate' },
   { sep: true },
   { to: '/alerts', ico: '⚠', label: 'Alarme' },
+  { to: '/tickets', ico: '🎫', label: 'Tickets', role: 'operator' },
   { to: '/checks', ico: '✓', label: 'Checks' },
   { to: '/webscan', ico: '🛡', label: 'Web-Sicherheit', role: 'operator' },
   { to: '/breachwatch', ico: '🔓', label: 'Datenleck-Überwachung', role: 'operator' },
@@ -47,6 +48,13 @@ const nav = computed(() => {
 const title = computed(() => route.meta.title || branding.name)
 const initials = computed(() => (store.user?.username || '?').slice(0, 2).toUpperCase())
 
+const openTickets = ref(0)
+async function loadTickets() {
+  if (!store.user || !can('operator')) { openTickets.value = 0; return }
+  try { openTickets.value = (await get('/reports?status=open', { silent: true })).length } catch {}
+}
+on('report', loadTickets)
+
 async function checkAuth() {
   try { store.user = await get('/auth/me', { silent: true }) } catch { store.user = null }
   store.authChecked = true
@@ -54,9 +62,11 @@ async function checkAuth() {
 onMounted(async () => { document.documentElement.dataset.theme = store.theme; await router.isReady(); checkAuth() })
 
 watch(() => store.user, u => {
-  if (u) { connectWs(); loadCustomers() }
-  else { disconnectWs(); if (store.authChecked && !route.meta.public) router.push('/login') }
+  if (u) { connectWs(); loadCustomers(); loadTickets() }
+  else { disconnectWs(); openTickets.value = 0; if (store.authChecked && !route.meta.public) router.push('/login') }
 })
+// reloading when the customer filter changes keeps the rail badge in sync with the inbox
+watch(() => store.customer, loadTickets)
 watch(() => [store.authChecked, route.path], () => {
   if (store.authChecked && !store.user && !route.meta.public) router.push('/login')
 })
@@ -80,6 +90,7 @@ async function logout() { await post('/auth/logout'); store.user = null }
         <router-link v-else :to="n.to" class="rail-link"
           :class="{ active: n.to === '/' ? route.path === '/' : route.path.startsWith(n.to) }">
           <span>{{ n.ico }}</span><span class="tip">{{ n.label }}</span>
+          <span v-if="n.to === '/tickets' && openTickets" class="rail-badge">{{ openTickets > 99 ? '99+' : openTickets }}</span>
         </router-link>
       </template>
       <div class="grow"></div>

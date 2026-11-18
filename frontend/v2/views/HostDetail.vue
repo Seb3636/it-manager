@@ -8,6 +8,7 @@ import MetricChart from '../../src/components/MetricChart.vue'
 import Modal from '../components/Modal.vue'
 import Terminal from '../components/Terminal.vue'
 import RemoteDesktop from '../components/RemoteDesktop.vue'
+import HostReports from '../components/HostReports.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -503,6 +504,9 @@ async function removeHost() {
           </template>
         </div>
       </div>
+
+      <!-- user problem reports ("Hilfe" shortcut) -->
+      <HostReports :host-id="host.id" />
     </div>
 
     <Modal v-if="logsModal" :title="`Logs · ${logsModal.name}`" @close="logsModal = null">

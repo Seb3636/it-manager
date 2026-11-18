@@ -25,6 +25,7 @@ const routes = [
   { path: '/breachwatch', component: () => import('./views/BreachWatch.vue'), meta: { title: 'Datenleck-Überwachung' } },
   { path: '/notifications', component: () => import('./views/Notifications.vue'), meta: { title: 'Benachrichtigungen' } },
   { path: '/messages', component: () => import('./views/Messages.vue'), meta: { title: 'Mitteilungen' } },
+  { path: '/tickets', component: () => import('./views/Tickets.vue'), meta: { title: 'Tickets' } },
   { path: '/scripts', component: () => import('./views/Scripts.vue'), meta: { title: 'Skripte' } },
   { path: '/jobs', component: () => import('./views/Jobs.vue'), meta: { title: 'Zeitpläne' } },
   { path: '/runs', component: () => import('./views/Runs.vue'), meta: { title: 'Ausführungen' } },

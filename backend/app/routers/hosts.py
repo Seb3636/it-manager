@@ -1193,6 +1193,26 @@ def host_reports(hid: int, db: Session = Depends(get_db), _=Depends(current_user
     return [helpdesk.as_dict(r) for r in rows]
 
 
+@router.get("/reports")
+def all_reports(request: Request, status: str | None = None, db: Session = Depends(get_db), user=Depends(current_user)):
+    """Central inbox: user problem reports across all hosts (filtered to the selected customer)."""
+    from ..models import UserReport
+    from ..services import helpdesk
+    scope = tenancy.selection(request, user)
+    q = select(UserReport, Host).join(Host, Host.id == UserReport.host_id).order_by(UserReport.id.desc()).limit(500)
+    if status in ("open", "done"):
+        q = q.where(UserReport.status == status)
+    out = []
+    for r, h in db.execute(q).all():
+        if not tenancy.visible(h.customer_id, scope):
+            continue
+        d = helpdesk.as_dict(r)
+        d["host"] = h.name
+        d["customer_id"] = h.customer_id
+        out.append(d)
+    return out
+
+
 class ReportDoneIn(BaseModel):
     note: str | None = None
 
