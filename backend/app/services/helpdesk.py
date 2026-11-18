@@ -15,6 +15,16 @@ PRIORITIES = {"high": ("critical", "sehr wichtig"), "normal": ("warning", "wicht
 RATE_LIMIT = 10  # reports per host and hour
 
 
+def _scope_prefix(r: UserReport) -> str:
+    """Alert-event key prefix for this report: host-based, else customer-based, else a host-less marker.
+    Must parse cleanly in mail._scope / tenancy.of_key (no "hostNone")."""
+    if r.host_id:
+        return f"host{r.host_id}"
+    if r.customer_id:
+        return f"cust{r.customer_id}"
+    return "ticket"
+
+
 def config() -> dict:
     from ..security import get_setting
     cfg = get_setting("help_shortcut") or {}
@@ -94,8 +104,9 @@ async def create(host_id: int | None, data: dict) -> UserReport:
         rule = _rule(db)
         if rule.enabled:
             sev = PRIORITIES[r.priority][0]
-            await _apply(db, rule, [(f"report{r.id}", message(r, host))], f"host{host_id}", sev)
-            ev = db.scalar(select(AlertEvent).where(AlertEvent.rule_id == rule.id, AlertEvent.key == f"host{host_id}:report{r.id}"))
+            prefix = _scope_prefix(r)
+            await _apply(db, rule, [(f"report{r.id}", message(r, host))], prefix, sev)
+            ev = db.scalar(select(AlertEvent).where(AlertEvent.rule_id == rule.id, AlertEvent.key == f"{prefix}:report{r.id}"))
             r.event_id = ev.id if ev else None
             db.commit()
         db.refresh(r)
@@ -118,7 +129,7 @@ async def resolve(report_id: int, user: str, note: str | None = None) -> UserRep
         if ev and ev.resolved is None:  # the "Behoben" notification carries who closed it and the note
             ev.message = f"{ev.message}\n\nErledigt von {user}" + (f": {note}" if note else "")
             db.commit()
-        await _apply(db, rule, [(f"report{r.id}", None)], f"host{r.host_id}", PRIORITIES.get(r.priority, ("warning",))[0])
+        await _apply(db, rule, [(f"report{r.id}", None)], _scope_prefix(r), PRIORITIES.get(r.priority, ("warning",))[0])
         db.refresh(r)
         db.expunge(r)
     hub.publish("report", {"host_id": r.host_id, "id": r.id})

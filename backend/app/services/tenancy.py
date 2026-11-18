@@ -116,10 +116,12 @@ def of_cert(cid) -> int | None:
 
 def of_key(key: str) -> int | None:
     """Customer of an alert event from its key (host3:…, sw2:…, cert1:…, bkjob4:…, web5:…)."""
-    m = re.match(r"(host|sw|cert|bkjob|web|brw)(\d+)", key or "")
+    m = re.match(r"(host|sw|cert|bkjob|web|brw|cust)(\d+)", key or "")
     if not m:
         return None
     kind, oid = m.group(1), int(m.group(2))
+    if kind == "cust":              # host-less ticket scoped directly to a customer
+        return oid
     if kind == "host":
         return of_host(oid)
     if kind == "sw":

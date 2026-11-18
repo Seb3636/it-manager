@@ -186,9 +186,13 @@ def _scope(key: str | None, host_ids: list[int] | None, cert_id: int | None):
     """Derive host/cert context from an AlertEvent key like 'host3:/var' or 'cert2:'."""
     hosts = list(host_ids or [])
     if key and key.startswith("host"):
-        hosts.append(int(key[4:].split(":", 1)[0]))
+        hid = key[4:].split(":", 1)[0]
+        if hid.isdigit():                       # "hostNone:…" (host-less ticket) carries no host
+            hosts.append(int(hid))
     if key and key.startswith("cert"):
-        cert_id = int(key[4:].split(":", 1)[0])
+        cid = key[4:].split(":", 1)[0]
+        if cid.isdigit():
+            cert_id = int(cid)
     return hosts, cert_id
 
 
