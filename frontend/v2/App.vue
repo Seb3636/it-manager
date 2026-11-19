@@ -8,36 +8,37 @@ import {
 } from './store'
 import { get, post } from './api'
 import Search from './components/Search.vue'
+import Icon from './components/Icon.vue'
 
 const router = useRouter()
 const route = useRoute()
 
 const NAV = [
-  { to: '/', ico: '▦', label: 'Übersicht' },
-  { to: '/customers', ico: '◫', label: 'Kunden' },
-  { to: '/documents', ico: '▣', label: 'Dokumente' },
+  { to: '/', ico: 'grid', label: 'Übersicht' },
+  { to: '/customers', ico: 'building', label: 'Kunden' },
+  { to: '/documents', ico: 'file', label: 'Dokumente' },
   { sep: true },
-  { to: '/hosts', ico: '▤', label: 'Hosts' },
-  { to: '/network', ico: '⇄', label: 'Netzwerkgeräte' },
-  { to: '/webproxy', ico: '◱', label: 'Virtueller Browser', role: 'operator', module: 'network' },
-  { to: '/certificates', ico: '⛨', label: 'Zertifikate' },
+  { to: '/hosts', ico: 'monitor', label: 'Hosts' },
+  { to: '/network', ico: 'network', label: 'Netzwerkgeräte' },
+  { to: '/webproxy', ico: 'globe', label: 'Virtueller Browser', role: 'operator', module: 'network' },
+  { to: '/certificates', ico: 'certificate', label: 'Zertifikate' },
   { sep: true },
-  { to: '/alerts', ico: '⚠', label: 'Alarme' },
-  { to: '/tickets', ico: '🎫', label: 'Tickets', role: 'operator' },
-  { to: '/checks', ico: '✓', label: 'Checks' },
-  { to: '/webscan', ico: '🛡', label: 'Web-Sicherheit', role: 'operator' },
-  { to: '/breachwatch', ico: '🔓', label: 'Datenleck-Überwachung', role: 'operator' },
-  { to: '/notifications', ico: '✉', label: 'Benachrichtigungen' },
-  { to: '/messages', ico: '❏', label: 'Mitteilungen', role: 'operator' },
+  { to: '/alerts', ico: 'alert', label: 'Alarme' },
+  { to: '/tickets', ico: 'ticket', label: 'Tickets', role: 'operator' },
+  { to: '/checks', ico: 'checks', label: 'Checks' },
+  { to: '/webscan', ico: 'shield', label: 'Web-Sicherheit', role: 'operator' },
+  { to: '/breachwatch', ico: 'unlock', label: 'Datenleck-Überwachung', role: 'operator' },
+  { to: '/notifications', ico: 'mail', label: 'Benachrichtigungen' },
+  { to: '/messages', ico: 'message', label: 'Mitteilungen', role: 'operator' },
   { sep: true },
-  { to: '/scripts', ico: '❯', label: 'Skripte' },
-  { to: '/jobs', ico: '◷', label: 'Zeitpläne' },
-  { to: '/runs', ico: '☰', label: 'Ausführungen' },
-  { to: '/backups', ico: '⛁', label: 'Backups', role: 'operator' },
+  { to: '/scripts', ico: 'code', label: 'Skripte' },
+  { to: '/jobs', ico: 'clock', label: 'Zeitpläne' },
+  { to: '/runs', ico: 'play', label: 'Ausführungen' },
+  { to: '/backups', ico: 'database', label: 'Backups', role: 'operator' },
   { sep: true },
-  { to: '/users', ico: '◑', label: 'Benutzer', role: 'admin' },
-  { to: '/settings', ico: '⚙', label: 'Einstellungen', role: 'admin' },
-  { to: '/audit', ico: '✎', label: 'Audit-Log', role: 'admin' },
+  { to: '/users', ico: 'users', label: 'Benutzer', role: 'admin' },
+  { to: '/settings', ico: 'gear', label: 'Einstellungen', role: 'admin' },
+  { to: '/audit', ico: 'clipboard', label: 'Audit-Log', role: 'admin' },
 ]
 const nav = computed(() => {
   const hidden = branding.hidden_modules || []
@@ -89,13 +90,13 @@ async function logout() { await post('/auth/logout'); store.user = null }
         <div v-if="n.sep" class="rail-sep"></div>
         <router-link v-else :to="n.to" class="rail-link"
           :class="{ active: n.to === '/' ? route.path === '/' : route.path.startsWith(n.to) }">
-          <span>{{ n.ico }}</span><span class="tip">{{ n.label }}</span>
+          <Icon :name="n.ico" /><span class="tip">{{ n.label }}</span>
           <span v-if="n.to === '/tickets' && openTickets" class="rail-badge">{{ openTickets > 99 ? '99+' : openTickets }}</span>
         </router-link>
       </template>
       <div class="grow"></div>
-      <button class="rail-link" title="Hell/Dunkel" @click="toggleTheme"><span>◐</span><span class="tip">Hell / Dunkel</span></button>
-      <a href="/" class="rail-link" title="Klassische Oberfläche"><span>⤵</span><span class="tip">Klassische Oberfläche</span></a>
+      <button class="rail-link" title="Hell/Dunkel" @click="toggleTheme"><Icon name="theme" /><span class="tip">Hell / Dunkel</span></button>
+      <a href="/" class="rail-link" title="Klassische Oberfläche"><Icon name="classic" /><span class="tip">Klassische Oberfläche</span></a>
       <router-link to="/profile" class="rail-link" :class="{ active: route.path === '/profile' }">
         <span>{{ initials }}</span><span class="tip">{{ store.user.username }} · abmelden</span>
       </router-link>
