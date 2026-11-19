@@ -147,6 +147,7 @@ def get_host(hid: int, db: Session = Depends(get_db), _=Depends(current_user)):
             "description": h.description, "host_key": h.host_key, "agent_version": h.agent_version,
             "agent_installed": bool(h.agent_token_hash), "snapshot": h.snapshot,
             "created": h.created, "machine_id": h.machine_id, "veeam": h.veeam,
+            "alert_offline": h.alert_offline is not False,
             "is_self": monitor.self_host_id() == h.id}
 
 
@@ -190,6 +191,7 @@ def set_subtitle(hid: int, data: SubtitleIn, db: Session = Depends(get_db), user
 class HostAccessIn(BaseModel):
     transport: str | None = None  # ssh | agent
     monitor_only: bool | None = None
+    alert_offline: bool | None = None
 
 
 @router.post("/hosts/{hid}/approve")
@@ -212,8 +214,11 @@ def host_access(hid: int, data: HostAccessIn, db: Session = Depends(get_db), use
         h.transport = data.transport
     if data.monitor_only is not None:
         h.monitor_only = data.monitor_only
+    if data.alert_offline is not None:
+        h.alert_offline = data.alert_offline
     db.commit()
-    audit(user, "host_access_changed", h.name, detail=f"transport={h.transport or 'ssh'} monitor_only={bool(h.monitor_only)}")
+    audit(user, "host_access_changed", h.name,
+          detail=f"transport={h.transport or 'ssh'} monitor_only={bool(h.monitor_only)} alert_offline={h.alert_offline is not False}")
     return monitor.host_summary(h)
 
 

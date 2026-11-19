@@ -709,6 +709,11 @@ async function removeHost() {
         <div class="muted small" style="margin-top:8px">Agent installieren/entfernen, Proxmox-API, Bildschirm-Fernzugriff und UniFi-Sites in der <a :href="`/hosts/${id}`" class="link">klassischen Ansicht</a>.</div>
       </div>
 
+      <div class="card" style="padding:12px;margin-top:6px">
+        <label class="row" style="gap:6px"><input type="checkbox" :checked="host.alert_offline !== false" style="width:auto" @change="setAccess({ alert_offline: $event.target.checked })" /> Alarm, wenn dieser Host offline ist</label>
+        <div class="muted small" style="margin-top:8px">Aus: Für diesen Host wird kein Offline-Alarm ausgelöst (z. B. bei Geräten, die absichtlich abgeschaltet werden). Andere Alarme bleiben aktiv.</div>
+      </div>
+
       <template #foot>
         <button class="btn ghost" style="margin-right:auto;color:var(--crit)" @click="removeHost">Host löschen</button>
         <button class="btn ghost" @click="settings = null">Abbrechen</button>

@@ -87,6 +87,7 @@ class Host(Base):
     machine_id: Mapped[str | None] = mapped_column(String(64), index=True)
     approved: Mapped[bool | None] = mapped_column(Boolean)  # False = enrolled, waiting for approval (no commands)
     monitor_only: Mapped[bool | None] = mapped_column(Boolean)  # agent refuses commands
+    alert_offline: Mapped[bool | None] = mapped_column(Boolean)  # None/True = alarm when offline; False = suppressed for this host
     enroll_token_id: Mapped[int | None] = mapped_column(Integer)
     agent_token_hash: Mapped[str | None] = mapped_column(String(128))
     agent_version: Mapped[str | None] = mapped_column(String(32))

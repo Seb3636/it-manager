@@ -128,6 +128,8 @@ def _host_checks(rule: AlertRule, host: Host) -> list[tuple[str, str | None]]:
     s = host.snapshot or {}
     t = rule.threshold
     if rule.kind == "offline":
+        if host.alert_offline is False:
+            return [("", None)]  # offline alert disabled for this host – resolve any open alert, never fire
         if host.status != "offline":
             return [("", None)]  # back online – resolve any open alert
         grace = rule.threshold if rule.threshold and rule.threshold > 0 else HOST_OFFLINE_GRACE
