@@ -100,12 +100,13 @@ button { font-family: inherit; }
 .rail-link:hover { background: var(--surface-hover); color: var(--text); }
 .rail-link.active { background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--accent); border-color: color-mix(in srgb, var(--accent) 35%, transparent); }
 .rail-link.active::before { content: ""; position: absolute; left: -10px; top: 12px; bottom: 12px; width: 3px; border-radius: 3px; background: var(--accent); }
-.rail-link .tip {
-  position: absolute; left: 60px; white-space: nowrap; background: var(--surface-solid); color: var(--text);
-  padding: 6px 10px; border-radius: 9px; font-size: 13px; border: 1px solid var(--border); box-shadow: var(--shadow);
-  opacity: 0; pointer-events: none; transform: translateX(-6px); transition: all .14s ease; z-index: 30;
+.rail-tip {
+  position: fixed; left: 76px; transform: translateY(-50%); white-space: nowrap;
+  background: var(--surface-solid); color: var(--text); padding: 6px 10px; border-radius: 9px;
+  font-size: 13px; font-weight: 500; border: 1px solid var(--border); box-shadow: var(--shadow);
+  pointer-events: none; z-index: 100; animation: tip-in .12s ease;
 }
-.rail-link:hover .tip { opacity: 1; transform: translateX(0); }
+@keyframes tip-in { from { opacity: 0; transform: translate(-6px, -50%); } to { opacity: 1; transform: translate(0, -50%); } }
 .rail-badge {
   position: absolute; top: 2px; right: 2px; min-width: 17px; height: 17px; padding: 0 4px; border-radius: 9px;
   background: var(--crit); color: #fff; font-size: 10.5px; font-weight: 700; line-height: 17px; text-align: center;
@@ -329,7 +330,7 @@ input:focus, select:focus, textarea:focus { border-color: var(--accent); }
   .rail .logo, .rail .grow { display: none; }
   .rail-link { flex: 0 0 auto; width: 46px; scroll-snap-align: start; }
   .rail-sep { width: 1px; height: 24px; margin: 0 4px; flex: 0 0 auto; }
-  .rail-link .tip { display: none; }
+  .rail-tip { display: none; }
   .rail-link.active::before { left: 12px; right: 12px; top: auto; bottom: -8px; width: auto; height: 3px; }
   .main { padding-bottom: calc(72px + env(safe-area-inset-bottom)); }
   .content { padding: 18px 16px; }

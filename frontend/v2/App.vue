@@ -49,6 +49,15 @@ const nav = computed(() => {
 const title = computed(() => route.meta.title || branding.name)
 const initials = computed(() => (store.user?.username || '?').slice(0, 2).toUpperCase())
 
+// Hover-Tooltip für die Seitenleiste: ein einzelnes fixed-Element, das der Hover
+// setzt. (Die Rail scrollt mit overflow-x:hidden und würde ein inneres Tooltip klippen.)
+const tip = ref({ show: false, text: '', y: 0 })
+function showTip(e, text) {
+  const r = e.currentTarget.getBoundingClientRect()
+  tip.value = { show: true, text, y: r.top + r.height / 2 }
+}
+function hideTip() { tip.value.show = false }
+
 const openTickets = ref(0)
 async function loadTickets() {
   if (!store.user || !can('operator')) { openTickets.value = 0; return }
@@ -89,18 +98,21 @@ async function logout() { await post('/auth/logout'); store.user = null }
       <template v-for="(n, i) in nav" :key="i">
         <div v-if="n.sep" class="rail-sep"></div>
         <router-link v-else :to="n.to" class="rail-link"
-          :class="{ active: n.to === '/' ? route.path === '/' : route.path.startsWith(n.to) }">
-          <Icon :name="n.ico" /><span class="tip">{{ n.label }}</span>
+          :class="{ active: n.to === '/' ? route.path === '/' : route.path.startsWith(n.to) }"
+          @mouseenter="showTip($event, n.label)" @mouseleave="hideTip" @click="hideTip">
+          <Icon :name="n.ico" />
           <span v-if="n.to === '/tickets' && openTickets" class="rail-badge">{{ openTickets > 99 ? '99+' : openTickets }}</span>
         </router-link>
       </template>
       <div class="grow"></div>
-      <button class="rail-link" title="Hell/Dunkel" @click="toggleTheme"><Icon name="theme" /><span class="tip">Hell / Dunkel</span></button>
-      <a href="/" class="rail-link" title="Klassische Oberfläche"><Icon name="classic" /><span class="tip">Klassische Oberfläche</span></a>
-      <router-link to="/profile" class="rail-link" :class="{ active: route.path === '/profile' }">
-        <span>{{ initials }}</span><span class="tip">{{ store.user.username }} · abmelden</span>
+      <button class="rail-link" @click="toggleTheme" @mouseenter="showTip($event, 'Hell / Dunkel')" @mouseleave="hideTip"><Icon name="theme" /></button>
+      <a href="/" class="rail-link" @mouseenter="showTip($event, 'Klassische Oberfläche')" @mouseleave="hideTip"><Icon name="classic" /></a>
+      <router-link to="/profile" class="rail-link" :class="{ active: route.path === '/profile' }"
+        @mouseenter="showTip($event, store.user.username + ' · abmelden')" @mouseleave="hideTip" @click="hideTip">
+        <span>{{ initials }}</span>
       </router-link>
     </aside>
+    <div v-if="tip.show" class="rail-tip" :style="{ top: tip.y + 'px' }">{{ tip.text }}</div>
 
     <div class="main">
       <header class="topbar">
