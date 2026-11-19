@@ -94,6 +94,7 @@ def host_summary(h: Host) -> dict:
         "desktop": {"enabled": bool((h.desktop or {}).get("enabled")), "protocol": (h.desktop or {}).get("protocol"),
                     "assist": bool(((h.desktop or {}).get("assist") or {}).get("installed"))},
         "hyperv": _hv_summary(h), "approved": h.approved is not False, "monitor_only": bool(h.monitor_only),
+        "alert_offline": h.alert_offline is not False,
         "os": s.get("os"), "cpu": s.get("cpu"), "mem": (s.get("mem") or {}).get("percent"),
         "disk": max((d["percent"] for d in disks), default=None), "load": (s.get("load") or [None])[0],
         "uptime": s.get("uptime"), "net": s.get("net"),

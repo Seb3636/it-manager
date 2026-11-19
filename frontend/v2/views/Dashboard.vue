@@ -44,7 +44,7 @@ function dur(r) {
 }
 
 const attention = computed(() => hosts.value
-  .filter(h => h.status === 'offline' || (h.cpu ?? 0) >= 90 || (h.mem ?? 0) >= 90 || (h.disk ?? 0) >= 90)
+  .filter(h => (h.status === 'offline' && h.alert_offline !== false) || (h.cpu ?? 0) >= 90 || (h.mem ?? 0) >= 90 || (h.disk ?? 0) >= 90)
   .slice(0, 6))
 
 const kpis = computed(() => {
