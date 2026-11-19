@@ -454,11 +454,10 @@ async function removeHost() {
 
       <!-- Veeam backup (read-only) -->
       <div v-if="veeamShow" class="card">
-        <div class="row" style="margin-bottom:8px;gap:8px;align-items:center">
+        <div class="row" style="margin-bottom:8px;gap:8px;align-items:center;flex-wrap:wrap">
           <h3 style="margin:0;font-size:16px">Veeam-Backup</h3>
-          <span v-if="veeamProduct" class="badge info nowrap">{{ veeamProduct }}</span>
-          <span class="grow"></span>
-          <button v-if="can('operator') && host.status === 'online'" class="btn sm ghost" :disabled="busy.veeam" @click="refreshVeeam">
+          <span v-if="veeamProduct" class="badge info">{{ veeamProduct }}</span>
+          <button v-if="can('operator') && host.status === 'online'" class="btn sm ghost nowrap" style="margin-left:auto" :disabled="busy.veeam" @click="refreshVeeam">
             <span v-if="busy.veeam" class="spin" style="width:13px;height:13px;border-width:2px"></span><span v-else>Aktualisieren</span>
           </button>
         </div>
