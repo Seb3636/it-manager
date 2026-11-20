@@ -316,6 +316,7 @@ async function removeHost() {
         <span class="dot" :class="host.status === 'online' ? 'ok' : host.status === 'offline' ? 'crit' : ''"></span>
         {{ host.status === 'online' ? 'Online' : host.status === 'offline' ? 'Offline' : 'Unbekannt' }}
       </span>
+      <span class="badge" :title="host.kind === 'client' ? 'Arbeitsplatz/Client' : 'Server'">{{ host.kind === 'client' ? '🖥 Client' : '▤ Server' }}</span>
       <div class="right row wrap" style="gap:6px">
         <span v-if="host.uptime" class="badge">⏱ {{ duration(host.uptime) }}</span>
         <span v-if="host.agent_connected" class="badge ok">Agent</span>
@@ -709,8 +710,16 @@ async function removeHost() {
       </div>
 
       <div class="card" style="padding:12px;margin-top:6px">
-        <label class="row" style="gap:6px"><input type="checkbox" :checked="host.alert_offline !== false" style="width:auto" @change="setAccess({ alert_offline: $event.target.checked })" /> Alarm, wenn dieser Host offline ist</label>
-        <div class="muted small" style="margin-top:8px">Aus: Für diesen Host wird kein Offline-Alarm ausgelöst (z. B. bei Geräten, die absichtlich abgeschaltet werden). Andere Alarme bleiben aktiv.</div>
+        <label class="field" style="max-width:280px"><span>Art</span>
+          <select :value="host.kind_override || 'auto'" @change="setAccess({ kind: $event.target.value })">
+            <option value="auto">Automatisch ({{ host.kind === 'client' ? 'Client' : 'Server' }})</option>
+            <option value="server">Server</option>
+            <option value="client">Client / Arbeitsplatz</option>
+          </select>
+        </label>
+        <div class="muted small" style="margin-top:4px">Clients lösen standardmäßig keinen Offline-Alarm aus und werden auf der Startseite getrennt gezählt.</div>
+        <label class="row" style="gap:6px;margin-top:12px"><input type="checkbox" :checked="host.alert_offline !== false" style="width:auto" @change="setAccess({ alert_offline: $event.target.checked })" /> Alarm, wenn dieser Host offline ist</label>
+        <div class="muted small" style="margin-top:8px">Standard: Server alarmieren, Clients nicht. Hier pro Host übersteuerbar – andere Alarme bleiben aktiv.</div>
       </div>
 
       <template #foot>

@@ -47,12 +47,23 @@ const attention = computed(() => hosts.value
   .filter(h => (h.status === 'offline' && h.alert_offline !== false) || (h.cpu ?? 0) >= 90 || (h.mem ?? 0) >= 90 || (h.disk ?? 0) >= 90)
   .slice(0, 6))
 
+// Server/Client getrennt zählen – offline Clients (Betriebszeit) sollen nicht wie ein Ausfall wirken
+const kindStat = k => { const h = hosts.value.filter(x => (x.kind || 'server') === k); return { online: h.filter(x => x.status === 'online').length, total: h.length } }
+const serverStat = computed(() => kindStat('server'))
+const clientStat = computed(() => kindStat('client'))
+
 const kpis = computed(() => {
   const x = s.value
+  const srv = serverStat.value, cl = clientStat.value
   const out = [
-    { ico: '▤', label: 'Hosts online', value: `${x.hosts_online ?? 0}/${x.hosts_total ?? 0}`,
-      tint: x.hosts_online < x.hosts_total ? 'var(--crit)' : 'var(--ok)', to: '/hosts',
-      foot: x.hosts_total ? `${x.hosts_total - x.hosts_online} offline` : 'keine Hosts' },
+    { ico: '▤', label: 'Server online', value: `${srv.online}/${srv.total}`,
+      tint: srv.online < srv.total ? 'var(--crit)' : 'var(--ok)', to: '/hosts',
+      foot: srv.total ? (srv.total - srv.online ? `${srv.total - srv.online} offline` : 'alle online') : 'keine Server' },
+  ]
+  if (cl.total) out.push({ ico: '🖥', label: 'Clients online', value: `${cl.online}/${cl.total}`,
+    tint: cl.online < cl.total ? 'var(--info)' : 'var(--ok)', to: '/hosts',
+    foot: cl.total - cl.online ? `${cl.total - cl.online} offline` : 'alle online' })
+  out.push(
     { ico: '⚠', label: 'Offene Alarme', value: alerts.value.length,
       tint: alerts.value.length ? 'var(--crit)' : 'var(--ok)', to: '/alerts',
       foot: alerts.value.length ? 'brauchen Aufmerksamkeit' : 'alles ruhig' },
@@ -62,7 +73,7 @@ const kpis = computed(() => {
     { ico: '⇄', label: 'Netzwerkgeräte', value: `${x.devices_online ?? 0}/${x.devices_total ?? 0}`,
       tint: x.devices_online < x.devices_total ? 'var(--warn)' : 'var(--ok)', to: '/network',
       foot: x.devices_total ? `${x.devices_total - x.devices_online} offline` : 'keine Geräte' },
-  ]
+  )
   if (x.updates != null) out.push({ ico: '⟳', label: 'Verfügbare Updates', value: x.updates,
     tint: x.updates ? 'var(--warn)' : 'var(--ok)', foot: 'auf allen Hosts' })
   if (x.containers != null && x.containers > 0) out.push({ ico: '◱', label: 'Container', value: `${x.containers_running ?? 0}/${x.containers}`,

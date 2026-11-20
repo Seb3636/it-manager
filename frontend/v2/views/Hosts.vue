@@ -142,6 +142,7 @@ function addTag(e) { const v = e.target.value.trim(); if (v && !form.value.tags.
       <div v-else-if="h.status === 'offline'" class="meta muted">Zuletzt gesehen {{ ago(h.last_seen) }}<template v-if="h.last_error"> · {{ h.last_error }}</template></div>
 
       <div class="row wrap" style="gap:6px;margin-top:auto">
+        <span class="badge" :title="h.kind === 'client' ? 'Client / Arbeitsplatz' : 'Server'">{{ h.kind === 'client' ? '🖥 Client' : '▤ Server' }}</span>
         <span v-if="h.uptime" class="badge">⏱ {{ duration(h.uptime) }}</span>
         <span v-if="h.containers_total" class="badge">◱ {{ h.containers_running }}/{{ h.containers_total }}</span>
         <span v-if="h.updates" class="badge warn">⟳ {{ h.updates }} Updates</span>

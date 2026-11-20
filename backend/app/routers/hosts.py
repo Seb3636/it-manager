@@ -147,7 +147,7 @@ def get_host(hid: int, db: Session = Depends(get_db), _=Depends(current_user)):
             "description": h.description, "host_key": h.host_key, "agent_version": h.agent_version,
             "agent_installed": bool(h.agent_token_hash), "snapshot": h.snapshot,
             "created": h.created, "machine_id": h.machine_id, "veeam": h.veeam,
-            "alert_offline": h.alert_offline is not False,
+            "kind_override": h.kind, "alert_offline_set": h.alert_offline,
             "is_self": monitor.self_host_id() == h.id}
 
 
@@ -192,6 +192,7 @@ class HostAccessIn(BaseModel):
     transport: str | None = None  # ssh | agent
     monitor_only: bool | None = None
     alert_offline: bool | None = None
+    kind: str | None = None  # "auto" | "server" | "client"
 
 
 @router.post("/hosts/{hid}/approve")
@@ -216,9 +217,14 @@ def host_access(hid: int, data: HostAccessIn, db: Session = Depends(get_db), use
         h.monitor_only = data.monitor_only
     if data.alert_offline is not None:
         h.alert_offline = data.alert_offline
+    if data.kind is not None:
+        if data.kind not in ("auto", "server", "client"):
+            raise HTTPException(400, "kind muss auto, server oder client sein")
+        h.kind = None if data.kind == "auto" else data.kind
     db.commit()
     audit(user, "host_access_changed", h.name,
-          detail=f"transport={h.transport or 'ssh'} monitor_only={bool(h.monitor_only)} alert_offline={h.alert_offline is not False}")
+          detail=f"transport={h.transport or 'ssh'} monitor_only={bool(h.monitor_only)} "
+                 f"alert_offline={h.alert_offline} kind={h.kind or 'auto'}")
     return monitor.host_summary(h)
 
 

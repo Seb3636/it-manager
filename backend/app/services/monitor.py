@@ -82,6 +82,24 @@ def _hv_summary(h: Host) -> dict | None:
             "error": hv.get("error")}
 
 
+def host_kind(h: Host) -> str:
+    """server | client. Explicit override wins; otherwise detect from OS (Windows client editions = client)."""
+    if h.kind in ("server", "client"):
+        return h.kind
+    os = ((h.snapshot or {}).get("os") or "").lower()
+    if (h.platform or "linux") == "windows":
+        # Windows Server editions say "Server"; 10/11 and friends are clients
+        return "server" if "server" in os else "client"
+    return "server"  # Linux/unknown default to server (conservative: still alarms when offline)
+
+
+def alert_offline_effective(h: Host) -> bool:
+    """Whether an offline host should raise an alarm. Explicit flag wins; otherwise servers alarm, clients do not."""
+    if h.alert_offline is not None:
+        return h.alert_offline
+    return host_kind(h) == "server"
+
+
 def host_summary(h: Host) -> dict:
     s = h.snapshot or {}
     disks = s.get("disks") or []
@@ -94,7 +112,7 @@ def host_summary(h: Host) -> dict:
         "desktop": {"enabled": bool((h.desktop or {}).get("enabled")), "protocol": (h.desktop or {}).get("protocol"),
                     "assist": bool(((h.desktop or {}).get("assist") or {}).get("installed"))},
         "hyperv": _hv_summary(h), "approved": h.approved is not False, "monitor_only": bool(h.monitor_only),
-        "alert_offline": h.alert_offline is not False,
+        "kind": host_kind(h), "alert_offline": alert_offline_effective(h),
         "os": s.get("os"), "cpu": s.get("cpu"), "mem": (s.get("mem") or {}).get("percent"),
         "disk": max((d["percent"] for d in disks), default=None), "load": (s.get("load") or [None])[0],
         "uptime": s.get("uptime"), "net": s.get("net"),
