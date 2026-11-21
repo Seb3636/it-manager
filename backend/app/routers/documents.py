@@ -10,7 +10,7 @@ from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from ..db import get_db, session
-from ..models import Document, DocumentVersion, Host, NetworkDevice
+from ..models import Customer, Document, DocumentVersion, Host, NetworkDevice
 from ..security import audit, current_user, require
 from ..services import tenancy
 
@@ -179,3 +179,18 @@ def download(did: int, db: Session = Depends(get_db), user=Depends(current_user)
     name = re.sub(r'[\\/:*?"<>|]+', "_", d.title).strip() or "dokument"
     return Response((d.content or "").encode(), media_type="text/plain; charset=utf-8",
                     headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(name)}.{ext}"})
+
+
+@router.get("/{did}/pdf")
+async def pdf(did: int, db: Session = Depends(get_db), user=Depends(current_user)):
+    """Branded PDF export (letterhead with logo + company, customer info, footer with page numbers)."""
+    d = _get(db, did, user)
+    cust = db.get(Customer, d.customer_id) if d.customer_id else None
+    from ..services import pdf as pdf_service
+    try:
+        data = await pdf_service.document_pdf(d, cust.name if cust else None)
+    except Exception:  # noqa: BLE001
+        raise HTTPException(503, "PDF konnte nicht erzeugt werden – bitte erneut versuchen")
+    name = re.sub(r'[\\/:*?"<>|]+', "_", d.title).strip() or "dokument"
+    return Response(data, media_type="application/pdf",
+                    headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(name)}.pdf"})

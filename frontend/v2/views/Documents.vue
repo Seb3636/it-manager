@@ -130,6 +130,23 @@ async function remove() {
   try { await del(`/documents/${doc.value.id}`); toast('Gelöscht', 'success'); router.push('/documents') } catch {}
 }
 function download() { location.href = `/api/documents/${doc.value.id}/download` }
+const pdfBusy = ref(false)
+async function downloadPdf() {
+  if (pdfBusy.value) return
+  pdfBusy.value = true
+  try {
+    const res = await fetch(`/api/documents/${doc.value.id}/pdf`, { credentials: 'same-origin' })
+    if (!res.ok) throw new Error()
+    const blob = await res.blob()
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `${doc.value.title.replace(/[\\/:*?"<>|]+/g, '_') || 'dokument'}.pdf`
+    a.click()
+    URL.revokeObjectURL(url)
+  } catch { toast('PDF konnte nicht erzeugt werden', 'error') }
+  finally { pdfBusy.value = false }
+}
 
 function importFile(ev) {
   const f = ev.target.files?.[0]
@@ -243,6 +260,10 @@ function onTab(e) {
           <button v-if="can('operator')" class="btn sm ghost" :title="doc.pinned ? 'Nicht mehr anheften' : 'Oben anheften'" @click="togglePin">{{ doc.pinned ? '★' : '☆' }}</button>
           <button class="btn sm ghost" @click="showVersions">Verlauf</button>
           <button class="btn sm ghost" @click="download">⤓ {{ doc.format === 'markdown' ? '.md' : '.txt' }}</button>
+          <button class="btn sm ghost" :disabled="pdfBusy" title="Als gebrandetes PDF exportieren" @click="downloadPdf">
+            <span v-if="pdfBusy" class="spin" style="width:12px;height:12px;border-width:2px"></span>
+            <template v-else>⤓ PDF</template>
+          </button>
           <button v-if="can('operator')" class="btn sm primary" @click="startEdit">Bearbeiten</button>
           <button v-if="can('operator')" class="icon-btn sm" title="Löschen" style="color:var(--crit)" @click="remove">🗑</button>
         </div>
