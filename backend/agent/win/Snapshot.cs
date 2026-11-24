@@ -339,6 +339,9 @@ public static class Snapshot {
             mem[l] = (mem.ContainsKey(l) ? mem[l] : 0) + D(mo, "DedicatedUsage");
             shared[l] = (shared.ContainsKey(l) ? shared[l] : 0) + D(mo, "SharedUsage");
         }
+        // As a SYSTEM service in session 0 the WMI GPU perf classes above return nothing. Fall back to PDH with
+        // English counter names (locale-independent, works session-0) to still read utilization/memory.
+        if (util.Count == 0 && mem.Count == 0) { try { GpuPdh(util, mem, shared); } catch {} }
         var temps = NvidiaTemps();
         var outl = new List<string>();
         try {
@@ -383,6 +386,66 @@ public static class Snapshot {
             foreach (var line in outp.Split('\n')) { var f = line.Split(','); double tv; if (f.Length >= 2 && double.TryParse(f[1].Trim(), NumberStyles.Any, Inv, out tv)) t[f[0].Trim()] = tv; }
         } catch {}
         return t;
+    }
+
+    // --- GPU counters via PDH (performance library), locale-independent and valid in session 0 ---------
+    // PdhAddEnglishCounter takes the US-English counter path on every Windows UI language, and PDH reads the
+    // machine-wide perflib provider (not WMI's hiperfcc adapter, which returns empty for a SYSTEM service).
+    [DllImport("pdh.dll", CharSet = CharSet.Unicode)] static extern uint PdhOpenQuery(string szDataSource, IntPtr dwUserData, out IntPtr phQuery);
+    [DllImport("pdh.dll", CharSet = CharSet.Unicode)] static extern uint PdhAddEnglishCounter(IntPtr hQuery, string szFullCounterPath, IntPtr dwUserData, out IntPtr phCounter);
+    [DllImport("pdh.dll")] static extern uint PdhCollectQueryData(IntPtr hQuery);
+    [DllImport("pdh.dll", CharSet = CharSet.Unicode)] static extern uint PdhGetFormattedCounterArray(IntPtr hCounter, uint dwFormat, ref uint lpdwBufferSize, out uint lpdwItemCount, IntPtr ItemBuffer);
+    [DllImport("pdh.dll")] static extern uint PdhCloseQuery(IntPtr hQuery);
+    const uint PDH_FMT_DOUBLE = 0x00000200, PDH_MORE_DATA = 0x800007D2;
+
+    // Read all instances of one formatted (double) wildcard counter → {instanceName: value}.
+    static Dictionary<string, double> PdhRead(IntPtr counter) {
+        var map = new Dictionary<string, double>();
+        uint size = 0, count = 0;
+        if (PdhGetFormattedCounterArray(counter, PDH_FMT_DOUBLE, ref size, out count, IntPtr.Zero) != PDH_MORE_DATA || size == 0) return map;
+        IntPtr buf = Marshal.AllocHGlobal((int)size);
+        try {
+            if (PdhGetFormattedCounterArray(counter, PDH_FMT_DOUBLE, ref size, out count, buf) != 0) return map;
+            int ps = IntPtr.Size, valueOff = 2 * ps, itemSize = valueOff + 8;  // {LPWSTR szName; DWORD CStatus; <pad> double}
+            for (int i = 0; i < count; i++) {
+                IntPtr item = (IntPtr)(buf.ToInt64() + (long)i * itemSize);
+                IntPtr namePtr = Marshal.ReadIntPtr(item, 0);
+                string name = namePtr == IntPtr.Zero ? null : Marshal.PtrToStringUni(namePtr);
+                uint cstatus = (uint)Marshal.ReadInt32(item, ps);
+                double val = BitConverter.Int64BitsToDouble(Marshal.ReadInt64(item, valueOff));
+                if (name != null && cstatus < 0x80000000) map[name] = val;  // skip error statuses
+            }
+        } finally { Marshal.FreeHGlobal(buf); }
+        return map;
+    }
+
+    // Fill util (max engine % per LUID), mem and shared (dedicated/shared bytes per LUID) from PDH.
+    static void GpuPdh(Dictionary<string, double> util, Dictionary<string, double> mem, Dictionary<string, double> shared) {
+        IntPtr q;
+        if (PdhOpenQuery(null, IntPtr.Zero, out q) != 0) return;
+        try {
+            IntPtr cEng = IntPtr.Zero, cDed = IntPtr.Zero, cShr = IntPtr.Zero;
+            bool okEng = PdhAddEnglishCounter(q, "\\GPU Engine(*)\\Utilization Percentage", IntPtr.Zero, out cEng) == 0;
+            bool okDed = PdhAddEnglishCounter(q, "\\GPU Adapter Memory(*)\\Dedicated Usage", IntPtr.Zero, out cDed) == 0;
+            bool okShr = PdhAddEnglishCounter(q, "\\GPU Adapter Memory(*)\\Shared Usage", IntPtr.Zero, out cShr) == 0;
+            if (!okEng && !okDed) return;
+            PdhCollectQueryData(q);
+            System.Threading.Thread.Sleep(500);  // Utilization Percentage is time-based: needs a second sample
+            PdhCollectQueryData(q);
+            if (okEng) foreach (var kv in PdhRead(cEng)) {
+                var mm = System.Text.RegularExpressions.Regex.Match(kv.Key, "luid_(0x[0-9a-f]+_0x[0-9a-f]+)_phys_\\d+_eng_\\d+_engtype_(.+)$", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+                if (!mm.Success) continue; string l = mm.Groups[1].Value.ToLowerInvariant();
+                if (!util.ContainsKey(l) || kv.Value > util[l]) util[l] = util.ContainsKey(l) ? Math.Max(util[l], kv.Value) : kv.Value;
+            }
+            if (okDed) foreach (var kv in PdhRead(cDed)) {
+                var mm = System.Text.RegularExpressions.Regex.Match(kv.Key, "luid_(0x[0-9a-f]+_0x[0-9a-f]+)_phys", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+                if (mm.Success) { string l = mm.Groups[1].Value.ToLowerInvariant(); mem[l] = (mem.ContainsKey(l) ? mem[l] : 0) + kv.Value; }
+            }
+            if (okShr) foreach (var kv in PdhRead(cShr)) {
+                var mm = System.Text.RegularExpressions.Regex.Match(kv.Key, "luid_(0x[0-9a-f]+_0x[0-9a-f]+)_phys", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+                if (mm.Success) { string l = mm.Groups[1].Value.ToLowerInvariant(); shared[l] = (shared.ContainsKey(l) ? shared[l] : 0) + kv.Value; }
+            }
+        } catch {} finally { PdhCloseQuery(q); }
     }
 }
 }
