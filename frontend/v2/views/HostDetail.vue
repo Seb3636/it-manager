@@ -380,7 +380,7 @@ async function removeHost() {
       </div>
     </div>
 
-    <div class="grid" style="grid-template-columns: repeat(auto-fit, minmax(330px, 1fr)); align-items: start">
+    <div class="masonry">
       <!-- disks -->
       <div v-if="disks.length" class="card">
         <h3 style="margin:0 0 12px;font-size:16px">Festplatten</h3>
@@ -736,6 +736,9 @@ async function removeHost() {
 .cmp-head { display: flex; align-items: center; gap: 10px; margin: 2px 2px 4px; }
 .cmp-name { flex: 1; min-width: 0; font-weight: 600; font-size: 13px; color: var(--muted); letter-spacing: .02em; }
 .btn.danger { color: var(--crit); }
+/* Karten packen sich dynamisch nach oben (Masonry) statt zeilenweise mit Lücken */
+.masonry { columns: 330px; column-gap: 16px; }
+.masonry > * { break-inside: avoid; -webkit-column-break-inside: avoid; page-break-inside: avoid; margin-bottom: 16px; }
 .fg2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 .fg2 .field, .field { margin-bottom: 10px; }
 @media (max-width: 560px) { .fg2 { grid-template-columns: 1fr; } }
