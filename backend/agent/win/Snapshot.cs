@@ -364,9 +364,11 @@ public static class Snapshot {
                         double? memTotal = dvm > 0 ? (double?)dvm : null;
                         double? sh = shared.ContainsKey(key) && shared[key] > 0 ? (double?)shared[key] : null;
                         double? t = null;
-                        if (nvs != null) {  // NVML overrides the WDDM GPU-Engine counters, which read 0 for NVIDIA in session 0
-                            if (nvs[0] != null) u = Math.Round((double)nvs[0], 1);
-                            if (nvs[1] != null) memUsed = nvs[1];
+                        if (nvs != null) {
+                            // util: take the higher of WDDM GPU-Engine (graphics/video, like Task Manager) and
+                            // NVML utilization.gpu (compute/CUDA) – neither alone catches every NVIDIA workload.
+                            if (nvs[0] != null) u = (u == null) ? Math.Round((double)nvs[0], 1) : Math.Round(Math.Max((double)u, (double)nvs[0]), 1);
+                            if (nvs[1] != null) memUsed = nvs[1];      // NVML memory is accurate and session-independent
                             if (nvs[2] != null) memTotal = nvs[2];
                             if (nvs[3] != null) t = nvs[3];
                         }
@@ -452,10 +454,19 @@ public static class Snapshot {
             PdhCollectQueryData(q);
             System.Threading.Thread.Sleep(500);  // Utilization Percentage is time-based: needs a second sample
             PdhCollectQueryData(q);
-            if (okEng) foreach (var kv in PdhRead(cEng)) {
-                var mm = System.Text.RegularExpressions.Regex.Match(kv.Key, "luid_(0x[0-9a-f]+_0x[0-9a-f]+)_phys_\\d+_eng_\\d+_engtype_(.+)$", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
-                if (!mm.Success) continue; string l = mm.Groups[1].Value.ToLowerInvariant();
-                if (!util.ContainsKey(l) || kv.Value > util[l]) util[l] = util.ContainsKey(l) ? Math.Max(util[l], kv.Value) : kv.Value;
+            // Sum each engine type over all processes/sessions, then take the busiest type per adapter – like Task Manager.
+            if (okEng) {
+                var perType = new Dictionary<string, double>();  // "luid|engtype" -> summed %
+                foreach (var kv in PdhRead(cEng)) {
+                    var mm = System.Text.RegularExpressions.Regex.Match(kv.Key, "luid_(0x[0-9a-f]+_0x[0-9a-f]+)_phys_\\d+_eng_\\d+_engtype_(.+)$", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+                    if (!mm.Success) continue;
+                    string pk = mm.Groups[1].Value.ToLowerInvariant() + "|" + mm.Groups[2].Value;
+                    perType[pk] = (perType.ContainsKey(pk) ? perType[pk] : 0) + kv.Value;
+                }
+                foreach (var kv in perType) {
+                    string l = kv.Key.Substring(0, kv.Key.IndexOf('|'));
+                    if (!util.ContainsKey(l) || kv.Value > util[l]) util[l] = util.ContainsKey(l) ? Math.Max(util[l], kv.Value) : kv.Value;
+                }
             }
             if (okDed) foreach (var kv in PdhRead(cDed)) {
                 var mm = System.Text.RegularExpressions.Regex.Match(kv.Key, "luid_(0x[0-9a-f]+_0x[0-9a-f]+)_phys", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
