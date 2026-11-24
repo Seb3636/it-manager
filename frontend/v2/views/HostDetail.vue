@@ -115,6 +115,13 @@ const projects = computed(() => {
   return Object.entries(g).sort(([a], [b]) =>
     a === NO_PROJECT ? 1 : b === NO_PROJECT ? -1 : a.localeCompare(b))
 })
+// Container-Karten: nicht-grüne (gestoppt=0, ungesund=1) nach oben; je Karte erst 6 zeigen, Rest aufklappen
+const C_LIMIT = 6
+const cRank = c => c.state === 'running' ? (c.health === 'unhealthy' ? 1 : 2) : 0
+const cSorted = list => [...list].sort((a, b) => cRank(a) - cRank(b))
+const cExpand = ref(new Set())
+function toggleCExpand(p) { const s = new Set(cExpand.value); s.has(p) ? s.delete(p) : s.add(p); cExpand.value = s }
+const cShown = (p, list) => { const s = cSorted(list); return cExpand.value.has(p) ? s : s.slice(0, C_LIMIT) }
 const CMP_VERB = { restart: ['neu starten', 'Neustart läuft'], up: ['hochfahren (up -d)', 'Starte'], down: ['herunterfahren (down)', 'Fahre herunter'] }
 const runModal = ref(null)   // { id, title, loading, status, result }
 async function composeAction(project, action) {
@@ -392,34 +399,6 @@ async function removeHost() {
         </div>
       </div>
 
-      <!-- containers, grouped by compose project -->
-      <div v-if="containers.length" class="card">
-        <h3 style="margin:0 0 8px;font-size:16px">Container ({{ containers.length }})</h3>
-        <div v-for="[p, list] in projects" :key="p" class="cmp-group">
-          <div class="cmp-head">
-            <span class="cmp-name ellipsis">{{ p === NO_PROJECT ? p : '⬡ ' + p }}</span>
-            <div v-if="can('operator') && host.status === 'online' && p !== NO_PROJECT" class="row nowrap" style="gap:4px">
-              <button class="btn sm ghost" :disabled="busy['p:'+p]" @click="composeAction(p, 'restart')">Neustart</button>
-              <button class="btn sm ghost" :disabled="busy['p:'+p]" @click="composeAction(p, 'up')">Up</button>
-              <button class="btn sm ghost danger" :disabled="busy['p:'+p]" @click="composeAction(p, 'down')">Down</button>
-            </div>
-          </div>
-          <div class="list">
-            <div v-for="c in list" :key="c.id || c.name" class="list-row" style="padding:9px 2px">
-              <span class="dot" :class="c.state === 'running' ? (c.health === 'unhealthy' ? 'warn' : 'ok') : 'crit'"></span>
-              <div class="grow" style="min-width:0"><div class="ellipsis">{{ c.name }}</div><div class="meta muted ellipsis mono">{{ c.image }}</div></div>
-              <span v-if="!can('operator') || host.status !== 'online'" class="muted small nowrap">{{ c.state }}</span>
-              <div v-else class="row nowrap" style="gap:3px">
-                <button v-if="c.state !== 'running'" class="icon-btn sm" title="Starten" :disabled="busy['c:'+c.name]" @click="containerAction(c, 'start')">▶</button>
-                <button v-if="c.state === 'running'" class="icon-btn sm" title="Neu starten" :disabled="busy['c:'+c.name]" @click="containerAction(c, 'restart')">⟳</button>
-                <button v-if="c.state === 'running'" class="icon-btn sm" title="Stoppen" :disabled="busy['c:'+c.name]" @click="containerAction(c, 'stop')">■</button>
-                <button class="icon-btn sm" title="Logs anzeigen" @click="showLogs(c)">▤</button>
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
-
       <!-- updates -->
       <div v-if="snap.updates?.count" class="card">
         <div class="row" style="margin-bottom:8px;gap:8px">
@@ -551,6 +530,39 @@ async function removeHost() {
 
       <!-- user problem reports ("Hilfe" shortcut) -->
       <HostReports :host-id="host.id" />
+    </div>
+
+    <!-- containers: eine Karte je Compose-Projekt, über die volle Breite gepackt -->
+    <div v-if="containers.length" style="margin-top:20px">
+      <h3 style="margin:0 0 12px;font-size:16px">Container ({{ containers.length }})</h3>
+      <div class="masonry">
+        <div v-for="[p, list] in projects" :key="p" class="card">
+          <div class="cmp-head" style="margin:0 2px 8px">
+            <span class="cmp-name ellipsis" style="font-size:14px;color:var(--text)">{{ p === NO_PROJECT ? p : '⬡ ' + p }}</span>
+            <div v-if="can('operator') && host.status === 'online' && p !== NO_PROJECT" class="row nowrap" style="gap:4px">
+              <button class="btn sm ghost" :disabled="busy['p:'+p]" @click="composeAction(p, 'restart')">Neustart</button>
+              <button class="btn sm ghost" :disabled="busy['p:'+p]" @click="composeAction(p, 'up')">Up</button>
+              <button class="btn sm ghost danger" :disabled="busy['p:'+p]" @click="composeAction(p, 'down')">Down</button>
+            </div>
+          </div>
+          <div class="list">
+            <div v-for="c in cShown(p, list)" :key="c.id || c.name" class="list-row" style="padding:9px 2px">
+              <span class="dot" :class="c.state === 'running' ? (c.health === 'unhealthy' ? 'warn' : 'ok') : 'crit'"></span>
+              <div class="grow" style="min-width:0"><div class="ellipsis">{{ c.name }}</div><div class="meta muted ellipsis mono">{{ c.image }}</div></div>
+              <span v-if="!can('operator') || host.status !== 'online'" class="muted small nowrap">{{ c.state }}</span>
+              <div v-else class="row nowrap" style="gap:3px">
+                <button v-if="c.state !== 'running'" class="icon-btn sm" title="Starten" :disabled="busy['c:'+c.name]" @click="containerAction(c, 'start')">▶</button>
+                <button v-if="c.state === 'running'" class="icon-btn sm" title="Neu starten" :disabled="busy['c:'+c.name]" @click="containerAction(c, 'restart')">⟳</button>
+                <button v-if="c.state === 'running'" class="icon-btn sm" title="Stoppen" :disabled="busy['c:'+c.name]" @click="containerAction(c, 'stop')">■</button>
+                <button class="icon-btn sm" title="Logs anzeigen" @click="showLogs(c)">▤</button>
+              </div>
+            </div>
+          </div>
+          <button v-if="list.length > C_LIMIT" class="btn sm ghost" style="width:100%;margin-top:8px" @click="toggleCExpand(p)">
+            {{ cExpand.has(p) ? '▴ Weniger' : `▾ Alle ${list.length} anzeigen` }}
+          </button>
+        </div>
+      </div>
     </div>
 
     <Modal v-if="logsModal" :title="`Logs · ${logsModal.name}`" @close="logsModal = null">
