@@ -411,6 +411,21 @@ def _num(x):
         return None
 
 
+def _intel_gpu_busy():
+    """Intel iGPUs expose no gpu_busy_percent in sysfs. If intel_gpu_top (intel-gpu-tools) is installed,
+    sample it briefly for the busiest engine. Best effort: never installs anything, degrades to None on any issue."""
+    import re
+    if not sh("command -v intel_gpu_top", timeout=5).strip():
+        return None
+    try:
+        out = sh("timeout 2 intel_gpu_top -J -s 400 2>/dev/null", timeout=4)
+        chunk = out.rsplit('"engines"', 1)[-1]  # engines block of the most recent sample
+        vals = [float(x) for x in re.findall(r'"busy"\s*:\s*([\d.]+)', chunk)]
+        return round(max(vals), 1) if vals else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def gpus():
     import glob
     out = []
@@ -440,6 +455,8 @@ def gpus():
             if v:
                 g["temp"] = v / 1000
                 break
+        if g["util"] is None and GPU_VENDORS.get(vendor) == "Intel":
+            g["util"] = _intel_gpu_busy()
         out.append(g)
     return out
 

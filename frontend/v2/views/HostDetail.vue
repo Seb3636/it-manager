@@ -635,12 +635,12 @@ async function removeHost() {
     </div>
 
     <!-- hardware & network detail widgets -->
-    <div v-if="nics.length || pdisks.length || disks.length || gpus.length" class="masonry" style="margin-top:20px">
+    <div v-if="nics.length || pdisks.length || disks.length || gpus.length" class="masonry-wide" style="margin-top:20px">
       <!-- network adapters -->
       <div v-if="nics.length" class="card">
-        <h3 style="margin:0 0 8px;font-size:16px">Netzwerkadapter ({{ nics.length }})</h3>
-        <div class="list">
-          <div v-for="(n, i) in nics" :key="i" class="list-row" style="padding:9px 2px;align-items:flex-start">
+        <h3 style="margin:0 0 10px;font-size:16px">Netzwerkadapter ({{ nics.length }})</h3>
+        <div class="hw-items">
+          <div v-for="(n, i) in nics" :key="i" class="hw-item">
             <span class="dot" :class="n.up ? 'ok' : ''" style="margin-top:5px"></span>
             <div class="grow" style="min-width:0">
               <div class="ellipsis"><strong>{{ n.name }}</strong><span v-if="n.speed" class="muted small"> · {{ speed(Math.round(n.speed / 1e6)) }}</span></div>
@@ -657,9 +657,9 @@ async function removeHost() {
 
       <!-- physical disks -->
       <div v-if="pdisks.length" class="card">
-        <h3 style="margin:0 0 8px;font-size:16px">Datenträger ({{ pdisks.length }})</h3>
-        <div class="list">
-          <div v-for="(p, i) in pdisks" :key="i" class="list-row" style="padding:9px 2px;align-items:flex-start">
+        <h3 style="margin:0 0 10px;font-size:16px">Datenträger ({{ pdisks.length }})</h3>
+        <div class="hw-items">
+          <div v-for="(p, i) in pdisks" :key="i" class="hw-item">
             <div class="grow" style="min-width:0">
               <div class="ellipsis"><strong>{{ p.model || p.name || 'Datenträger ' + (i + 1) }}</strong></div>
               <div class="meta muted ellipsis">{{ MEDIA_LABEL[p.media] || p.media || '–' }}<template v-if="p.bus"> · {{ p.bus }}</template><template v-if="p.size"> · {{ bytes(p.size) }}</template><template v-if="p.partitions"> · {{ p.partitions }} Part.</template></div>
@@ -889,6 +889,12 @@ async function removeHost() {
 /* Karten packen sich dynamisch nach oben (Masonry) statt zeilenweise mit Lücken */
 .masonry { columns: 330px; column-gap: 16px; }
 .masonry > * { break-inside: avoid; -webkit-column-break-inside: avoid; page-break-inside: avoid; margin-bottom: 16px; }
+/* breitere Karten (je ~2 Spalten) für Hardware-Details – Netzwerkadapter, Datenträger, GPU */
+.masonry-wide { columns: 680px; column-gap: 16px; }
+.masonry-wide > * { break-inside: avoid; -webkit-column-break-inside: avoid; page-break-inside: avoid; margin-bottom: 16px; }
+/* zwei Spalten Einträge innerhalb der breiten Karten */
+.hw-items { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 12px 24px; }
+.hw-item { display: flex; align-items: flex-start; gap: 12px; min-width: 0; }
 .fg2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 .fg2 .field, .field { margin-bottom: 10px; }
 @media (max-width: 560px) { .fg2 { grid-template-columns: 1fr; } }
