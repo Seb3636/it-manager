@@ -65,6 +65,9 @@ const failed = computed(() => (snap.value.failed_units || []))
 const mem = computed(() => snap.value.mem || {})
 const uptimeSec = computed(() => host.value?.uptime ?? snap.value.uptime ?? null)
 const bootDate = computed(() => uptimeSec.value ? Date.now() - uptimeSec.value * 1000 : null)
+const users = computed(() => { const u = snap.value.users; return (Array.isArray(u) ? u : u ? [u] : []).filter(x => x?.name) })
+const KIND = { wayland: 'Desktop', x11: 'Desktop', console: 'lokal', ssh: 'SSH', remote: 'Remotedesktop' }
+const sinceDur = ts => ts ? duration(Date.now() / 1000 - ts) : ''
 
 const PCT = v => (v == null ? '–' : Math.round(v) + '%')
 const RATE = v => rate(v)
@@ -375,6 +378,26 @@ async function removeHost() {
         <div class="value" style="font-size:28px">{{ duration(uptimeSec) }}</div>
         <div class="label">Betriebszeit</div>
         <div v-if="bootDate" class="foot">seit {{ dt(bootDate) }}</div>
+      </div>
+    </div>
+
+    <!-- logged-in users -->
+    <div class="card" style="margin-bottom:18px">
+      <div class="row wrap" style="gap:8px 18px;align-items:center">
+        <span class="muted small nowrap" style="letter-spacing:.04em;text-transform:uppercase">Angemeldet</span>
+        <template v-if="users.length">
+          <div v-for="u in users" :key="u.name" class="row nowrap" style="gap:8px;align-items:center">
+            <span class="dot ok"></span>
+            <strong>{{ u.name }}</strong>
+            <span class="badge">{{ KIND[u.kind] || u.kind }}</span>
+            <span v-if="u.from" class="muted small nowrap">von {{ u.from }}</span>
+            <span v-if="u.since" class="muted small nowrap">seit {{ sinceDur(u.since) }} · {{ dt(u.since * 1000) }}</span>
+          </div>
+        </template>
+        <template v-else>
+          <span class="dot"></span>
+          <span class="muted">niemand angemeldet<template v-if="snap.last_user"> · zuletzt {{ snap.last_user.name }}<template v-if="snap.last_user.ts"> ({{ dt(snap.last_user.ts * 1000) }})</template></template></span>
+        </template>
       </div>
     </div>
 
