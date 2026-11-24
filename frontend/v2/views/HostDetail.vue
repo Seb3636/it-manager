@@ -122,6 +122,11 @@ const cSorted = list => [...list].sort((a, b) => cRank(a) - cRank(b))
 const cExpand = ref(new Set())
 function toggleCExpand(p) { const s = new Set(cExpand.value); s.has(p) ? s.delete(p) : s.add(p); cExpand.value = s }
 const cShown = (p, list) => { const s = cSorted(list); return cExpand.value.has(p) ? s : s.slice(0, C_LIMIT) }
+// Checks-Karte: Probleme (crit, warn, unknown, pending) nach oben; erst 6 zeigen, Rest aufklappen
+const CHECK_RANK = { crit: 0, warn: 1, unknown: 2, pending: 3, ok: 4 }
+const checkRowsSorted = computed(() => [...checkRows.value].sort((a, b) => (CHECK_RANK[a.status] ?? 9) - (CHECK_RANK[b.status] ?? 9)))
+const checksExpanded = ref(false)
+const checkShown = computed(() => checksExpanded.value ? checkRowsSorted.value : checkRowsSorted.value.slice(0, C_LIMIT))
 const CMP_VERB = { restart: ['neu starten', 'Neustart läuft'], up: ['hochfahren (up -d)', 'Starte'], down: ['herunterfahren (down)', 'Fahre herunter'] }
 const runModal = ref(null)   // { id, title, loading, status, result }
 async function composeAction(project, action) {
@@ -488,7 +493,7 @@ async function removeHost() {
           <router-link to="/checks" class="btn sm ghost">Verwalten →</router-link>
         </div>
         <div class="list">
-          <template v-for="r in checkRows" :key="r.check_id">
+          <template v-for="r in checkShown" :key="r.check_id">
             <div class="list-row link" style="padding:9px 2px" @click="toggleHist(r)">
               <span class="dot" :class="checkDot(r.status)"></span>
               <div class="grow" style="min-width:0">
@@ -526,6 +531,9 @@ async function removeHost() {
             </div>
           </template>
         </div>
+        <button v-if="checkRows.length > C_LIMIT" class="btn sm ghost" style="width:100%;margin-top:8px" @click="checksExpanded = !checksExpanded">
+          {{ checksExpanded ? '▴ Weniger' : `▾ Alle ${checkRows.length} anzeigen` }}
+        </button>
       </div>
 
       <!-- user problem reports ("Hilfe" shortcut) -->
