@@ -1,1 +1,1 @@
-namespace ItmAgent { public static class Ver { public const string V = "1.8.0"; } }
+namespace ItmAgent { public static class Ver { public const string V = "1.8.1"; } }

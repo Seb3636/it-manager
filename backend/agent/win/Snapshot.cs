@@ -342,7 +342,7 @@ public static class Snapshot {
         // As a SYSTEM service in session 0 the WMI GPU perf classes above return nothing. Fall back to PDH with
         // English counter names (locale-independent, works session-0) to still read utilization/memory.
         if (util.Count == 0 && mem.Count == 0) { try { GpuPdh(util, mem, shared); } catch {} }
-        var temps = NvidiaTemps();
+        var nv = NvidiaStats();  // NVML via nvidia-smi: authoritative for NVIDIA util/mem/temp (session-independent)
         var outl = new List<string>();
         try {
             using (var dx = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\DirectX")) {
@@ -355,13 +355,23 @@ public static class Snapshot {
                         if (vendor == 0x1414) continue;  // Microsoft (Basic Render / Hyper-V)
                         long luid = Convert.ToInt64(luidO);
                         string key = string.Format("0x{0:x8}_0x{1:x8}", (luid >> 32) & 0xffffffffL, luid & 0xffffffffL);
-                        if (!util.ContainsKey(key) && !mem.ContainsKey(key)) continue;
+                        double?[] nvs = null;  // [util, mem_used, mem_total, temp]
+                        foreach (var nm in nv.Keys) if (desc.IndexOf(nm, StringComparison.OrdinalIgnoreCase) >= 0 || nm.IndexOf(desc, StringComparison.OrdinalIgnoreCase) >= 0) nvs = nv[nm];
+                        if (!util.ContainsKey(key) && !mem.ContainsKey(key) && nvs == null) continue;
                         double? u = util.ContainsKey(key) ? (double?)Math.Round(Math.Min(100, util[key]), 1) : null;
-                        double? t = null; foreach (var nm in temps.Keys) if (desc.IndexOf(nm, StringComparison.OrdinalIgnoreCase) >= 0 || nm.IndexOf(desc, StringComparison.OrdinalIgnoreCase) >= 0) t = temps[nm];
+                        double? memUsed = mem.ContainsKey(key) ? (double?)mem[key] : null;
                         double dvm = 0; try { dvm = Convert.ToInt64(k.GetValue("DedicatedVideoMemory") ?? 0L); } catch {}
+                        double? memTotal = dvm > 0 ? (double?)dvm : null;
+                        double? sh = shared.ContainsKey(key) && shared[key] > 0 ? (double?)shared[key] : null;
+                        double? t = null;
+                        if (nvs != null) {  // NVML overrides the WDDM GPU-Engine counters, which read 0 for NVIDIA in session 0
+                            if (nvs[0] != null) u = Math.Round((double)nvs[0], 1);
+                            if (nvs[1] != null) memUsed = nvs[1];
+                            if (nvs[2] != null) memTotal = nvs[2];
+                            if (nvs[3] != null) t = nvs[3];
+                        }
                         outl.Add(new J().S("name", desc).S("vendor", GpuVendors.ContainsKey(vendor) ? GpuVendors[vendor] : null)
-                            .N("util", u).N("mem_used", mem.ContainsKey(key) ? (double?)mem[key] : null).N("mem_total", dvm > 0 ? (double?)dvm : null)
-                            .N("shared_used", shared.ContainsKey(key) && shared[key] > 0 ? (double?)shared[key] : null).N("temp", t).ToString());
+                            .N("util", u).N("mem_used", memUsed).N("mem_total", memTotal).N("shared_used", sh).N("temp", t).ToString());
                     }
                 }
             }
@@ -376,16 +386,26 @@ public static class Snapshot {
         return outl;
     }
 
-    static Dictionary<string, double> NvidiaTemps() {
-        var t = new Dictionary<string, double>();
+    static double? ParseN(string s) { double v; return double.TryParse((s ?? "").Trim(), NumberStyles.Any, Inv, out v) ? (double?)v : null; }
+    static double? ParseMiB(string s) { var v = ParseN(s); return v == null ? null : (double?)((double)v * 1048576); }
+
+    // name -> [util %, mem_used bytes, mem_total bytes, temp °C] from NVML via nvidia-smi.
+    // NVML reports the whole adapter regardless of session; the WDDM GPU-Engine counters only see the querying
+    // session, so a SYSTEM service (session 0) reads 0 % for NVIDIA cards used in user sessions.
+    static Dictionary<string, double?[]> NvidiaStats() {
+        var map = new Dictionary<string, double?[]>();
         try {
             string smi = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "nvidia-smi.exe");
-            if (!File.Exists(smi)) return t;
-            var psi = new System.Diagnostics.ProcessStartInfo(smi, "--query-gpu=name,temperature.gpu --format=csv,noheader,nounits") { UseShellExecute = false, RedirectStandardOutput = true, CreateNoWindow = true };
+            if (!File.Exists(smi)) return map;
+            var psi = new System.Diagnostics.ProcessStartInfo(smi, "--query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu --format=csv,noheader,nounits") { UseShellExecute = false, RedirectStandardOutput = true, CreateNoWindow = true };
             var p = System.Diagnostics.Process.Start(psi); string outp = p.StandardOutput.ReadToEnd(); p.WaitForExit(5000);
-            foreach (var line in outp.Split('\n')) { var f = line.Split(','); double tv; if (f.Length >= 2 && double.TryParse(f[1].Trim(), NumberStyles.Any, Inv, out tv)) t[f[0].Trim()] = tv; }
+            foreach (var line in outp.Split('\n')) {
+                var f = line.Split(',');
+                if (f.Length < 5 || string.IsNullOrWhiteSpace(f[0])) continue;
+                map[f[0].Trim()] = new double?[] { ParseN(f[1]), ParseMiB(f[2]), ParseMiB(f[3]), ParseN(f[4]) };
+            }
         } catch {}
-        return t;
+        return map;
     }
 
     // --- GPU counters via PDH (performance library), locale-independent and valid in session 0 ---------
