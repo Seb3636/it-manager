@@ -218,8 +218,11 @@ async def ingest(host_id: int, snap: dict, via: str):
                 h.address = ip
         mem = snap.get("mem") or {}
         disks = snap.get("disks") or []
+        gpu_utils = [g["util"] for g in (snap.get("gpus") or [])
+                     if isinstance(g, dict) and g.get("util") is not None]
         db.add(Metric(host_id=h.id, ts=now, cpu=snap.get("cpu"), mem=mem.get("percent"),
                       disk=max((d["percent"] for d in disks), default=None),
+                      gpu=max(gpu_utils) if gpu_utils else None,
                       load1=(snap.get("load") or [None])[0],
                       rx=(snap.get("net") or {}).get("rx"), tx=(snap.get("net") or {}).get("tx")))
         db.commit()

@@ -375,7 +375,7 @@ async def agent_uninstall(hid: int, db: Session = Depends(get_db), user=Depends(
 @router.get("/hosts/{hid}/metrics")
 def host_metrics(hid: int, hours: float = 6, db: Session = Depends(get_db), _=Depends(current_user)):
     since = datetime.now(timezone.utc) - timedelta(hours=hours)
-    rows = db.execute(select(Metric.ts, Metric.cpu, Metric.mem, Metric.disk, Metric.load1, Metric.rx, Metric.tx)
+    rows = db.execute(select(Metric.ts, Metric.cpu, Metric.mem, Metric.disk, Metric.load1, Metric.rx, Metric.tx, Metric.gpu)
                       .where(Metric.host_id == hid, Metric.ts >= since).order_by(Metric.ts)).all()
     bucket = max(1, len(rows) // 400)
     out = []
@@ -386,7 +386,7 @@ def host_metrics(hid: int, hours: float = 6, db: Session = Depends(get_db), _=De
             vals = [r[idx] for r in chunk if r[idx] is not None]
             return round(sum(vals) / len(vals), 2) if vals else None
         out.append({"ts": chunk[-1][0], "cpu": avg(1), "mem": avg(2), "disk": avg(3), "load": avg(4),
-                    "rx": avg(5), "tx": avg(6)})
+                    "rx": avg(5), "tx": avg(6), "gpu": avg(7)})
     return out
 
 

@@ -17,6 +17,13 @@ const host = ref(null)
 const metrics = ref([])
 const nics = ref([])
 const hours = ref(6)
+// Auslastungs-Serien: GPU nur zeigen, wenn der Host dafür Messwerte hat
+const loadSeries = computed(() => {
+  const s = [{ key: 'cpu', label: 'CPU', color: '#60a5fa' }, { key: 'mem', label: 'RAM', color: '#34d399' },
+             { key: 'disk', label: 'Disk', color: '#fbbf24' }]
+  if (metrics.value.some(m => m.gpu != null)) s.push({ key: 'gpu', label: 'GPU', color: '#f472b6' })
+  return s
+})
 const loading = ref(true)
 let timer, off
 
@@ -429,8 +436,7 @@ async function removeHost() {
       <div v-else class="grid" style="grid-template-columns: repeat(auto-fit, minmax(320px, 1fr))">
         <div>
           <div class="muted small" style="margin-bottom:4px">Auslastung (%)</div>
-          <MetricChart :data="metrics" :max="100" :format="v => Math.round(v) + '%'"
-            :series="[{ key: 'cpu', label: 'CPU', color: '#60a5fa' }, { key: 'mem', label: 'RAM', color: '#34d399' }, { key: 'disk', label: 'Disk', color: '#fbbf24' }]" />
+          <MetricChart :data="metrics" :max="100" :format="v => Math.round(v) + '%'" :series="loadSeries" />
         </div>
         <div>
           <div class="muted small" style="margin-bottom:4px">Netzwerk</div>

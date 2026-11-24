@@ -114,6 +114,7 @@ class Metric(Base):
     cpu: Mapped[float | None] = mapped_column(Float)
     mem: Mapped[float | None] = mapped_column(Float)
     disk: Mapped[float | None] = mapped_column(Float)
+    gpu: Mapped[float | None] = mapped_column(Float)  # busiest GPU's utilization %
     load1: Mapped[float | None] = mapped_column(Float)
     rx: Mapped[float | None] = mapped_column(Float)
     tx: Mapped[float | None] = mapped_column(Float)
