@@ -18,7 +18,7 @@ import time
 import http.client
 import urllib.request
 
-VERSION = "1.13.0"
+VERSION = "1.13.1"
 IDLE_TIMEOUT = 50  # seconds without any frame from the server -> reconnect
 REAL_FS = {"ext2", "ext3", "ext4", "xfs", "btrfs", "zfs", "vfat", "f2fs", "reiserfs", "jfs", "ntfs", "ntfs3", "exfat", "nfs", "nfs4", "cifs", "fuse.mergerfs"}
 SKIP_NET = ("lo", "veth", "docker", "br-", "virbr", "vnet", "tap", "fwpr", "fwln", "fwbr", "cali", "flannel", "cni")
@@ -413,7 +413,7 @@ def _num(x):
 
 def _intel_gpu_busy():
     """Intel iGPUs expose no gpu_busy_percent in sysfs. If intel_gpu_top (intel-gpu-tools) is installed,
-    sample it briefly for the busiest engine. Best effort: never installs anything, degrades to None on any issue."""
+    sample it briefly for the busiest engine. Best effort: degrades to None on any issue."""
     import re
     if not sh("command -v intel_gpu_top", timeout=5).strip():
         return None
@@ -424,6 +424,32 @@ def _intel_gpu_busy():
         return round(max(vals), 1) if vals else None
     except Exception:  # noqa: BLE001
         return None
+
+
+def _ensure_intel_gpu_tools():
+    """Make intel-gpu-tools part of the agent: install it (background, non-blocking) so the Intel iGPU
+    utilisation can be sampled. Linux + root only, at most once a week, degrades silently on any issue."""
+    import subprocess
+    try:
+        if os.geteuid() != 0:
+            return
+        stamp = "/var/cache/itm-agent/igt.try"
+        if os.path.exists(stamp) and time.time() - os.path.getmtime(stamp) < 7 * 86400:
+            return
+        os.makedirs("/var/cache/itm-agent", exist_ok=True)
+        open(stamp, "w").close()  # mark the attempt first, so a failing install isn't retried every poll
+        if os.path.exists("/usr/bin/apt-get"):
+            cmd = "DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends intel-gpu-tools"
+        elif sh("command -v dnf", timeout=5).strip():
+            cmd = "dnf install -y intel-gpu-tools"
+        elif sh("command -v pacman", timeout=5).strip():
+            cmd = "pacman -S --noconfirm intel-gpu-tools"
+        else:
+            return
+        # fire and forget – the install must not block the snapshot; the value appears on a later poll
+        subprocess.Popen(cmd + " >/dev/null 2>&1", shell=True, stdin=subprocess.DEVNULL, start_new_session=True)
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def gpus():
@@ -457,6 +483,8 @@ def gpus():
                 break
         if g["util"] is None and GPU_VENDORS.get(vendor) == "Intel":
             g["util"] = _intel_gpu_busy()
+            if g["util"] is None:
+                _ensure_intel_gpu_tools()  # not installed yet → install in the background for the next poll
         out.append(g)
     return out
 
