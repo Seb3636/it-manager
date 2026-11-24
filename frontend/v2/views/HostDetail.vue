@@ -224,6 +224,9 @@ const svcFiltered = computed(() => {
 const svcDot = s => s.active === 'active' ? 'ok' : s.active === 'failed' ? 'crit' : ''
 
 const isWin = computed(() => host.value?.platform === 'windows')
+const cpuShort = computed(() => (snap.value.cpu_model || '').replace(/\((R|TM)\)/g, '').replace(/\s+CPU/i, '').replace(/\s+/g, ' ').trim())
+const agentKind = computed(() => snap.value.agent === 'service' ? 'Dienst' : host.value?.transport === 'agent' ? 'Skript' : null)
+const monMode = computed(() => { const m = host.value?.monitor_mode; return m === 'agent' ? 'Agent' : m === 'ssh' ? 'SSH-Polling' : 'kein Monitoring' })
 
 // ---- Veeam backup (read-only) ----
 const veeam = computed(() => host.value?.veeam || {})
@@ -498,16 +501,40 @@ async function removeHost() {
       </div>
 
       <!-- system info -->
+      <!-- system -->
       <div class="card">
         <h3 style="margin:0 0 8px;font-size:16px">System</h3>
         <div class="list">
           <div class="list-row" style="padding:7px 2px"><div class="grow dim">Betriebssystem</div><span class="right ellipsis">{{ snap.os || '–' }}</span></div>
-          <div v-if="snap.kernel" class="list-row" style="padding:7px 2px"><div class="grow dim">Kernel</div><span class="mono small">{{ snap.kernel }}</span></div>
-          <div v-if="snap.cpu_model" class="list-row" style="padding:7px 2px"><div class="grow dim">CPU</div><span class="right ellipsis small">{{ snap.cpu_model }}</span></div>
-          <div v-if="snap.model || snap.manufacturer" class="list-row" style="padding:7px 2px"><div class="grow dim">Modell</div><span class="right ellipsis small">{{ [snap.manufacturer, snap.model].filter(Boolean).join(' ') }}</span></div>
+          <div v-if="snap.kernel" class="list-row" style="padding:7px 2px"><div class="grow dim">{{ isWin ? 'Build' : 'Kernel' }}</div><span class="mono small">{{ snap.kernel }}<template v-if="snap.arch"> ({{ snap.arch }})</template></span></div>
+          <div v-if="snap.tz" class="list-row" style="padding:7px 2px"><div class="grow dim">Zeitzone</div><span class="right ellipsis small">{{ snap.tz }}</span></div>
+          <div v-if="!isWin && snap.load" class="list-row" style="padding:7px 2px"><div class="grow dim">Load</div><span class="mono small">{{ (snap.load || []).map(l => l?.toFixed(2)).join('  ') }}</span></div>
+          <div class="list-row" style="padding:7px 2px"><div class="grow dim">Zuletzt gesehen</div><span class="right small">{{ ago(host.last_seen) }}</span></div>
+        </div>
+      </div>
+
+      <!-- hardware -->
+      <div class="card">
+        <h3 style="margin:0 0 8px;font-size:16px">Hardware</h3>
+        <div class="list">
+          <div v-if="snap.manufacturer || snap.model" class="list-row" style="padding:7px 2px"><div class="grow dim">Gerät</div><span class="right ellipsis small">{{ [snap.manufacturer, snap.model].filter(Boolean).join(' · ').replace(/_/g, ' ') }}</span></div>
+          <div v-if="snap.cpu_model" class="list-row" style="padding:7px 2px"><div class="grow dim">CPU</div><span class="right ellipsis small" :title="snap.cpu_model">{{ cpuShort }}<template v-if="snap.cpu_count"> · {{ snap.cpu_count }} Kerne</template></span></div>
           <div v-if="snap.serial" class="list-row" style="padding:7px 2px"><div class="grow dim">Seriennr.</div><span class="mono small">{{ snap.serial }}</span></div>
+          <div v-if="snap.bios" class="list-row" style="padding:7px 2px"><div class="grow dim">BIOS</div><span class="right ellipsis small">{{ snap.bios }}</span></div>
+        </div>
+      </div>
+
+      <!-- network & maintenance -->
+      <div class="card">
+        <h3 style="margin:0 0 8px;font-size:16px">Netzwerk &amp; Wartung</h3>
+        <div class="list">
+          <div v-if="host.address" class="list-row" style="padding:7px 2px"><div class="grow dim">IP-Adresse</div><span class="mono small">{{ host.address }}</span></div>
+          <div v-if="snap.hostname" class="list-row" style="padding:7px 2px"><div class="grow dim">Hostname</div><span class="right ellipsis small">{{ snap.hostname }}</span></div>
+          <div v-if="snap.domain" class="list-row" style="padding:7px 2px"><div class="grow dim">{{ isWin ? 'Domäne / Gruppe' : 'Domäne' }}</div><span class="right ellipsis small">{{ snap.domain }}</span></div>
+          <div class="list-row" style="padding:7px 2px"><div class="grow dim">Monitoring</div><span class="right small">{{ monMode }}<template v-if="agentKind"> ({{ agentKind }})</template></span></div>
           <div v-if="host.agent_version" class="list-row" style="padding:7px 2px"><div class="grow dim">Agent</div><span class="mono small">v{{ host.agent_version }}</span></div>
-          <div v-if="snap.load" class="list-row" style="padding:7px 2px"><div class="grow dim">Load</div><span class="mono small">{{ (snap.load || []).map(l => l?.toFixed(2)).join('  ') }}</span></div>
+          <div v-if="host.created" class="list-row" style="padding:7px 2px"><div class="grow dim">Registriert</div><span class="right small">{{ dt(host.created) }}</span></div>
+          <div v-if="host.description" class="list-row" style="padding:7px 2px;align-items:flex-start"><div class="grow dim">Beschreibung</div><span class="right small" style="max-width:60%">{{ host.description }}</span></div>
         </div>
       </div>
 
