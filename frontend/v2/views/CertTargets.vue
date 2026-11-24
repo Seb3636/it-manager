@@ -8,12 +8,13 @@ const items = ref([])
 const hosts = ref([])
 const loading = ref(true)
 const edit = ref(null)
-const TYPES = { sftp: 'Linux (SFTP/SSH)', windows: 'Windows (IIS / Speicher / Dateien)', sophos: 'Sophos Firewall', proxmox: 'Proxmox VE', npm: 'Nginx Proxy Manager', webhook: 'Webhook' }
+const TYPES = { sftp: 'Linux (SFTP/SSH)', windows: 'Windows (IIS / Speicher / Dateien)', sophos: 'Sophos Firewall', proxmox: 'Proxmox VE', npm: 'Nginx Proxy Manager', homeassistant: 'Home Assistant', webhook: 'Webhook' }
 const DEFAULTS = {
   sftp: { directory: '/etc/ssl/itm', cert_mode: '644', key_mode: '600', owner: 'root:root', sudo: true, post_command: 'systemctl reload nginx' },
   sophos: { url: 'https://firewall.example.local:4444', username: 'api-user', verify_tls: false },
   proxmox: { url: 'https://pve.example.local:8006', node: 'pve', token_id: 'root@pam!itm', verify_tls: false },
   npm: { url: 'http://192.168.250.10:81', username: '', verify_tls: false },
+  homeassistant: { directory: '/ssl', cert_name: 'fullchain.pem', key_name: 'privkey.pem', restart: true, restart_command: 'ha core restart', sudo: false },
   webhook: { url: '', verify_tls: true, include_key: true },
   windows: { import_store: true, iis_site: '', iis_port: 443, iis_hostname: '', iis_sni: true, rdp: false, directory: '', formats: [], remove_old: true, post_command: '' },
 }
@@ -39,7 +40,8 @@ function line(t) {
   return t.type === 'sftp' ? `${hostName(t.host_id) || '?'}:${t.config.directory || ''}`
     : t.type === 'windows' ? [hostName(t.host_id) || '?', t.config.iis_site && `IIS ${t.config.iis_site}`, t.config.rdp && 'RDP', t.config.directory].filter(Boolean).join(' · ')
     : t.type === 'proxmox' && t.host_id ? `Host ${hostName(t.host_id) || '?'}${t.config.node ? ' · ' + t.config.node : ' · alle Nodes'}`
-    : t.type === 'npm' ? `${t.config.url || '?'}${t.config.username ? ' · ' + t.config.username : ''}` : t.config.url
+    : t.type === 'npm' ? `${t.config.url || '?'}${t.config.username ? ' · ' + t.config.username : ''}`
+    : t.type === 'homeassistant' ? `${hostName(t.host_id) || '?'}:${t.config.directory || '/ssl'}${t.config.restart === false ? '' : ' · Neustart'}` : t.config.url
 }
 </script>
 
@@ -143,6 +145,21 @@ function line(t) {
       </div>
       <label class="field"><span>Name im NPM (optional, leer = Zertifikatsname)</span><input v-model="edit.config.nice_name" /></label>
       <label class="row" style="gap:6px"><input v-model="edit.config.verify_tls" type="checkbox" style="width:auto" /> TLS der Admin-Oberfläche prüfen</label>
+    </template>
+
+    <template v-if="edit.type === 'homeassistant'">
+      <label class="field"><span>Home-Assistant-Host (verwendet dessen SSH-Zugang)</span>
+        <select v-model="edit.host_id"><option :value="null">– wählen –</option><option v-for="h in hosts" :key="h.id" :value="h.id">{{ h.name }} ({{ h.address }})</option></select></label>
+      <div class="muted small" style="margin:-4px 0 4px">SSH z. B. über das Add-on „Advanced SSH &amp; Web Terminal". In <span class="mono">configuration.yaml</span> auf die Dateien verweisen: <span class="mono">http: ssl_certificate / ssl_key</span>.</div>
+      <label class="field"><span>Verzeichnis</span><input v-model="edit.config.directory" class="mono" placeholder="/ssl" /></label>
+      <div class="fg2">
+        <label class="field"><span>Dateiname Zertifikat (fullchain)</span><input v-model="edit.config.cert_name" class="mono" placeholder="fullchain.pem" /></label>
+        <label class="field"><span>Dateiname Schlüssel</span><input v-model="edit.config.key_name" class="mono" placeholder="privkey.pem" /></label>
+      </div>
+      <label class="row" style="gap:6px"><input v-model="edit.config.restart" type="checkbox" style="width:auto" /> Home Assistant Core danach neu starten</label>
+      <label v-if="edit.config.restart" class="field"><span>Neustart-Befehl</span><input v-model="edit.config.restart_command" class="mono" placeholder="ha core restart" /></label>
+      <div v-if="edit.config.restart" class="muted small" style="margin-top:-4px">HA OS / Supervised: <span class="mono">ha core restart</span> · Container-Installation z. B. <span class="mono">docker restart homeassistant</span>.</div>
+      <label class="row" style="gap:6px"><input v-model="edit.config.sudo" type="checkbox" style="width:auto" /> per sudo schreiben (meist aus – Add-on-SSH ist bereits root)</label>
     </template>
 
     <template v-if="edit.type === 'webhook'">

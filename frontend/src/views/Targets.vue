@@ -8,17 +8,18 @@ const items = ref([])
 const hosts = ref([])
 const edit = ref(null)
 const TYPES = {
-  sftp: 'Linux (SFTP/SSH)', windows: 'Windows (IIS / Zertifikatsspeicher / Dateien)', sophos: 'Sophos Firewall (XGS/XG)', proxmox: 'Proxmox VE', npm: 'Nginx Proxy Manager', webhook: 'Webhook',
+  sftp: 'Linux (SFTP/SSH)', windows: 'Windows (IIS / Zertifikatsspeicher / Dateien)', sophos: 'Sophos Firewall (XGS/XG)', proxmox: 'Proxmox VE', npm: 'Nginx Proxy Manager', homeassistant: 'Home Assistant', webhook: 'Webhook',
 }
 const DEFAULTS = {
   sftp: { directory: '/etc/ssl/itm', cert_mode: '644', key_mode: '600', owner: 'root:root', sudo: true, post_command: 'systemctl reload nginx' },
   sophos: { url: 'https://firewall.example.local:4444', username: 'api-user', verify_tls: false },
   proxmox: { url: 'https://pve.example.local:8006', node: 'pve', token_id: 'root@pam!itm', verify_tls: false },
   npm: { url: 'http://192.168.250.10:81', username: '', verify_tls: false },
+  homeassistant: { directory: '/ssl', cert_name: 'fullchain.pem', key_name: 'privkey.pem', restart: true, restart_command: 'ha core restart', sudo: false },
   webhook: { url: '', verify_tls: true, include_key: true },
   windows: { import_store: true, iis_site: '', iis_port: 443, iis_hostname: '', iis_sni: true, rdp: false, directory: '', formats: [], remove_old: true, post_command: '' },
 }
-const SECRETS = { sophos: ['password'], proxmox: ['token_secret'], npm: ['password'], webhook: ['auth_header'], sftp: [], windows: ['pfx_password'] }
+const SECRETS = { sophos: ['password'], proxmox: ['token_secret'], npm: ['password'], webhook: ['auth_header'], sftp: [], windows: ['pfx_password'], homeassistant: [] }
 const winHosts = () => hosts.value.filter(h => h.platform === 'windows')
 const pveHosts = () => hosts.value.filter(h => h.proxmox)
 
@@ -57,7 +58,8 @@ const hostName = id => hosts.value.find(h => h.id === id)?.name
         <td class="small mono">{{ t.type === 'sftp' ? `${hostName(t.host_id) || '?'}:${t.config.directory || ''}`
           : t.type === 'windows' ? [hostName(t.host_id) || '?', t.config.iis_site && `IIS ${t.config.iis_site}`, t.config.rdp && 'RDP', t.config.directory].filter(Boolean).join(' · ')
           : t.type === 'proxmox' && t.host_id ? `Host ${hostName(t.host_id) || '?'}${t.config.node ? ' · ' + t.config.node : ' · alle Nodes'}`
-          : t.type === 'npm' ? `${t.config.url || '?'}${t.config.username ? ' · ' + t.config.username : ''}` : t.config.url }}</td>
+          : t.type === 'npm' ? `${t.config.url || '?'}${t.config.username ? ' · ' + t.config.username : ''}`
+          : t.type === 'homeassistant' ? `${hostName(t.host_id) || '?'}:${t.config.directory || '/ssl'}${t.config.restart === false ? '' : ' · Neustart'}` : t.config.url }}</td>
         <td class="right nowrap" v-if="can('admin')"><button class="sm" @click="open(t)">Bearbeiten</button> <button class="sm danger" @click="remove(t)">Löschen</button></td>
       </tr>
       <tr v-if="!items.length"><td colspan="4" class="empty">Noch keine Ziele</td></tr>
@@ -134,6 +136,19 @@ const hostName = id => hosts.value.find(h => h.id === id)?.name
           <span class="hint">Leer = Name des Zertifikats. Pro Zertifikat überschreibbar.</span></label>
         <label class="check full"><input v-model="edit.config.verify_tls" type="checkbox" /> TLS-Zertifikat der Admin-Oberfläche prüfen</label>
         <p class="hint full">Das Zertifikat wird als „Custom“-Zertifikat angelegt und bei jeder Erneuerung unter gleichem Namen aktualisiert (nginx wird automatisch neu geladen). Danach lässt es sich im Nginx Proxy Manager den Proxy-Hosts zuweisen. Der NPM-Benutzer braucht Rechte auf „SSL-Zertifikate“.</p>
+      </template>
+
+      <template v-if="edit.type === 'homeassistant'">
+        <label class="field full"><span>Home-Assistant-Host (verwendet dessen SSH-Zugang)</span>
+          <select v-model="edit.host_id" required><option v-for="h in hosts" :key="h.id" :value="h.id">{{ h.name }} ({{ h.address }})</option></select>
+          <span class="hint">SSH z. B. über das Add-on „Advanced SSH &amp; Web Terminal“. In configuration.yaml darauf verweisen: http: ssl_certificate / ssl_key</span></label>
+        <label class="field full"><span>Verzeichnis</span><input v-model="edit.config.directory" class="mono" placeholder="/ssl" /></label>
+        <label class="field"><span>Dateiname Zertifikat (fullchain)</span><input v-model="edit.config.cert_name" class="mono" placeholder="fullchain.pem" /></label>
+        <label class="field"><span>Dateiname Schlüssel</span><input v-model="edit.config.key_name" class="mono" placeholder="privkey.pem" /></label>
+        <label class="check full"><input v-model="edit.config.restart" type="checkbox" /> Home Assistant Core danach neu starten</label>
+        <label v-if="edit.config.restart" class="field full"><span>Neustart-Befehl</span><input v-model="edit.config.restart_command" class="mono" placeholder="ha core restart" />
+          <span class="hint">HA OS / Supervised: ha core restart · Container-Installation z. B. docker restart homeassistant</span></label>
+        <label class="check full"><input v-model="edit.config.sudo" type="checkbox" /> per sudo schreiben (meist aus – Add-on-SSH ist bereits root)</label>
       </template>
 
       <template v-if="edit.type === 'webhook'">

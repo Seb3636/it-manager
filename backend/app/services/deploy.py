@@ -1,4 +1,4 @@
-"""Certificate deployment to targets: SFTP/SSH, Sophos XGS, Proxmox VE, Nginx Proxy Manager, webhook."""
+"""Certificate deployment to targets: SFTP/SSH, Sophos XGS, Proxmox VE, Nginx Proxy Manager, webhook, Home Assistant."""
 import logging
 import re
 import secrets
@@ -51,7 +51,7 @@ async def deploy_sftp(target: DeployTarget, cert: Certificate, mat: dict, opts: 
     cert_mode = opts.get("cert_mode") or cfg.get("cert_mode") or "644"
     key_mode = opts.get("key_mode") or cfg.get("key_mode") or "600"
     owner = opts.get("owner") or cfg.get("owner") or ""
-    use_sudo = bool(cfg.get("sudo", True))
+    use_sudo = bool(opts["sudo"]) if opts.get("sudo") is not None else bool(cfg.get("sudo", True))
     post = opts.get("post_command") if opts.get("post_command") is not None else cfg.get("post_command")
 
     conn = await connect(host)
@@ -346,8 +346,29 @@ $out -join "`n"
     return r.stdout.strip()
 
 
+# ---------------------------------------------------------------- Home Assistant (files over SSH + core restart)
+async def deploy_homeassistant(target: DeployTarget, cert: Certificate, mat: dict, opts: dict) -> str:
+    """Home Assistant reads its TLS cert from files (http: ssl_certificate/ssl_key). There is no upload API, so we
+    place fullchain.pem + privkey.pem into the ssl directory over the host's SSH access and restart HA Core."""
+    cfg = target.config or {}
+    if not target.host_id:
+        raise DeployError("Kein Home-Assistant-Host gewählt (SSH-Zugang nötig, z. B. Add-on „Advanced SSH & Web Terminal“)")
+    base = (cfg.get("directory") or "/ssl").rstrip("/")
+    cert_name = _safe_name(cfg.get("cert_name") or "fullchain.pem")
+    key_name = _safe_name(cfg.get("key_name") or "privkey.pem")
+    restart = cfg.get("restart", True)
+    restart_cmd = (cfg.get("restart_command") or "ha core restart").strip()
+    # reuse the tested SFTP engine: write only fullchain + key to the fixed HA paths, then restart
+    merged = {"directory": "", "cert_path": "", "chain_path": "", "pem_path": "",
+              "fullchain_path": f"{base}/{cert_name}", "key_path": f"{base}/{key_name}",
+              "cert_mode": "644", "key_mode": "600", "sudo": bool(cfg.get("sudo", False)),
+              "post_command": restart_cmd if restart else ""}
+    out = await deploy_sftp(target, cert, mat, merged)
+    return out + ("\nHome Assistant Core neu gestartet" if restart else "")
+
+
 HANDLERS = {"sftp": deploy_sftp, "sophos": deploy_sophos, "proxmox": deploy_proxmox, "npm": deploy_npm,
-            "webhook": deploy_webhook, "windows": deploy_windows}
+            "webhook": deploy_webhook, "windows": deploy_windows, "homeassistant": deploy_homeassistant}
 
 
 def make_pfx(mat: dict, password: str, name: str) -> bytes:

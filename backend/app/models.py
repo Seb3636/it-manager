@@ -161,7 +161,7 @@ class DeployTarget(Base):
     __tablename__ = "deploy_targets"
     id: Mapped[int] = mapped_column(primary_key=True)
     name: Mapped[str] = mapped_column(String(128))
-    type: Mapped[str] = mapped_column(String(16))  # sftp | windows | sophos | proxmox | npm | webhook
+    type: Mapped[str] = mapped_column(String(16))  # sftp | windows | sophos | proxmox | npm | webhook | homeassistant
     host_id: Mapped[int | None] = mapped_column(ForeignKey("hosts.id", ondelete="SET NULL"))
     config: Mapped[dict] = mapped_column(JSON, default=dict)
     secrets: Mapped[str | None] = mapped_column(Text)  # encrypted json
