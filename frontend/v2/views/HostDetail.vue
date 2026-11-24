@@ -63,6 +63,8 @@ const containers = computed(() => (snap.value.docker?.containers || []))
 const updates = computed(() => (snap.value.updates?.items || []))
 const failed = computed(() => (snap.value.failed_units || []))
 const mem = computed(() => snap.value.mem || {})
+const uptimeSec = computed(() => host.value?.uptime ?? snap.value.uptime ?? null)
+const bootDate = computed(() => uptimeSec.value ? Date.now() - uptimeSec.value * 1000 : null)
 
 const PCT = v => (v == null ? '–' : Math.round(v) + '%')
 const RATE = v => rate(v)
@@ -366,6 +368,13 @@ async function removeHost() {
         <div class="tile-top"><div class="ico">⇅</div></div>
         <div class="value" style="font-size:22px;margin-top:20px">↓ {{ RATE(snap.net?.rx) }}<br>↑ {{ RATE(snap.net?.tx) }}</div>
         <div class="label">Netzwerk</div>
+      </div>
+      <div class="tile" :style="{ '--tint': 'var(--info)' }">
+        <div class="tile-top"><div class="ico">⏱</div>
+          <div v-if="snap.temp != null" class="muted small nowrap">🌡 {{ Math.round(snap.temp) }} °C</div></div>
+        <div class="value" style="font-size:28px">{{ duration(uptimeSec) }}</div>
+        <div class="label">Betriebszeit</div>
+        <div v-if="bootDate" class="foot">seit {{ dt(bootDate) }}</div>
       </div>
     </div>
 
