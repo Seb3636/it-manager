@@ -3,7 +3,7 @@ import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { del, get, post, put } from '../api'
 import { can, on, store, toast } from '../store'
-import { ago, bytes, dt, duration, fmtValue, level, rate } from '../../src/utils'
+import { ago, bytes, dt, duration, fmtValue, level, rate, speed } from '../../src/utils'
 import MetricChart from '../../src/components/MetricChart.vue'
 import Modal from '../components/Modal.vue'
 import Terminal from '../components/Terminal.vue'
@@ -15,6 +15,7 @@ const router = useRouter()
 const id = Number(route.params.id)
 const host = ref(null)
 const metrics = ref([])
+const nics = ref([])
 const hours = ref(6)
 const loading = ref(true)
 let timer, off
@@ -22,15 +23,16 @@ let timer, off
 async function loadHost() {
   try { host.value = await get(`/hosts/${id}`) } finally { loading.value = false }
 }
+async function loadNics() { nics.value = await get(`/hosts/${id}/nics`, { silent: true }).catch(() => []) }
 async function loadMetrics() {
   try { metrics.value = await get(`/hosts/${id}/metrics?hours=${hours.value}`) } catch { metrics.value = [] }
 }
 function setRange(h) { hours.value = h; loadMetrics() }
 
 onMounted(() => {
-  loadHost(); loadMetrics(); loadChecks()
-  timer = setInterval(() => { loadHost(); loadMetrics() }, 60000)
-  off = on('host', d => { if (d.id === id) host.value = { ...host.value, ...d } })
+  loadHost(); loadMetrics(); loadChecks(); loadNics()
+  timer = setInterval(() => { loadHost(); loadMetrics(); loadNics() }, 60000)
+  off = on('host', d => { if (d.id === id) { host.value = { ...host.value, ...d }; loadNics() } })
   offCheck = on('check', () => { loadChecks(); if (checkOpen.value) reloadOpen() })
 })
 onUnmounted(() => { clearInterval(timer); clearTimeout(runTimer); off && off(); offCheck && offCheck() })
@@ -227,6 +229,17 @@ const isWin = computed(() => host.value?.platform === 'windows')
 const cpuShort = computed(() => (snap.value.cpu_model || '').replace(/\((R|TM)\)/g, '').replace(/\s+CPU/i, '').replace(/\s+/g, ' ').trim())
 const agentKind = computed(() => snap.value.agent === 'service' ? 'Dienst' : host.value?.transport === 'agent' ? 'Skript' : null)
 const monMode = computed(() => { const m = host.value?.monitor_mode; return m === 'agent' ? 'Agent' : m === 'ssh' ? 'SSH-Polling' : 'kein Monitoring' })
+// hardware details (the PowerShell agent turns a one-element list into an object – normalise to an array)
+const asArray = v => Array.isArray(v) ? v : (v && typeof v === 'object' ? [v] : [])
+const pdisks = computed(() => asArray(snap.value.pdisks))
+const gpus = computed(() => asArray(snap.value.gpus))
+const MEDIA_LABEL = { SSD: 'SSD', HDD: 'HDD', SCM: 'NVMe/SCM' }
+const HEALTH_LABEL = { ok: 'gesund', warn: 'Warnung', crit: 'kritisch' }
+function gpuMem(g) {
+  if (g.mem_total && g.mem_total >= 512 * 1048576) return `${bytes(g.mem_used || 0)} / ${bytes(g.mem_total)}`
+  if (g.shared_used) return `geteilt ${bytes(g.shared_used)}`
+  return g.mem_used ? bytes(g.mem_used) : ''
+}
 
 // ---- Veeam backup (read-only) ----
 const veeam = computed(() => host.value?.veeam || {})
@@ -428,17 +441,6 @@ async function removeHost() {
     </div>
 
     <div class="masonry">
-      <!-- disks -->
-      <div v-if="disks.length" class="card">
-        <h3 style="margin:0 0 12px;font-size:16px">Festplatten</h3>
-        <div class="metrics">
-          <div v-for="d in disks" :key="d.mount" style="margin-bottom:6px">
-            <div class="row" style="font-size:13px;margin-bottom:4px"><span class="mono">{{ d.mount }}</span><span class="muted right">{{ bytes(d.used) }} / {{ bytes(d.total) }}</span></div>
-            <div class="meter" :class="level(d.percent)"><span :style="{ width: Math.min(100, d.percent) + '%' }"></span></div>
-          </div>
-        </div>
-      </div>
-
       <!-- updates -->
       <div v-if="snap.updates?.count" class="card">
         <div class="row" style="margin-bottom:8px;gap:8px">
@@ -628,6 +630,75 @@ async function removeHost() {
           <button v-if="list.length > C_LIMIT" class="btn sm ghost" style="width:100%;margin-top:8px" @click="toggleCExpand(p)">
             {{ cExpand.has(p) ? '▴ Weniger' : `▾ Alle ${list.length} anzeigen` }}
           </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- hardware & network detail widgets -->
+    <div v-if="nics.length || pdisks.length || disks.length || gpus.length" class="masonry" style="margin-top:20px">
+      <!-- network adapters -->
+      <div v-if="nics.length" class="card">
+        <h3 style="margin:0 0 8px;font-size:16px">Netzwerkadapter ({{ nics.length }})</h3>
+        <div class="list">
+          <div v-for="(n, i) in nics" :key="i" class="list-row" style="padding:9px 2px;align-items:flex-start">
+            <span class="dot" :class="n.up ? 'ok' : ''" style="margin-top:5px"></span>
+            <div class="grow" style="min-width:0">
+              <div class="ellipsis"><strong>{{ n.name }}</strong><span v-if="n.speed" class="muted small"> · {{ speed(Math.round(n.speed / 1e6)) }}</span></div>
+              <div v-if="n.desc && n.desc !== n.name" class="meta muted ellipsis">{{ n.desc }}</div>
+              <div v-if="n.mac" class="meta muted mono ellipsis">{{ n.mac }}</div>
+              <div v-for="ip in n.ips" :key="ip" class="meta mono ellipsis">{{ ip }}</div>
+              <div v-if="n.gateway" class="meta muted ellipsis">GW {{ n.gateway }}{{ n.dhcp ? ' · DHCP' : '' }}</div>
+              <div v-if="n.switch" class="meta muted ellipsis">⇄ <router-link :to="`${n.switch.device_link}?port=${encodeURIComponent(n.switch.port)}`">{{ n.switch.device_name }}</router-link> · Port {{ n.switch.port }}<template v-if="n.switch.port_info?.pvid"> · VLAN {{ n.switch.port_info.pvid }}</template></div>
+            </div>
+            <span class="badge" :class="n.up ? 'ok' : ''">{{ n.up ? 'Verbunden' : 'getrennt' }}</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- physical disks -->
+      <div v-if="pdisks.length" class="card">
+        <h3 style="margin:0 0 8px;font-size:16px">Datenträger ({{ pdisks.length }})</h3>
+        <div class="list">
+          <div v-for="(p, i) in pdisks" :key="i" class="list-row" style="padding:9px 2px;align-items:flex-start">
+            <div class="grow" style="min-width:0">
+              <div class="ellipsis"><strong>{{ p.model || p.name || 'Datenträger ' + (i + 1) }}</strong></div>
+              <div class="meta muted ellipsis">{{ MEDIA_LABEL[p.media] || p.media || '–' }}<template v-if="p.bus"> · {{ p.bus }}</template><template v-if="p.size"> · {{ bytes(p.size) }}</template><template v-if="p.partitions"> · {{ p.partitions }} Part.</template></div>
+              <div v-if="p.serial" class="meta muted mono ellipsis">S/N {{ p.serial }}</div>
+              <div v-if="p.mounts?.length" class="meta muted mono ellipsis">{{ p.mounts.join('  ') }}</div>
+            </div>
+            <span v-if="p.health" class="badge" :class="p.health">{{ HEALTH_LABEL[p.health] || p.health }}</span>
+            <span v-else-if="p.status" class="badge" :class="p.status === 'OK' ? 'ok' : 'crit'">{{ p.status === 'OK' ? 'gesund' : p.status }}</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- filesystems -->
+      <div v-if="disks.length" class="card">
+        <h3 style="margin:0 0 12px;font-size:16px">Dateisysteme ({{ disks.length }})</h3>
+        <div class="metrics">
+          <div v-for="d in disks" :key="d.mount" style="margin-bottom:10px">
+            <div class="row" style="font-size:13px;margin-bottom:4px">
+              <span class="mono ellipsis">{{ d.mount }}<span v-if="d.label" class="muted"> {{ d.label }}</span></span>
+              <span class="muted right nowrap">{{ bytes(d.used) }} / {{ bytes(d.total) }}</span>
+            </div>
+            <div class="meter" :class="level(d.percent)"><span :style="{ width: Math.min(100, d.percent) + '%' }"></span></div>
+            <div v-if="d.fs" class="meta muted" style="margin-top:3px">{{ d.fs }}</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- gpus -->
+      <div v-if="gpus.length" class="card">
+        <h3 style="margin:0 0 8px;font-size:16px">{{ gpus.length > 1 ? 'Grafikkarten' : 'Grafikkarte' }}</h3>
+        <div class="list">
+          <div v-for="(g, i) in gpus" :key="i" class="list-row" style="padding:9px 2px;align-items:flex-start">
+            <div class="grow" style="min-width:0">
+              <div class="ellipsis"><strong>{{ g.name }}</strong></div>
+              <div v-if="g.util != null" class="meter" style="margin:6px 0 2px"><span :style="{ width: g.util + '%' }"></span></div>
+              <div class="meta muted ellipsis"><template v-if="g.util != null">{{ Math.round(g.util) }} % · </template>{{ gpuMem(g) || 'Speicher n/v' }}</div>
+            </div>
+            <span v-if="g.temp != null" class="muted small nowrap">{{ Math.round(g.temp) }} °C</span>
+          </div>
         </div>
       </div>
     </div>
