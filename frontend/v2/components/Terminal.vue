@@ -60,7 +60,7 @@ function reconnect() {
 
 // open the terminal in its own browser window and close the docked overlay
 function undock() {
-  window.open(`/v2/terminal/${props.hostId}`, `itm-term-${props.hostId}`,
+  window.open(`/terminal/${props.hostId}`, `itm-term-${props.hostId}`,
     'width=940,height=640,menubar=no,toolbar=no,location=no,status=no')
   emit('close')
 }

@@ -91,7 +91,7 @@ async function sendForgot() {
 
         <!-- login -->
         <form v-else @submit.prevent="submit">
-          <a v-if="cfg.oidc_enabled && !ticket" class="btn primary oidc" href="/api/auth/oidc/login?next=/v2" style="width:100%;height:44px">
+          <a v-if="cfg.oidc_enabled && !ticket" class="btn primary oidc" href="/api/auth/oidc/login?next=/" style="width:100%;height:44px">
             Anmelden mit {{ cfg.oidc_name }}
           </a>
           <div v-if="cfg.oidc_enabled && !ticket && !showLocal" style="text-align:center;margin:14px 0 2px">
@@ -123,7 +123,7 @@ async function sendForgot() {
         <a v-if="branding.support_url" :href="branding.support_url" target="_blank" rel="noopener">{{ branding.support_label || 'Support' }}</a>
       </div>
     </div>
-    <a href="/" class="v2-switch">← zur klassischen Oberfläche</a>
+    <a href="/classic" class="v2-switch">← zur klassischen Oberfläche</a>
   </div>
 </template>
 

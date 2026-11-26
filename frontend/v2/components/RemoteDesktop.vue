@@ -186,7 +186,7 @@ function requestClose() {
 // open the screen in its own browser window and close the docked overlay (current session is dropped)
 function undock() {
   disconnect()
-  window.open(`/v2/screen/${props.host.id}`, `itm-screen-${props.host.id}`,
+  window.open(`/screen/${props.host.id}`, `itm-screen-${props.host.id}`,
     'width=1280,height=820,menubar=no,toolbar=no,location=no,status=no')
   emit('close')
 }
@@ -226,7 +226,7 @@ onBeforeUnmount(disconnect)
           <button class="btn sm ghost rd-danger" @click="disconnect">Trennen</button>
         </template>
 
-        <a :href="`/hosts/${host.id}`" class="btn sm ghost" title="Einstellungen in der klassischen Ansicht">⚙</a>
+        <a :href="`/classic/hosts/${host.id}`" class="btn sm ghost" title="Einstellungen in der klassischen Ansicht">⚙</a>
         <button v-if="floating" class="btn sm ghost" title="In eigenem Fenster öffnen" @click="undock">⤢ Ausdocken</button>
         <button class="icon-btn" title="Schließen" @click="requestClose">✕</button>
       </div>

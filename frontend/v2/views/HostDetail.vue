@@ -367,7 +367,7 @@ async function removeHost() {
         <button v-if="can('operator') && host.status === 'online'" class="btn sm ghost" @click="termOpen = true">▸_ Terminal</button>
         <button v-if="can('admin') && host.status === 'online' && (host.desktop?.enabled || host.desktop?.assist)" class="btn sm ghost" @click="openDesktop">🖥 Bildschirm</button>
         <button v-if="can('admin')" class="btn sm ghost" @click="openSettings">⚙ Einstellungen</button>
-        <a :href="`/hosts/${id}`" class="btn sm ghost">klassische Ansicht →</a>
+        <a :href="`/classic/hosts/${id}`" class="btn sm ghost">klassische Ansicht →</a>
       </div>
     </div>
 
@@ -862,7 +862,7 @@ async function removeHost() {
           <span v-if="host.transport === 'agent'" class="badge" :class="host.agent_connected ? 'ok' : ''">{{ host.agent_connected ? 'verbunden' : 'nicht verbunden' }}</span>
         </div>
         <label class="row" style="gap:6px"><input type="checkbox" :checked="host.monitor_only" style="width:auto" @change="setAccess({ monitor_only: $event.target.checked })" /> Nur-Monitoring – keine Befehle an diesen Host senden</label>
-        <div class="muted small" style="margin-top:8px">Agent installieren/entfernen, Proxmox-API, Bildschirm-Fernzugriff und UniFi-Sites in der <a :href="`/hosts/${id}`" class="link">klassischen Ansicht</a>.</div>
+        <div class="muted small" style="margin-top:8px">Agent installieren/entfernen, Proxmox-API, Bildschirm-Fernzugriff und UniFi-Sites in der <a :href="`/classic/hosts/${id}`" class="link">klassischen Ansicht</a>.</div>
       </div>
 
       <div class="card" style="padding:12px;margin-top:6px">

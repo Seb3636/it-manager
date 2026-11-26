@@ -85,7 +85,7 @@ async function sendForgot() {
         <button class="primary" :disabled="busy" style="justify-content:center">
           <span v-if="busy" class="spin"></span>{{ ticket ? 'Bestätigen' : 'Anmelden' }}
         </button>
-        <a v-if="cfg.oidc_enabled" class="btn" style="justify-content:center" href="/api/auth/oidc/login">
+        <a v-if="cfg.oidc_enabled" class="btn" style="justify-content:center" href="/api/auth/oidc/login?next=/classic">
           Anmelden mit {{ cfg.oidc_name }}
         </a>
         <a v-if="!ticket && cfg.reset_enabled && cfg.local_enabled" href="#" class="small" style="text-align:center" @click.prevent="startForgot">Passwort vergessen?</a>

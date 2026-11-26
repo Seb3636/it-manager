@@ -164,7 +164,7 @@ const stat = computed(() => ({
 
     <label v-if="!edit.id" class="row" style="gap:8px"><input type="checkbox" v-model="edit.send_invite" :disabled="!smtpReady" style="width:auto" />
       Einladung per E-Mail – der Benutzer legt sein Passwort selbst fest</label>
-    <span v-if="!edit.id && !smtpReady" class="muted small">Für Einladungen und Passwort-Links muss ein <a href="/integrations/smtp">SMTP-Server</a> eingerichtet sein.</span>
+    <span v-if="!edit.id && !smtpReady" class="muted small">Für Einladungen und Passwort-Links muss ein <a href="/classic/integrations/smtp">SMTP-Server</a> eingerichtet sein.</span>
 
     <label v-if="!edit.oidc && (edit.id || !edit.send_invite)" class="field">
       <span>Passwort{{ edit.id ? ' (leer = unverändert)' : '' }} – min. 10 Zeichen</span>

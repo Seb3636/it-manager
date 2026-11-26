@@ -65,7 +65,7 @@ const outdated = d => cert.value?.serial && d.deployed_serial && d.deployed_seri
         <span v-if="cert.status === 'running'" class="spin" style="width:12px;height:12px;border-width:2px"></span>{{ expiry(cert).text }}
       </span>
       <div class="right row wrap" style="gap:8px">
-        <a :href="`/certificates/${id}`" class="btn sm ghost">klassische Ansicht →</a>
+        <a :href="`/classic/certificates/${id}`" class="btn sm ghost">klassische Ansicht →</a>
         <template v-if="can('operator')">
           <button class="btn sm" :disabled="deploying || !cert.deployments?.length" @click="deployAll">
             <span v-if="deploying" class="spin" style="width:14px;height:14px;border-width:2px"></span><span v-else>Alle verteilen</span>

@@ -106,7 +106,7 @@ async function logout() { await post('/auth/logout'); store.user = null }
       </template>
       <div class="grow"></div>
       <button class="rail-link" @click="toggleTheme" @mouseenter="showTip($event, 'Hell / Dunkel')" @mouseleave="hideTip"><Icon name="theme" /></button>
-      <a href="/" class="rail-link" @mouseenter="showTip($event, 'Klassische Oberfläche')" @mouseleave="hideTip"><Icon name="classic" /></a>
+      <a href="/classic" class="rail-link" @mouseenter="showTip($event, 'Klassische Oberfläche')" @mouseleave="hideTip"><Icon name="classic" /></a>
       <router-link to="/profile" class="rail-link" :class="{ active: route.path === '/profile' }"
         @mouseenter="showTip($event, store.user.username + ' · abmelden')" @mouseleave="hideTip" @click="hideTip">
         <span>{{ initials }}</span>

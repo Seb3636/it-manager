@@ -65,7 +65,7 @@ async function logout() { await post('/auth/logout'); store.user = null; router.
         <div class="list-row"><div class="grow dim">2FA</div><span class="badge" :class="store.user?.totp_enabled ? 'ok' : ''">{{ store.user?.totp_enabled ? 'aktiv' : 'aus' }}</span></div>
       </div>
       <div class="row" style="margin-top:16px">
-        <a href="/profile" class="btn ghost">Erweiterte Einstellungen →</a>
+        <a href="/classic/profile" class="btn ghost">Erweiterte Einstellungen →</a>
         <button class="btn right" @click="logout">Abmelden</button>
       </div>
     </div>

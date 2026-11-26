@@ -51,4 +51,4 @@ const routes = [
   { path: '/:pathMatch(.*)*', redirect: '/' },
 ]
 
-export default createRouter({ history: createWebHistory('/v2'), routes })
+export default createRouter({ history: createWebHistory('/'), routes })

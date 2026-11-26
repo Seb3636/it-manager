@@ -160,7 +160,7 @@ const hasUps = computed(() => metrics.value.some(m => m.ups_charge != null))
           {{ dev.paused ? '▶ Fortsetzen' : '⏸ Pausieren' }}
         </button>
         <button v-if="can('admin')" class="btn sm ghost" @click="editing = true">✎ Bearbeiten</button>
-        <a :href="`/network/${id}`" class="btn sm ghost">klassische Ansicht →</a>
+        <a :href="`/classic/network/${id}`" class="btn sm ghost">klassische Ansicht →</a>
       </div>
     </div>
 
@@ -212,7 +212,7 @@ const hasUps = computed(() => metrics.value.some(m => m.ups_charge != null))
 
       <div v-if="!fbControl" class="meta muted" style="margin-bottom:10px">
         Steuerung ist für diese FRITZ!Box nicht freigegeben – nur Anzeige. Freigeben in der
-        <a :href="`/network/${id}`">klassischen Ansicht</a> (Gerät bearbeiten → „Steuerung erlauben").
+        <a :href="`/classic/network/${id}`">klassischen Ansicht</a> (Gerät bearbeiten → „Steuerung erlauben").
       </div>
 
       <!-- WLAN -->

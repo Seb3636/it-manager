@@ -78,6 +78,6 @@ async function submit() {
         </div>
       </div>
     </div>
-    <a href="/" class="v2-switch">← zur klassischen Oberfläche</a>
+    <a href="/classic" class="v2-switch">← zur klassischen Oberfläche</a>
   </div>
 </template>
