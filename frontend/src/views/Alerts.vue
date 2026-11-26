@@ -38,6 +38,7 @@ async function delRule(r) { if (confirm(`Regel ${r.name} löschen?`)) { await de
 async function toggleRule(r) { await put(`/rules/${r.id}`, { ...r, enabled: !r.enabled }); rules.value = await get('/rules') }
 
 async function ack(e) { await post(`/events/${e.id}/ack`); loadEvents() }
+async function removeEvent(e) { if (confirm(`Alarm „${e.message}“ endgültig aus der Liste löschen?`)) { await del(`/events/${e.id}`); loadEvents() } }
 const scope = r => [...r.tags.map(t => `#${t}`), ...r.host_ids.map(id => hosts.value.find(h => h.id === id)?.name),
   ...(r.device_ids || []).map(id => devices.value.find(d => d.id === id)?.name)].filter(Boolean).join(', ') || 'alle'
 const scopeKind = computed(() => rule.value && !NO_SCOPE.includes(rule.value.kind))
@@ -64,7 +65,8 @@ const deviceKind = computed(() => rule.value && DEVICE_KINDS.includes(rule.value
         <td class="small muted">{{ ruleName(e.rule_id) }}</td>
         <td class="small nowrap" :title="dt(e.started)">{{ ago(e.started) }}</td>
         <td class="small nowrap">{{ dt(e.resolved) }}</td>
-        <td class="right"><button v-if="!e.resolved && !e.acknowledged && can('operator')" class="sm" @click="ack(e)">Bestätigen</button></td>
+        <td class="right nowrap"><button v-if="!e.resolved && !e.acknowledged && can('operator')" class="sm" @click="ack(e)">Bestätigen</button>
+          <button v-if="can('operator')" class="sm danger" title="Alarm löschen" @click="removeEvent(e)">✕</button></td>
       </tr>
       <tr v-if="!events.length"><td colspan="7" class="empty">Keine Ereignisse 🎉</td></tr>
     </table></div>

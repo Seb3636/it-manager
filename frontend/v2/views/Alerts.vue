@@ -1,7 +1,7 @@
 <script setup>
 import { computed, onMounted, onUnmounted, ref } from 'vue'
-import { get, post } from '../api'
-import { on } from '../store'
+import { del, get, post } from '../api'
+import { can, on } from '../store'
 import { ago, dt } from '../../src/utils'
 
 const events = ref([])
@@ -17,6 +17,10 @@ onMounted(() => { load(); off = on('alert', () => load()) })
 onUnmounted(() => off && off())
 
 async function ack(e) { try { await post(`/events/${e.id}/ack`); e.acknowledged = true } catch {} }
+async function remove(e) {
+  if (!confirm(`Alarm „${e.message}“ endgültig aus der Liste löschen?`)) return
+  try { await del(`/events/${e.id}`); events.value = events.value.filter(x => x.id !== e.id) } catch {}
+}
 
 const sevRank = { critical: 0, warning: 1, info: 2 }
 const SEV = { critical: 'Kritisch', warning: 'Warnung', info: 'Info' }
@@ -68,6 +72,7 @@ const warn = computed(() => open.value.filter(e => e.severity === 'warning').len
           {{ e.resolved ? 'behoben' : SEV[e.severity] || e.severity }}
         </span>
         <button v-if="!e.resolved && !e.acknowledged" class="btn sm ghost" @click="ack(e)">Bestätigen</button>
+        <button v-if="can('operator')" class="icon-btn" title="Alarm löschen" style="color:var(--crit)" @click="remove(e)">✕</button>
       </div>
     </div>
   </div>

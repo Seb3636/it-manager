@@ -216,6 +216,20 @@ def ack_event(eid: int, db: Session = Depends(get_db), user=Depends(require("ope
     return event_dict(e)
 
 
+@router.delete("/events/{eid}")
+def delete_event(eid: int, db: Session = Depends(get_db), user=Depends(require("operator"))):
+    """Einen (meist längst erledigten, einmaligen) Alarm aus der Liste entfernen."""
+    from ..services import tenancy
+    from ..ws import hub
+    e = _get(db, AlertEvent, eid)
+    msg, key = e.message, e.key
+    db.delete(e)
+    db.commit()
+    audit(user, "alert_event_deleted", key, msg)
+    hub.publish("alert", {"id": eid, "message": msg, "state": "deleted", "customer_id": tenancy.of_key(key)})
+    return {"ok": True}
+
+
 def _fmt_local(ts) -> str:
     if not ts:
         return "–"
