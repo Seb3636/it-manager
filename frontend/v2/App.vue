@@ -3,7 +3,7 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { branding } from '../src/branding'
 import {
-  can, connectWs, disconnectWs, dismiss, loadCustomers, on, restricted,
+  can, captureMonitorKey, connectWs, disconnectWs, dismiss, loadCustomers, on, restricted,
   setCustomer, store, toggleTheme,
 } from './store'
 import { get, post } from './api'
@@ -46,6 +46,9 @@ const nav = computed(() => {
   // drop leading/trailing/duplicate separators left by hidden items
   return items.filter((n, i) => !n.sep || (items[i - 1] && !items[i - 1].sep && items[i + 1] && !items[i + 1].sep))
 })
+// Monitoring-Display: ?key=… erlaubt die Kiosk-Route ohne Login
+const monKey = ref('')
+const kiosk = computed(() => !!route.meta.kiosk && !!monKey.value && !store.user)
 const title = computed(() => route.meta.title || branding.name)
 const initials = computed(() => (store.user?.username || '?').slice(0, 2).toUpperCase())
 
@@ -69,16 +72,22 @@ async function checkAuth() {
   try { store.user = await get('/auth/me', { silent: true }) } catch { store.user = null }
   store.authChecked = true
 }
-onMounted(async () => { document.documentElement.dataset.theme = store.theme; await router.isReady(); checkAuth() })
+onMounted(async () => {
+  document.documentElement.dataset.theme = store.theme
+  await router.isReady()
+  if (route.meta.kiosk) monKey.value = captureMonitorKey()
+  await checkAuth()
+  if (kiosk.value) connectWs()   // Live-Kanal per Token, ohne Sitzung
+})
 
 watch(() => store.user, u => {
   if (u) { connectWs(); loadCustomers(); loadTickets() }
-  else { disconnectWs(); openTickets.value = 0; if (store.authChecked && !route.meta.public) router.push('/login') }
+  else { disconnectWs(); openTickets.value = 0; if (store.authChecked && !route.meta.public && !kiosk.value) router.push('/login') }
 })
 // reloading when the customer filter changes keeps the rail badge in sync with the inbox
 watch(() => store.customer, loadTickets)
 watch(() => [store.authChecked, route.path], () => {
-  if (store.authChecked && !store.user && !route.meta.public) router.push('/login')
+  if (store.authChecked && !store.user && !route.meta.public && !kiosk.value) router.push('/login')
 })
 
 async function logout() { await post('/auth/logout'); store.user = null }
@@ -89,8 +98,9 @@ async function logout() { await post('/auth/logout'); store.user = null }
 
   <router-view v-else-if="route.meta.public" />
 
-  <!-- bare pages (e.g. undocked terminal popup): authenticated but without the app chrome -->
-  <router-view v-else-if="route.meta.bare && store.user" />
+  <!-- bare pages (e.g. undocked terminal popup, Monitoring-Display): ohne App-Chrome,
+       authentifiziert per Sitzung ODER (nur Kiosk-Route) per Monitoring-Token -->
+  <router-view v-else-if="route.meta.bare && (store.user || kiosk)" />
 
   <div v-else-if="store.user" class="app-shell">
     <aside class="rail">

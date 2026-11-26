@@ -100,6 +100,7 @@ async function tryIt() {
 }
 const tooMany = computed(() => display.value === 'block' && FIELDS[kind.value] && selected.value[kind.value].length > 4)
 const deviceKinds = computed(() => [...new Set(devices.value.map(d => d.kind))])
+const monitorUrl = computed(() => `${baseUrl.value}/dashboard?key=${tokenForYaml.value || '<DEIN_TOKEN>'}`)
 </script>
 
 <template>
@@ -141,6 +142,21 @@ const deviceKinds = computed(() => [...new Set(devices.value.map(d => d.kind))])
         </div>
         <div class="meta muted" style="margin-top:8px">Auth per Header <code>X-API-Key: &lt;token&gt;</code> (alternativ <code>Authorization: Bearer</code> oder <code>?key=</code>).</div>
       </div>
+    </div>
+
+    <div class="card" style="margin-top:18px">
+      <h3 style="margin:0 0 6px;font-size:16px">Monitoring-Display</h3>
+      <div class="muted small" style="margin-bottom:12px;max-width:90ch">
+        Reiner Statusschirm unter <code>/dashboard</code> für Wand-/TV-Displays – ohne Anmeldung, per Token.
+        Oben einen Token erzeugen (oder unten einfügen), diese URL am Monitor-Client im Vollbild öffnen.
+        Der Schlüssel wird dort lokal gespeichert und aus der Adresszeile entfernt; jederzeit oben widerrufbar.
+      </div>
+      <label class="field"><span>Token</span><input v-model="tokenForYaml" class="mono" placeholder="itm_… (oben erzeugen)" type="password" /></label>
+      <div class="row" style="gap:8px;flex-wrap:nowrap;margin-top:6px">
+        <input :value="monitorUrl" readonly class="mono" style="flex:1" @focus="$event.target.select()" />
+        <button class="btn" :disabled="!tokenForYaml" @click="copy(monitorUrl)">URL kopieren</button>
+      </div>
+      <div class="meta muted" style="margin-top:8px">Zeigt bewusst alle Kunden. Nur lesend – keine Aktionen möglich. Am besten über HTTPS betreiben.</div>
     </div>
 
     <div class="card" style="margin-top:18px">

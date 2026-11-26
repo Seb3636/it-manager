@@ -3,7 +3,7 @@
 // „bare“-Route (ohne App-Chrome), angemeldete Sitzung, immer alle Kunden, auto-aktualisierend.
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { get } from '../api'
-import { on, store } from '../store'
+import { monitorKey, on, store } from '../store'
 import { branding } from '../../src/branding'
 import { ago } from '../../src/utils'
 
@@ -48,9 +48,19 @@ useAutoScroll(alertsEl)
 useAutoScroll(wallEl)
 
 async function load() {
-  // allCustomers: der Screen zeigt bewusst die ganze Flotte, unabhängig vom Sitzungs-Filter
-  try { data.value = await get('/dashboard', { silent: true, allCustomers: true }); updated.value = new Date() }
-  catch {} finally { loading.value = false }
+  try {
+    const key = store.user ? '' : monitorKey()
+    if (key) {
+      // Kiosk-Modus: token-authentifiziert, immer alle Kunden
+      const r = await fetch('/api/widget/dashboard', { headers: { 'X-API-Key': key } })
+      if (!r.ok) throw new Error(`HTTP ${r.status}`)
+      data.value = await r.json()
+    } else {
+      // angemeldete Sitzung: allCustomers zeigt bewusst die ganze Flotte, unabhängig vom Filter
+      data.value = await get('/dashboard', { silent: true, allCustomers: true })
+    }
+    updated.value = new Date()
+  } catch {} finally { loading.value = false }
 }
 
 onMounted(() => {

@@ -71,12 +71,18 @@ def put_settings(data: SettingsIn, user=Depends(require("admin"))):
 @router.get("/dashboard")
 def dashboard(request: Request, db: Session = Depends(get_db), user=Depends(current_user)):
     from ..services import tenancy
-    scope = tenancy.selection(request, user)
+    return build_dashboard(db, tenancy.selection(request, user))
+
+
+def build_dashboard(db: Session, scope) -> dict:
+    """Dashboard payload (hosts, devices, certs, alerts, stats). scope=None → alle Kunden
+    (so greift auch der token-authentifizierte Monitoring-Screen darauf zu)."""
+    from ..services import tenancy
+    restricted = scope is not None
     hosts = [host_summary(h) for h in by_ip(db.scalars(tenancy.where(select(Host), Host, scope)))]
     certs = [cert_dict(c) for c in db.scalars(tenancy.where(select(Certificate).order_by(Certificate.not_after), Certificate, scope))]
     events = [e for e in db.scalars(select(AlertEvent).where(AlertEvent.resolved.is_(None)).order_by(AlertEvent.id.desc()))
               if scope is None or tenancy.visible(tenancy.of_key(e.key), scope)]
-    restricted = tenancy.allowed(user) is not None  # no global job/backup figures for users limited to customers
     runs = db.scalars(select(JobRun).order_by(JobRun.id.desc()).limit(10)).all()
     since = datetime.now(timezone.utc) - timedelta(hours=24)
     failed_runs = db.scalar(select(func.count()).select_from(JobRun).where(JobRun.started >= since,
@@ -105,6 +111,17 @@ def dashboard(request: Request, db: Session = Depends(get_db), user=Depends(curr
             **({} if restricted else _backup_stats(db, scope)),
         },
     }
+
+
+def _ws_token_valid(token: str | None) -> bool:
+    """Gültiger API-Token? (für den Live-Kanal des Monitoring-Displays, read-only)"""
+    if not token:
+        return False
+    from ..db import session
+    from ..models import ApiToken
+    from .widget import _hash
+    with session() as db:
+        return db.scalar(select(ApiToken).where(ApiToken.token_hash == _hash(token.strip()))) is not None
 
 
 def _backup_stats(db, scope=None) -> dict:
@@ -159,11 +176,15 @@ def backup(user=Depends(require("admin"))):
 @router.websocket("/ws")
 async def websocket(ws: WebSocket):
     user = ws_user(ws)
-    if not user:
+    if user:
+        from ..services import tenancy
+        await hub.connect(ws, user.id, tenancy.allowed(user))
+    elif _ws_token_valid(ws.query_params.get("key")):
+        # Monitoring-Display per API-Token: nur Empfang, global (alle Kunden), kein Nutzer
+        await hub.connect(ws, None, None)
+    else:
         await ws.close(code=4401)
         return
-    from ..services import tenancy
-    await hub.connect(ws, user.id, tenancy.allowed(user))
     try:
         while True:
             # browser heartbeat: keeps reverse proxies from closing idle connections, lets both sides detect dead ones

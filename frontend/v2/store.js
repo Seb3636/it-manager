@@ -29,6 +29,24 @@ export function setCustomer(id) {
   store.customer = id || null
   try { localStorage.setItem('itm-customer', store.customer || '') } catch {}
 }
+// ---- Monitoring-Display: Zugang per API-Token statt Login ----
+export function monitorKey() {
+  try { return localStorage.getItem('itm-monitor-key') || '' } catch { return '' }
+}
+/** Nimmt ?key=… aus der URL, legt es lokal ab und entfernt es aus der Adresszeile (gegen Mitlesen). */
+export function captureMonitorKey() {
+  try {
+    const u = new URL(location.href)
+    const k = u.searchParams.get('key')
+    if (k) {
+      localStorage.setItem('itm-monitor-key', k.trim())
+      u.searchParams.delete('key')
+      history.replaceState(null, '', u.pathname + u.search + u.hash)
+    }
+  } catch {}
+  return monitorKey()
+}
+
 export const customerName = id => store.customers.find(c => c.id === id)?.name
 export const restricted = () => !!store.user?.customers?.length
 // live events of other customers must not leak into the lists while a customer is selected
@@ -74,7 +92,9 @@ export function connectWs() {
   if (ws && ws.readyState <= 1) return
   clearTimeout(retry)
   const proto = location.protocol === 'https:' ? 'wss' : 'ws'
-  const sock = ws = new WebSocket(`${proto}://${location.host}/api/ws`)
+  // ohne Sitzung (Monitoring-Display) authentifiziert sich der Live-Kanal per API-Token
+  const key = store.user ? '' : monitorKey()
+  const sock = ws = new WebSocket(`${proto}://${location.host}/api/ws${key ? `?key=${encodeURIComponent(key)}` : ''}`)
   sock.onopen = () => {
     attempts = 0
     lastMsg = Date.now()
@@ -89,7 +109,7 @@ export function connectWs() {
     if (ws !== sock) return
     store.wsConnected = false
     clearInterval(heartbeat)
-    if (!wanted || !store.user) return
+    if (!wanted || (!store.user && !monitorKey())) return
     retry = setTimeout(connectWs, BACKOFF[Math.min(attempts++, BACKOFF.length - 1)])
   }
   sock.onmessage = e => {

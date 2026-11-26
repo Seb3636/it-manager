@@ -259,3 +259,10 @@ def widget_alerts(db: Session = Depends(get_db), _=Depends(api_key)):
     items = [{"message": e.message, "severity": e.severity, "since": e.started, "acknowledged": e.acknowledged}
              for e in db.scalars(select(AlertEvent).where(AlertEvent.resolved.is_(None)).order_by(AlertEvent.id.desc()))]
     return {"count": len(items), "items": items}
+
+
+@router.get("/api/widget/dashboard")
+def widget_dashboard(db: Session = Depends(get_db), _=Depends(api_key)):
+    """Vollständige Dashboard-Daten für den Monitoring-Screen (token-authentifiziert, alle Kunden)."""
+    from .system import build_dashboard
+    return build_dashboard(db, None)

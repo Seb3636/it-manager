@@ -47,6 +47,11 @@ tools/decrypt_backup.py Notfall-Entschlüsselung von Backups ohne IT-Manager
   Login-Cookie. v2 ist der Fokus für neue Features; klassisch wird mitgepflegt (Alarm-Regeln etc.).
 - Interne Navigation nutzt router-links/`router.push` (relativ zur Base). **Harte** Querlinks v2→klassisch
   müssen `/classic/...` sein; v2-eigene Popups (Terminal/Bildschirm) laufen unter `/terminal/:id` bzw. `/screen/:id`.
+- **Monitoring-Screen `/dashboard`** (v2, `MonitorScreen.vue`): reiner Statusschirm für Wanddisplays, ohne
+  App-Chrome (`meta.bare`), auto-scrollend. Zugang per angemeldeter Sitzung ODER per API-Token als Kiosk
+  (`/dashboard?key=itm_…`, `meta.kiosk`): Key wird lokal gespeichert + aus der URL entfernt, Daten über
+  `GET /api/widget/dashboard` und Live-WS `/api/ws?key=…` (beides read-only, alle Kunden). Token in „API &
+  Widgets" (`ApiToken`, [[it-manager-project]]).
 - v2 lädt `/api` über `frontend/v2/api.js` (setzt `/api` voran); Prefix-Fallen siehe Memory [[v2-api-path-gotchas]].
 
 ## Agenten & Self-Update
