@@ -496,6 +496,13 @@ async function removeHost() {
             <span class="dot" :class="veeamDot(j.last_result)"></span>
             <div class="grow" style="min-width:0">
               <div class="ellipsis"><strong>{{ j.name }}</strong><span v-if="j.type" class="muted small"> · {{ j.type }}</span></div>
+              <div class="meta muted ellipsis">
+                <template v-if="j.schedule">{{ j.schedule }}</template>
+                <template v-else-if="j.continuous">kontinuierlich</template>
+                <template v-else-if="j.after_job">nach anderem Job</template>
+                <template v-else>kein Zeitplan</template>
+                <template v-if="j.next_run && j.next_run > '2000'"> · nächster Lauf {{ dt(j.next_run) }}</template>
+              </div>
               <div v-if="j.message" class="meta muted ellipsis">{{ j.message }}</div>
             </div>
             <div class="row nowrap" style="gap:8px;align-items:center">

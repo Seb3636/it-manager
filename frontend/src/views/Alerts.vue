@@ -22,7 +22,7 @@ async function load() {
 onMounted(load)
 
 const devices = ref([])
-const THRESH = { cpu: '%', mem: '%', disk: '%', load: '', updates: 'Anzahl', cert_expiry: 'Tage', port_errors: 'Fehler pro Abfrage', ping_latency: 'ms', packet_loss: '%', fw_license: 'Tage vorher', fw_cert: 'Tage vorher', ups_load: '%', ups_runtime: 'Minuten', hv_checkpoint: 'Tage', veeam_overdue: 'Stunden', fw_resource: '%', px_storage: '%', px_updates: 'Anzahl', flapping: 'Neustarts / 6 h', offline: 'Min. Karenz (0 = 5)' }
+const THRESH = { cpu: '%', mem: '%', disk: '%', load: '', updates: 'Anzahl', cert_expiry: 'Tage', port_errors: 'Fehler pro Abfrage', ping_latency: 'ms', packet_loss: '%', fw_license: 'Tage vorher', fw_cert: 'Tage vorher', ups_load: '%', ups_runtime: 'Minuten', hv_checkpoint: 'Tage', veeam_overdue: 'Std. Karenz nach geplantem Lauf', fw_resource: '%', px_storage: '%', px_updates: 'Anzahl', flapping: 'Neustarts / 6 h', offline: 'Min. Karenz (0 = 5)' }
 const DEVICE_KINDS = ['switch_offline', 'port_down', 'port_errors', 'ping_latency', 'packet_loss', 'fw_service', 'fw_license', 'fw_vpn', 'fw_resource', 'fw_ha', 'fw_update', 'fw_cert', 'fw_backup', 'px_node', 'px_guest', 'px_storage', 'px_backup', 'px_disk', 'px_updates', 'ui_device', 'ui_firmware', 'fb_wan', 'fb_update', 'ups_power', 'ups_battery', 'ups_load', 'ups_runtime']
 const NO_SCOPE = ['cert_expiry', 'cert_error', 'job_failed', 'backup_failed', 'web_vuln', 'breach_found']
 const ruleName = id => rules.value.find(r => r.id === id)?.name

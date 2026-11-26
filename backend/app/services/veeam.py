@@ -43,6 +43,27 @@ if ($vbr) { $product = 'vbr' } elseif ($agent) { $product = 'agent' }
 _VBR_BODY = r"""
 $ErrorActionPreference = 'Stop'
 function D($t) { if ($t) { try { $t.ToUniversalTime().ToString('o') } catch { $null } } else { $null } }
+# geplante Daily/Weekly-Ausführung: nächster (dir='next') bzw. letzter fälliger (dir='prev') Zeitpunkt, lokal
+function DailyOccur($od, $dir) {
+  if (-not $od -or -not $od.Enabled) { return $null }
+  $t = $null; try { $t = $od.TimeLocal.TimeOfDay } catch { return $null }
+  if ($t -eq $null) { return $null }
+  $kind = "$($od.Kind)"
+  if ($kind -eq 'SelectedDays') { $days = @($od.DaysSrv | ForEach-Object { [int][DayOfWeek]"$_" }) }
+  elseif ($kind -eq 'WeekDays' -or $kind -eq 'WorkDays') { $days = @(1,2,3,4,5) }
+  else { $days = @(0,1,2,3,4,5,6) }
+  if (-not $days.Count) { $days = @(0,1,2,3,4,5,6) }
+  $now = Get-Date
+  foreach ($i in 0..21) {
+    $off = if ($dir -eq 'prev') { -$i } else { $i }
+    $d = $now.Date.AddDays($off).Add($t)
+    if (([int]$d.DayOfWeek) -in $days) {
+      if ($dir -eq 'prev' -and $d -le $now) { return $d }
+      if ($dir -ne 'prev' -and $d -gt $now) { return $d }
+    }
+  }
+  return $null
+}
 $jobs = @(); $err = $null; $loaded = $false; $impErr = $null
 try { Import-Module Veeam.Backup.PowerShell -ErrorAction Stop; $loaded = $true } catch { $impErr = $_.Exception.Message }
 if (-not $loaded) { try { Add-PSSnapin VeeamPSSnapin -ErrorAction Stop; $loaded = $true } catch {} }
@@ -51,13 +72,37 @@ if (-not $err) {
   try {
     foreach ($j in @(Get-VBRJob -ErrorAction SilentlyContinue)) {
       $s = $null; try { $s = $j.FindLastSession() } catch {}
+      $so = $null; try { $so = $j.ScheduleOptions } catch {}
+      $afterJob = $false;    try { $afterJob   = [bool]$so.OptionsScheduleAfterJob.IsEnabled } catch {}
+      $continuous = $false;  try { $continuous = [bool]$so.OptionsContinuous.Enabled } catch {}
+      $schedEnabled = $false; try { $schedEnabled = [bool]$j.IsScheduleEnabled } catch {}
+      # geplanten Lauf nur für Zeitpläne, die wir sicher berechnen können (Daily/Weekly). Kontinuierlich,
+      # „nach anderem Job“, deaktiviert, monatlich/periodisch -> kein Zeitpunkt -> next/prev bleibt null.
+      $next = $null; $prev = $null; $schedDesc = $null
+      if ($afterJob) { $schedDesc = 'nach anderem Job' }
+      elseif ($continuous) { $schedDesc = 'kontinuierlich' }
+      elseif ($so.OptionsDaily.Enabled) {
+        $next = DailyOccur $so.OptionsDaily 'next'
+        $prev = DailyOccur $so.OptionsDaily 'prev'
+        $hhmm = $null; try { $hhmm = $so.OptionsDaily.TimeLocal.ToString('HH:mm') } catch {}
+        $k = "$($so.OptionsDaily.Kind)"
+        if ($k -eq 'SelectedDays') { $schedDesc = 'wöchentlich ' + ((@($so.OptionsDaily.DaysSrv) | ForEach-Object { "$_".Substring(0,2) }) -join ',') + " $hhmm" }
+        elseif ($k -eq 'WeekDays' -or $k -eq 'WorkDays') { $schedDesc = "werktags $hhmm" }
+        else { $schedDesc = "täglich $hhmm" }
+      }
+      elseif ($so.OptionsMonthly.Enabled) { $schedDesc = 'monatlich' }
+      elseif ($so.OptionsPeriodically.Enabled) { $schedDesc = 'periodisch' }
       $jobs += @{ name = $j.Name; type = "$($j.JobType)"
         last_result = $(if ($s) { "$($s.Result)" } else { $null })
         last_state  = $(if ($s) { "$($s.State)" } else { $null })
         last_start  = D $(if ($s) { $s.CreationTime })
         last_end    = D $(if ($s) { $s.EndTime })
-        next_run    = D $(try { $j.ScheduleOptions.NextRun } catch { $null })
-        enabled     = [bool]$j.IsScheduleEnabled }
+        next_run    = D $next
+        prev_run    = D $prev
+        schedule    = $schedDesc
+        after_job   = $afterJob
+        continuous  = $continuous
+        enabled     = $schedEnabled }
     }
   } catch { if (-not $err) { $err = $_.Exception.Message } }
   # agent jobs managed by this B&R server
@@ -69,11 +114,11 @@ if (-not $err) {
         last_state  = $(if ($ls) { "$($ls.State)" } else { $null })
         last_start  = D $(if ($ls) { $ls.CreationTime })
         last_end    = D $(if ($ls) { $ls.EndTime })
-        next_run = $null; enabled = $true }
+        next_run = $null; prev_run = $null; schedule = $null; after_job = $false; continuous = $false; enabled = $true }
     }
   } catch {}
 }
-@{ product = 'vbr'; jobs = @($jobs); error = $err } | ConvertTo-Json -Depth 5 -Compress
+@{ product = 'vbr'; jobs = @($jobs); error = $err } | ConvertTo-Json -Depth 6 -Compress
 """
 
 COLLECT_VBR = "$inner = @'\n" + _VBR_BODY + "\n'@\n" + r"""

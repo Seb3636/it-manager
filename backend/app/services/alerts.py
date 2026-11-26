@@ -90,6 +90,15 @@ def _hyperv_checks(rule: AlertRule, host: Host) -> list[tuple[str, str | None]]:
     return out
 
 
+def _iso(ts) -> datetime | None:
+    if not ts:
+        return None
+    try:
+        return datetime.fromisoformat(str(ts).replace("Z", "+00:00"))
+    except (ValueError, TypeError, AttributeError):
+        return None
+
+
 def _veeam_checks(rule: AlertRule, host: Host) -> list[tuple[str, str | None]]:
     v = host.veeam or {}
     jobs = ((v.get("data") or {}).get("jobs")) or []
@@ -101,25 +110,34 @@ def _veeam_checks(rule: AlertRule, host: Host) -> list[tuple[str, str | None]]:
         name = j.get("name") or "Backup"
         key = f"veeam:{name}"
         if rule.kind == "veeam_failed":
-            bad = (j.get("last_result") or "").lower() == "failed"
+            bad = (j.get("last_result") or "").lower() in ("failed", "error")
             msg = j.get("message") or j.get("last_state") or ""
             out.append((key, (f"Veeam-Backup {name} auf {host.name} fehlgeschlagen"
                         + (f": {msg}" if msg else "")) if bad else None))
         elif rule.kind == "veeam_overdue":
-            ts = j.get("last_end") or j.get("last_start")
-            thr = rule.threshold if rule.threshold and rule.threshold > 0 else 36
-            dt = None
-            if ts:
-                try:
-                    dt = datetime.fromisoformat(ts.replace("Z", "+00:00"))
-                except (ValueError, TypeError, AttributeError):
-                    dt = None
-            if dt is None or dt.year < 2000:  # never run / placeholder date → don't alarm (veeam_failed covers failures)
+            # Überfällig nur für zeitgesteuerte Jobs mit berechnetem Fälligkeitszeitpunkt (prev_run).
+            # Kontinuierliche / „nach anderem Job“ / unbekannte Zeitpläne liefern keinen prev_run
+            # → nicht überfällig-warnen (nur veeam_failed greift dort).
+            prev = _iso(j.get("prev_run"))
+            if prev is None:
                 out.append((key, None))
                 continue
-            hrs = (now - dt).total_seconds() / 3600
-            out.append((key, f"Veeam-Backup {name} auf {host.name} seit {hrs:.0f} h ohne Lauf "
-                        f"(Schwelle {thr:g} h)" if hrs >= thr else None))
+            if (j.get("last_state") or "").lower() in ("working", "running", "postprocessing", "inprogress", "pending", "starting"):
+                out.append((key, None))  # läuft gerade
+                continue
+            last = _iso(j.get("last_start")) or _iso(j.get("last_end"))
+            if last and last >= prev:
+                out.append((key, None))  # der fällige Lauf wurde ausgeführt
+                continue
+            grace = rule.threshold if rule.threshold and rule.threshold > 0 else 6
+            if now >= prev + timedelta(hours=grace):
+                sched = j.get("schedule")
+                late = (now - prev).total_seconds() / 3600
+                out.append((key, f"Veeam-Backup {name} auf {host.name}: geplanter Lauf"
+                            + (f" ({sched})" if sched else "")
+                            + f" seit {late:.0f} h fällig, aber nicht gelaufen (Karenz {grace:g} h)"))
+            else:
+                out.append((key, None))  # innerhalb der Karenz nach dem geplanten Zeitpunkt
     return out
 
 
