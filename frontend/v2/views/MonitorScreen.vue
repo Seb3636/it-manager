@@ -13,6 +13,40 @@ const now = ref(new Date())
 const updated = ref(null)
 let poll, clock, offs = []
 
+// Auto-Scroll für überlange Listen (Wanddisplay, keine Bedienung): oben halten →
+// langsam nach unten → unten halten → zügig zurück. Pausiert, wenn alles passt.
+const alertsEl = ref(null)
+const wallEl = ref(null)
+function useAutoScroll(elRef, { speed = 22, topPause = 2500, bottomPause = 4500 } = {}) {
+  let raf, phase = 'top', until = 0, last = 0
+  function frame(ts) {
+    raf = requestAnimationFrame(frame)
+    const el = elRef.value
+    const dt = last ? ts - last : 0
+    last = ts
+    if (!el) return
+    const max = el.scrollHeight - el.clientHeight
+    if (max <= 2) { el.scrollTop = 0; phase = 'top'; until = 0; return }  // passt → nichts tun
+    if (phase === 'top') {
+      until ||= ts + topPause
+      if (ts >= until) { phase = 'down'; until = 0 }
+    } else if (phase === 'down') {
+      el.scrollTop += speed * dt / 1000
+      if (el.scrollTop >= max - 1) { el.scrollTop = max; phase = 'bottom'; until = 0 }
+    } else if (phase === 'bottom') {
+      until ||= ts + bottomPause
+      if (ts >= until) { phase = 'up'; until = 0 }
+    } else {  // up: zügig zurück nach oben
+      el.scrollTop -= speed * 5 * dt / 1000
+      if (el.scrollTop <= 1) { el.scrollTop = 0; phase = 'top'; until = 0 }
+    }
+  }
+  onMounted(() => { raf = requestAnimationFrame(frame) })
+  onUnmounted(() => cancelAnimationFrame(raf))
+}
+useAutoScroll(alertsEl)
+useAutoScroll(wallEl)
+
 async function load() {
   // allCustomers: der Screen zeigt bewusst die ganze Flotte, unabhängig vom Sitzungs-Filter
   try { data.value = await get('/dashboard', { silent: true, allCustomers: true }); updated.value = new Date() }
@@ -157,7 +191,7 @@ const barCls = v => v >= 90 ? 'crit' : v >= 80 ? 'warn' : 'ok'
         <div v-if="!alerts.length" class="all-clear">
           <div class="big-ok">✓</div><div>Keine offenen Alarme</div>
         </div>
-        <div v-else class="a-list">
+        <div v-else ref="alertsEl" class="a-list">
           <div v-for="a in sortedAlerts" :key="a.id" class="a-row" :class="[sevCls(a.severity), { ackd: a.acknowledged }]">
             <span class="bar"></span>
             <div class="a-main">
@@ -181,7 +215,7 @@ const barCls = v => v >= 90 ? 'crit' : v >= 80 ? 'warn' : 'ok'
             </span>
           </div>
           <div v-if="loading && !tiles.length" class="all-clear"><span class="spin" style="width:28px;height:28px"></span></div>
-          <div v-else class="wall">
+          <div v-else ref="wallEl" class="wall">
             <div v-for="t in tiles" :key="t.key" class="cell" :class="t.state">
               <span class="dot" :class="t.state === 'idle' ? '' : t.state"></span>
               <div class="c-main">
