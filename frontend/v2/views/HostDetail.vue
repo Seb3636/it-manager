@@ -257,6 +257,15 @@ const VEEAM_LABEL = { success: 'Erfolgreich', warning: 'Warnung', failed: 'Fehle
 const veeamDot = r => VEEAM_DOT[(r || '').toLowerCase()] ?? ''
 const veeamLabel = r => VEEAM_LABEL[(r || '').toLowerCase()] || r || '—'
 const veeamProduct = computed(() => veeam.value.product === 'vbr' ? 'Backup & Replication' : veeam.value.product === 'agent' ? 'Agent for Windows' : '')
+const veeamModal = ref(false)
+function veeamDur(j) {
+  if (!j.last_start || !j.last_end) return null
+  const s = (new Date(j.last_end) - new Date(j.last_start)) / 1000
+  return s >= 0 && s < 86400 * 30 ? duration(Math.round(s)) : null
+}
+function veeamSchedule(j) {
+  return j.schedule || (j.continuous ? 'kontinuierlich' : j.after_job ? 'nach anderem Job' : j.enabled === false ? 'Zeitplan deaktiviert' : 'kein Zeitplan')
+}
 async function refreshVeeam() {
   setBusy('veeam', true)
   try { const v = await post(`/hosts/${id}/veeam/refresh`); if (host.value) host.value = { ...host.value, veeam: v }; toast('Veeam aktualisiert', 'success') }
@@ -481,11 +490,12 @@ async function removeHost() {
       </div>
 
       <!-- Veeam backup (read-only) -->
-      <div v-if="veeamShow" class="card">
+      <div v-if="veeamShow" class="card link" style="cursor:pointer" title="Details anzeigen" @click="veeamModal = true">
         <div class="row" style="margin-bottom:8px;gap:8px;align-items:center;flex-wrap:wrap">
           <h3 style="margin:0;font-size:16px">Veeam-Backup</h3>
           <span v-if="veeamProduct" class="badge info">{{ veeamProduct }}</span>
-          <button v-if="can('operator') && host.status === 'online'" class="btn sm ghost nowrap" style="margin-left:auto" :disabled="busy.veeam" @click="refreshVeeam">
+          <span class="muted small nowrap" style="margin-left:auto">Details →</span>
+          <button v-if="can('operator') && host.status === 'online'" class="btn sm ghost nowrap" :disabled="busy.veeam" @click.stop="refreshVeeam">
             <span v-if="busy.veeam" class="spin" style="width:13px;height:13px;border-width:2px"></span><span v-else>Aktualisieren</span>
           </button>
         </div>
@@ -514,6 +524,46 @@ async function removeHost() {
         </div>
         <div v-if="veeam.ts" class="meta muted" style="margin-top:6px">Stand: {{ ago(new Date(veeam.ts * 1000).toISOString()) }}</div>
       </div>
+
+      <!-- Veeam detail modal -->
+      <Modal v-if="veeamModal" :title="`Veeam-Backup · ${host.name}`" size="wide" @close="veeamModal = false">
+        <div class="row wrap" style="gap:8px;margin-bottom:14px;align-items:center">
+          <span v-if="veeamProduct" class="badge info">{{ veeamProduct }}</span>
+          <span class="badge" :class="veeam.running ? 'ok' : 'warn'">Dienst {{ veeam.running ? 'läuft' : 'gestoppt' }}</span>
+          <span v-if="veeam.ts" class="muted small">Stand: {{ ago(new Date(veeam.ts * 1000).toISOString()) }}</span>
+          <button v-if="can('operator') && host.status === 'online'" class="btn sm ghost nowrap" style="margin-left:auto" :disabled="busy.veeam" @click="refreshVeeam">
+            <span v-if="busy.veeam" class="spin" style="width:13px;height:13px;border-width:2px"></span><span v-else>Aktualisieren</span>
+          </button>
+        </div>
+        <div v-if="veeam.error" class="card" style="margin-bottom:14px;border-color:color-mix(in srgb,var(--crit) 40%,transparent)">
+          <div class="row"><span class="dot crit"></span><strong>Fehler beim Auslesen</strong></div>
+          <div class="meta muted" style="margin-top:4px">{{ veeam.error }}</div>
+        </div>
+        <div v-if="!veeamJobs.length" class="empty">Keine Backup-Jobs gefunden</div>
+        <div v-else class="grid" style="grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap:14px; align-items:start">
+          <div v-for="(j, i) in veeamJobs" :key="j.name + i" class="card" style="margin:0">
+            <div class="row" style="gap:8px;align-items:center;margin-bottom:10px">
+              <span class="dot" :class="veeamDot(j.last_result)"></span>
+              <strong class="grow ellipsis">{{ j.name }}</strong>
+              <span class="badge" :class="veeamDot(j.last_result)">{{ veeamLabel(j.last_result) }}</span>
+            </div>
+            <div class="list">
+              <div class="list-row" style="padding:5px 2px"><div class="grow dim">Typ</div><span class="small">{{ j.type || '—' }}</span></div>
+              <div class="list-row" style="padding:5px 2px"><div class="grow dim">Zeitplan</div><span class="small right ellipsis">{{ veeamSchedule(j) }}</span></div>
+              <div class="list-row" style="padding:5px 2px"><div class="grow dim">Zustand</div><span class="small">{{ j.last_state || '—' }}</span></div>
+              <div class="list-row" style="padding:5px 2px"><div class="grow dim">Letzter Start</div><span class="small">{{ j.last_start && j.last_start > '2000' ? dt(j.last_start) : '–' }}</span></div>
+              <div class="list-row" style="padding:5px 2px"><div class="grow dim">Letztes Ende</div><span class="small">{{ j.last_end && j.last_end > '2000' ? dt(j.last_end) : '–' }}</span></div>
+              <div v-if="veeamDur(j)" class="list-row" style="padding:5px 2px"><div class="grow dim">Dauer</div><span class="small">{{ veeamDur(j) }}</span></div>
+              <div v-if="j.next_run && j.next_run > '2000'" class="list-row" style="padding:5px 2px"><div class="grow dim">Nächster Lauf</div><span class="small">{{ dt(j.next_run) }}</span></div>
+              <div v-if="j.prev_run && j.prev_run > '2000'" class="list-row" style="padding:5px 2px"><div class="grow dim">Zuletzt fällig</div><span class="small">{{ dt(j.prev_run) }}</span></div>
+              <div v-if="j.continuous || j.after_job" class="list-row" style="padding:5px 2px"><div class="grow dim">Art</div>
+                <span class="badge">{{ j.continuous ? 'kontinuierlich' : 'nach anderem Job' }}</span></div>
+            </div>
+            <div v-if="j.message" class="meta muted" style="margin-top:8px;white-space:normal">{{ j.message }}</div>
+          </div>
+        </div>
+        <div class="meta muted" style="margin-top:14px">Nur lesend. „Überfällig"-Alarme richten sich nach dem Zeitplan; kontinuierliche und „nach anderem Job" laufende Jobs lösen nur bei Fehler einen Alarm aus.</div>
+      </Modal>
 
       <!-- system info -->
       <!-- system -->
