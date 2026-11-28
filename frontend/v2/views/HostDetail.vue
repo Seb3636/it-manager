@@ -955,8 +955,9 @@ async function removeHost() {
 /* breitere Karten (je ~2 Spalten) für Hardware-Details – Netzwerkadapter, Datenträger, GPU */
 .masonry-wide { columns: 680px; column-gap: 16px; }
 .masonry-wide > * { break-inside: avoid; -webkit-column-break-inside: avoid; page-break-inside: avoid; margin-bottom: 16px; }
-/* zwei Spalten Einträge innerhalb der breiten Karten */
-.hw-items { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 12px 24px; }
+/* Einträge in voller Breite untereinander (Netzwerkadapter, Datenträger) */
+.hw-items { display: flex; flex-direction: column; gap: 12px; }
+.hw-items .hw-item + .hw-item { border-top: 1px solid var(--border); padding-top: 12px; }
 .hw-item { display: flex; align-items: flex-start; gap: 12px; min-width: 0; }
 .fg2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 .fg2 .field, .field { margin-bottom: 10px; }
