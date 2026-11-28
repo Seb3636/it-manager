@@ -3,6 +3,7 @@ import logging
 import re
 import secrets
 import shlex
+import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from xml.sax.saxutils import escape
 
@@ -122,39 +123,67 @@ async def _sophos_upload_ca(client, url: str, login: str, pem: str, idx: int) ->
             f"<CACertFile>{ca_name}.pem</CACertFile><CAPrivateKeyFile></CAPrivateKeyFile><Password></Password>"
             f"</CertificateAuthority></Set>")
     code, m = _sophos_status(await _sophos_call(client, url, login, body, {f"{ca_name}.pem": pem}))
-    return f"CA {ca_name}: {code} {m}"
+    # 502/503 = "already exists" – the LE roots/intermediates ship with SFOS, so that is expected and fine.
+    note = " (bereits vorhanden – ok)" if code in ("502", "503") else ""
+    return f"CA {ca_name}: {code} {m}{note}"
+
+
+def _sophos_text(e, path: str) -> str:
+    v = (e.findtext(path) or "").strip() if e is not None else ""
+    return "" if v == "None" else v  # SFOS returns the literal "None" for unset values
+
+
+async def _sophos_get(client, url: str, login: str, entity: str) -> list:
+    """Read all entities of a type, defensively parsing SFOS's stray export wrapping."""
+    from .sophos import _clean
+    text = await _sophos_call(client, url, login, f"<Get><{entity}></{entity}></Get>")
+    root = ET.fromstring(_clean(text))
+    return [e for e in root.findall(entity) if not (len(e) == 1 and e[0].tag == "Status")]
+
+
+async def _sophos_upload_cert(client, url: str, login: str, name: str, op: str, mat: dict):
+    fname = _safe_name(name)
+    body = (f"<Set operation=\"{op}\"><Certificate><Action>UploadCertificate</Action>"
+            f"<Name>{escape(name)}</Name><CertificateFormat>pem</CertificateFormat>"
+            f"<CertificateFile>{fname}.pem</CertificateFile><PrivateKeyFile>{fname}.key</PrivateKeyFile>"
+            f"<Passphrase></Passphrase></Certificate></Set>")
+    return _sophos_status(await _sophos_call(client, url, login, body, {f"{fname}.pem": mat["cert"], f"{fname}.key": mat["key"]}))
 
 
 async def deploy_sophos(target: DeployTarget, cert: Certificate, mat: dict, opts: dict) -> str:
+    # Minimal by design: upload the certificate under a fresh, unique name and nothing else.
+    # Assigning it to WAF rules / webadmin / portal is done manually in the Sophos UI – the tool
+    # never repoints a rule, never changes a setting and never deletes anything on the firewall.
     cfg, sec = target.config or {}, decrypt_json(target.secrets)
     url = cfg["url"].rstrip("/") + "/webconsole/APIController"
-    name = opts.get("cert_name") or _safe_name(cert.domains[0].replace("*", "wildcard"))
+    base = opts.get("cert_name") or _safe_name(cert.domains[0].replace("*", "wildcard"))
     login = (f"<Login><Username>{escape(cfg.get('username', ''))}</Username>"
              f"<Password>{escape(sec.get('password', ''))}</Password></Login>")
-    fname = _safe_name(name)
-    msgs = []
+    msgs: list[str] = []
     async with httpx.AsyncClient(verify=bool(cfg.get("verify_tls", False)), timeout=60) as c:
-        # optional: upload issuing CA(s). Sophos already ships the Let's Encrypt roots/intermediates,
-        # so this is only needed for other CAs (or staging, whose fake roots are untrusted anyway).
+        # optional: upload the issuing CA(s). SFOS ships the LE roots/intermediates, so there this is a no-op.
         if opts.get("upload_ca") and mat["chain"]:
             for i, block in enumerate(re.findall(r"-----BEGIN CERTIFICATE-----.+?-----END CERTIFICATE-----",
                                                  mat["chain"], re.S)):
                 msgs.append(await _sophos_upload_ca(c, url, login, block + "\n", i))
 
-        get = (f"<Get><Certificate><Filter><key name=\"Name\" criteria=\"=\">{escape(name)}</key>"
-               f"</Filter></Certificate></Get>")
-        exists = f"<Name>{escape(name)}</Name>" in await _sophos_call(c, url, login, get)
-        op = "update" if exists else "add"
-        body = (f"<Set operation=\"{op}\"><Certificate><Action>UploadCertificate</Action>"
-                f"<Name>{escape(name)}</Name><CertificateFormat>pem</CertificateFormat>"
-                f"<CertificateFile>{fname}.pem</CertificateFile><PrivateKeyFile>{fname}.key</PrivateKeyFile>"
-                f"<Passphrase></Passphrase></Certificate></Set>")
-        text = await _sophos_call(c, url, login, body, {f"{fname}.pem": mat["cert"], f"{fname}.key": mat["key"]})
-        code, m = _sophos_status(text)
-        msgs.append(f"Zertifikat {name} ({op}): {code} {m}")
+        existing = {_sophos_text(e, "Name") for e in await _sophos_get(c, url, login, "Certificate")}
+        newname = _sophos_unique_name(base, existing)
+        code, m = await _sophos_upload_cert(c, url, login, newname, "add", mat)
+        msgs.append(f"Neues Zertifikat auf die Sophos geschrieben: {newname} ({code} {m})")
         if code not in ("200", "202"):
             raise DeployError("Sophos: " + "\n".join(msgs))
+        msgs.append(f"Hinweis: Das Zertifikat „{newname}“ ist nur hochgeladen – es muss in den WAF-Regeln "
+                    "und unter Webadmin/Benutzerportal noch manuell zugewiesen werden.")
     return "\n".join(msgs)
+
+
+def _sophos_unique_name(base: str, existing: set) -> str:
+    stamp = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    name, i = f"{base}_{stamp}", 2
+    while name in existing:
+        name, i = f"{base}_{stamp}-{i}", i + 1
+    return name
 
 
 # ---------------------------------------------------------------- Proxmox VE
