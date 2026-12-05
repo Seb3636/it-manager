@@ -10,7 +10,9 @@ from ..ws import hub
 
 log = logging.getLogger("itm.helpdesk")
 KIND = "user_report"
-SCOPES = {"user": "einzelner Benutzer", "department": "Abteilung", "company": "ganzes Unternehmen"}
+SCOPES = {"user": "einzelner Benutzer", "department": "Abteilung", "company": "ganzes Unternehmen",
+          "system": "einzelnes System"}  # "system" nur für Tickets aus APIs, im manuellen Dialog nicht wählbar
+MANUAL_SCOPES = ("user", "department", "company")  # was Bediener von Hand wählen dürfen
 PRIORITIES = {"high": ("critical", "sehr wichtig"), "normal": ("warning", "wichtig"), "low": ("info", "nicht wichtig")}
 RATE_LIMIT = 10  # reports per host and hour
 

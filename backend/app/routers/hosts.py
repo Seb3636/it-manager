@@ -1283,6 +1283,8 @@ async def create_report(data: ReportCreateIn, db: Session = Depends(get_db), use
     payload["user"] = None                      # manual ticket: no OS account
     payload["name"] = (data.name or "").strip() or f"erfasst von {user.username}"
     payload["customer_id"] = customer_id
+    if payload.get("scope") not in helpdesk.MANUAL_SCOPES:  # "system" ist für API-Tickets reserviert
+        payload["scope"] = "user"
     r = await helpdesk.create(data.host_id, payload)
     audit(user, "report_created", f"#{r.id}", data.short[:120])
     return helpdesk.as_dict(r)

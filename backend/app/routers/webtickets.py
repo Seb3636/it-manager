@@ -84,6 +84,7 @@ async def create_ticket(data: TicketIn, api=Depends(_api_key)):
         "short": short,
         "details": (data.details or "").strip() or None,
         "priority": prio,
+        "scope": "system",            # API-Tickets gehören zur Kategorie "einzelnes System"
         "source": api.name,
         "customer_id": api.customer_id,
     }

@@ -96,7 +96,7 @@ async function done(r) {
           <div class="small muted ellipsis">
             <router-link v-if="r.host_id" class="link" :to="`/hosts/${r.host_id}`" @click.stop>{{ r.host }}</router-link>
             <span v-else>{{ r.source || 'Allgemein' }}</span>
-            · {{ r.reporter_name || r.reporter || 'unbekannt' }} · {{ r.source || r.scope_label }}
+            · {{ r.reporter_name || r.reporter || 'unbekannt' }} · {{ r.scope_label }}
           </div>
         </div>
         <div class="rep-meta">
