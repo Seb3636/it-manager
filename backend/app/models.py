@@ -329,6 +329,22 @@ class ApiToken(Base):
     last_ip: Mapped[str | None] = mapped_column(String(64))
 
 
+class WebTicketApi(Base):
+    """Schreibender API-Key, mit dem eine Website Tickets anlegen darf. Der Name (z. B. „Website XYZ")
+    erscheint am Ticket als Herkunft/Betrifft; die Tickets werden fest diesem Kunden zugeordnet."""
+    __tablename__ = "web_ticket_apis"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(128))  # Anzeigename, z. B. "Website XYZ"
+    customer_id: Mapped[int | None] = mapped_column(ForeignKey("customers.id", ondelete="SET NULL"), index=True, default=None)
+    prefix: Mapped[str] = mapped_column(String(16))
+    token_hash: Mapped[str] = mapped_column(String(128), unique=True)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_by: Mapped[str | None] = mapped_column(String(64))
+    created: Mapped[datetime] = mapped_column(TS(), default=utcnow)
+    last_used: Mapped[datetime | None] = mapped_column(TS())
+    last_ip: Mapped[str | None] = mapped_column(String(64))
+
+
 class SnmpCredential(Base):
     """Reusable SNMP access profile (like SSH credentials for hosts)."""
     __tablename__ = "snmp_credentials"
@@ -659,6 +675,7 @@ class UserReport(Base):
     host_id: Mapped[int | None] = mapped_column(ForeignKey("hosts.id", ondelete="SET NULL"), index=True)  # null = allgemeines Anliegen
     customer_id: Mapped[int | None] = mapped_column(ForeignKey("customers.id", ondelete="SET NULL"), index=True, default=None)
     event_id: Mapped[int | None] = mapped_column(Integer)
+    source: Mapped[str | None] = mapped_column(String(128))  # Herkunft bei host-losen Tickets (z. B. Name der Website-API)
     created: Mapped[datetime] = mapped_column(TS(), default=utcnow)
     reporter: Mapped[str | None] = mapped_column(String(128))  # Windows/Linux account
     reporter_name: Mapped[str | None] = mapped_column(String(128))  # display name / entered name

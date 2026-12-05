@@ -74,7 +74,7 @@ def _rule(db) -> AlertRule:
 
 def message(r: UserReport, host: Host | None) -> str:
     who = r.reporter_name or r.reporter or "unbekannt"
-    head = f"{host.name}: {r.short}" if host else r.short
+    head = f"{host.name}: {r.short}" if host else (f"{r.source}: {r.short}" if r.source else r.short)
     lines = [head, "", r.details or "(keine Details)", "",
              f"Gemeldet von: {who}" + (f" ({r.reporter})" if r.reporter and r.reporter != who else ""),
              f"Betrifft: {SCOPES.get(r.scope, r.scope)} · Wichtigkeit: {PRIORITIES.get(r.priority, ('', r.priority))[1]}"]
@@ -95,6 +95,7 @@ async def create(host_id: int | None, data: dict) -> UserReport:
         cust = host.customer_id if host else data.get("customer_id")
         r = UserReport(host_id=host_id, customer_id=cust, reporter=(data.get("user") or "")[:128] or None,
                        reporter_name=(data.get("name") or "")[:128] or None, contact=(data.get("contact") or "")[:128] or None,
+                       source=(data.get("source") or "").strip()[:128] or None,
                        scope=data.get("scope") if data.get("scope") in SCOPES else "user",
                        short=(data.get("short") or "").strip()[:160] or "(ohne Titel)",
                        details=(data.get("details") or "").strip()[:8000] or None,
@@ -137,7 +138,7 @@ async def resolve(report_id: int, user: str, note: str | None = None) -> UserRep
 
 
 def as_dict(r: UserReport) -> dict:
-    return {"id": r.id, "host_id": r.host_id, "customer_id": r.customer_id, "created": r.created, "reporter": r.reporter, "reporter_name": r.reporter_name,
+    return {"id": r.id, "host_id": r.host_id, "customer_id": r.customer_id, "source": r.source, "created": r.created, "reporter": r.reporter, "reporter_name": r.reporter_name,
             "contact": r.contact, "scope": r.scope, "scope_label": SCOPES.get(r.scope, r.scope), "short": r.short,
             "details": r.details, "priority": r.priority, "priority_label": PRIORITIES.get(r.priority, ("", r.priority))[1],
             "status": r.status, "done_at": r.done_at, "done_by": r.done_by, "note": r.note, "event_id": r.event_id}

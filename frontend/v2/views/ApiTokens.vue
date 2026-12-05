@@ -1,7 +1,7 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue'
 import { del, get, post } from '../api'
-import { toast } from '../store'
+import { toast, store, customerName } from '../store'
 import { branding } from '../../src/branding'
 import { ago, dt } from '../../src/utils'
 import Modal from '../components/Modal.vue'
@@ -23,6 +23,13 @@ const sample = ref(null)
 const yamlMode = ref('group')
 const groupName = ref('Monitoring')
 
+// Website-Ticket-APIs (schreibend: Websites legen damit Tickets an)
+const webapis = ref([])
+const newApiName = ref('')
+const newApiCustomer = ref('')
+const createdApi = ref(null)
+const ticketUrl = computed(() => baseUrl.value + '/api/webtickets')
+
 const FIELDS = {
   summary: [['hosts', 'Hosts online', ''], ['containers', 'Container', ''], ['updates', 'Updates', 'number'], ['alerts', 'Alarme', 'number'],
     ['alerts_critical', 'Kritisch', 'number'], ['certs_expiring', 'Zertifikate < 21 T', 'number'], ['cert_min_days', 'Nächstes Zert. (Tage)', 'number'],
@@ -39,6 +46,7 @@ const selected = ref({ summary: ['hosts', 'containers', 'updates', 'alerts'], ho
 async function load() {
   try {
     tokens.value = await get('/tokens')
+    webapis.value = await get('/webticket-apis', { silent: true }).catch(() => [])
     hosts.value = await get('/hosts', { silent: true }).catch(() => [])
     if (!hostName.value && hosts.value.length) hostName.value = hosts.value[0].name
     devices.value = await get('/network/devices', { silent: true }).catch(() => [])
@@ -58,6 +66,24 @@ async function remove(t) {
   try { await del(`/tokens/${t.id}`); tokens.value = await get('/tokens') } catch {}
 }
 function copy(text) { navigator.clipboard?.writeText(text); toast('Kopiert') }
+
+async function createApi() {
+  if (!newApiName.value.trim()) return
+  try {
+    createdApi.value = await post('/webticket-apis', { name: newApiName.value.trim(), customer_id: newApiCustomer.value ? Number(newApiCustomer.value) : null })
+    newApiName.value = ''
+    webapis.value = await get('/webticket-apis')
+  } catch {}
+}
+async function removeApi(a) {
+  if (!confirm(`Website-API „${a.name}“ löschen? Die Website kann danach keine Tickets mehr anlegen.`)) return
+  try { await del(`/webticket-apis/${a.id}`); webapis.value = await get('/webticket-apis') } catch {}
+}
+function curlExample(token) {
+  return `curl -X POST ${ticketUrl.value} \\\n`
+    + `  -H "X-API-Key: ${token || '<DEIN_KEY>'}" -H "Content-Type: application/json" \\\n`
+    + `  -d '{"short":"Drucker im Büro geht nicht","details":"…","wichtigkeit":"hoch","ansprechpartner":"Max Mustermann","email":"max@kunde.de"}'`
+}
 
 const endpoint = computed(() => kind.value === 'summary' ? '/api/widget/summary'
   : kind.value === 'host' ? `/api/widget/hosts/${encodeURIComponent(hostName.value)}`
@@ -145,6 +171,37 @@ const monitorUrl = computed(() => `${baseUrl.value}/dashboard?key=${tokenForYaml
     </div>
 
     <div class="card" style="margin-top:18px">
+      <h3 style="margin:0 0 6px;font-size:16px">Website-Ticket-APIs</h3>
+      <div class="muted small" style="margin-bottom:12px;max-width:90ch">
+        Schreibender Zugriff: Eine Website (z. B. ein Support-Button) legt per API-Key Tickets im Posteingang an.
+        Der <strong>Name</strong> der API erscheint am Ticket als Herkunft und als „Betrifft". Tickets werden dem
+        zugeordneten <strong>Kunden</strong> zugewiesen. Felder: Kurzbeschreibung, Details, Wichtigkeit,
+        Ansprechpartner, Kontakt-E-Mail.
+      </div>
+      <div class="row" style="gap:8px;margin-bottom:10px;flex-wrap:wrap">
+        <input v-model="newApiName" placeholder="Name, z. B. Website XYZ" style="flex:1;min-width:200px" />
+        <select v-model="newApiCustomer" style="min-width:160px">
+          <option value="">Kunde (optional)</option>
+          <option v-for="c in store.customers" :key="c.id" :value="c.id">{{ c.name }}</option>
+        </select>
+        <button class="btn" :disabled="!newApiName.trim()" @click="createApi">Erzeugen</button>
+      </div>
+      <div class="list">
+        <div v-for="a in webapis" :key="a.id" class="list-row" style="padding:9px 2px">
+          <div class="grow" style="min-width:0">
+            <div class="ellipsis"><strong>{{ a.name }}</strong> <span class="muted mono small">{{ a.prefix }}…</span>
+              <span v-if="a.customer_id" class="badge info" style="margin-left:6px">{{ customerName(a.customer_id) }}</span></div>
+            <div class="meta muted ellipsis">erstellt {{ dt(a.created) }} · {{ a.last_used ? `zuletzt ${ago(a.last_used)}` : 'nie benutzt' }}</div>
+          </div>
+          <button class="btn sm ghost" style="color:var(--crit)" @click="removeApi(a)">Löschen</button>
+        </div>
+        <div v-if="!webapis.length" class="empty" style="padding:24px">Noch keine Website-APIs</div>
+      </div>
+      <div class="meta muted" style="margin-top:10px">Endpunkt: <code class="mono">POST {{ ticketUrl }}</code> · Auth per Header <code>X-API-Key</code>.</div>
+      <pre class="code-block" style="white-space:pre-wrap;margin-top:8px">{{ curlExample('') }}</pre>
+    </div>
+
+    <div class="card" style="margin-top:18px">
       <h3 style="margin:0 0 6px;font-size:16px">Monitoring-Display</h3>
       <div class="muted small" style="margin-bottom:12px;max-width:90ch">
         Reiner Statusschirm unter <code>/dashboard</code> für Wand-/TV-Displays – ohne Anmeldung, per Token.
@@ -202,5 +259,14 @@ const monitorUrl = computed(() => `${baseUrl.value}/dashboard?key=${tokenForYaml
       <button class="btn" @click="copy(created.token)">Kopieren</button></div>
     <p class="muted small" style="margin:0">Er wurde im Widget-Generator bereits eingesetzt.</p>
     <template #foot><button class="btn" @click="created = null">Fertig</button></template>
+  </Modal>
+
+  <Modal v-if="createdApi" :title="`API „${createdApi.name}“ erstellt`" @close="createdApi = null">
+    <p style="margin:0">Der API-Key wird <strong>nur jetzt</strong> angezeigt. Bitte sicher ablegen und in der Website hinterlegen:</p>
+    <div class="row" style="gap:8px;flex-wrap:nowrap"><input :value="createdApi.token" readonly class="mono" style="flex:1" @focus="$event.target.select()" />
+      <button class="btn" @click="copy(createdApi.token)">Kopieren</button></div>
+    <p class="muted small" style="margin:8px 0 4px">Beispiel-Aufruf:</p>
+    <pre class="code-block" style="white-space:pre-wrap;margin:0">{{ curlExample(createdApi.token) }}</pre>
+    <template #foot><button class="btn" @click="createdApi = null">Fertig</button></template>
   </Modal>
 </template>
