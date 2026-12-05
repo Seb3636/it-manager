@@ -226,6 +226,8 @@ async def route_event(kind: str, severity: str, title: str, message: str, *, key
                       host_ids: list[int] | None = None, cert_id: int | None = None, event_id: int | None = None,
                       resolved: bool = False, only_route: int | None = None, reminder: bool = False):
     from .alerts import LABELS
+    if kind == "user_report" and resolved:  # Ticket geschlossen -> keine "Behoben"-Mail auslösen
+        return
     if kind == "user_report" and message:  # subject should show what the user reported
         title = "Problem gemeldet: " + message.splitlines()[0].split(": ", 1)[-1][:120]
     hids, cert_id = _scope(key, host_ids, cert_id)
