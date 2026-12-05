@@ -60,10 +60,13 @@ const shown = computed(() => rows.value
 async function done(r) {
   busy.value = true
   try {
-    await post(`/reports/${r.id}/done`, { note: note.value || null })
+    const updated = await post(`/reports/${r.id}/done`, { note: note.value || null })
+    // Zeile sofort lokal aktualisieren, damit sie ohne Reload verschwindet (nicht auf den Hintergrund-Refresh warten)
+    const i = rows.value.findIndex(x => x.id === r.id)
+    if (i >= 0) rows.value[i] = { ...rows.value[i], ...updated }
     toast(`Ticket #${r.id} erledigt`, 'success')
     note.value = ''; open.value = null
-    await load()
+    load().catch(() => {})   // Abgleich im Hintergrund; ein Fehler darf die lokale Aktualisierung nicht zurücknehmen
   } catch {} finally { busy.value = false }
 }
 </script>
