@@ -11,7 +11,7 @@ from ..crypto import decrypt_json
 from ..db import session
 from ..models import NetMetric, NetworkDevice, SnmpCredential
 from ..ws import hub
-from . import agentlink, catalog, fritzbox, ping, probe, proxmox, snmp, sophos, sophos_updates, unifi, ups
+from . import agentlink, catalog, fritzbox, ping, probe, proxmox, snmp, sophos, sophos_updates, synology, unifi, ups
 
 log = logging.getLogger("itm.network")
 _polling: set[int] = set()
@@ -67,6 +67,13 @@ async def _snmp_collect(d: NetworkDevice, prev: dict, profile: str, via_probe: b
     sess = make_session(d, profile=profile, via_probe=via_probe)
     try:
         snap = await snmp.collect(sess, prev, parallel=snmp.PROFILES[profile]["parallel"])
+        # Synology NAS: read the vendor MIBs in the same session (gentle: a few GETs + two small walks)
+        ent = (snmp.vendor((snap.get("system") or {}).get("object_id")) or {}).get("enterprise")
+        if ent == 6574 or (d.integration_config or {}).get("vendor") == 6574:
+            try:
+                snap["synology"] = await synology.collect(sess)
+            except Exception as e:  # noqa: BLE001 – NAS extras must never fail the whole poll
+                snap["synology"] = {"error": str(e) or e.__class__.__name__}
     finally:
         sess.close()
     snap["snmp_diag"]["profile"] = profile
@@ -99,6 +106,9 @@ def device_summary(d: NetworkDevice) -> dict:
                                                          "battery_state", "problems", "model")} if s.get("ups") else None,
         "unifi_dev": {k: (s.get("unifi_dev") or {}).get(k) for k in ("clients", "firmware_updatable", "model", "controller")}
         if s.get("unifi_dev") else None,
+        "synology": {k: (s.get("synology") or {}).get(k) for k in ("ok", "status_label", "temperature", "model",
+                     "disks_ok", "disks_total", "raids_ok", "raids_total", "upgrade_available", "problems")}
+        if s.get("synology") else None,
         "last_seen": d.last_seen, "last_error": d.last_error, "version": d.version,
         "sys_name": (s.get("system") or {}).get("name"), "model": (s.get("system") or {}).get("descr", "")[:120],
         "uptime": (s.get("system") or {}).get("uptime"),

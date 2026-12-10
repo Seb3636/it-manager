@@ -82,6 +82,9 @@ VENDORS = {
     12356: {"name": "Fortinet", "profile": "fast", "hints": []},
     2604: {"name": "Sophos", "profile": "fast", "hints": []},
     8072: {"name": "Linux/Net-SNMP", "profile": "fast", "hints": []},
+    6574: {"name": "Synology", "profile": "fast", "hints": [
+        "Synology-NAS zusätzlich auslesen: in DSM unter „Systemsteuerung → Terminal & SNMP → SNMP“ aktivieren "
+        "(SNMPv1/v2c-Community oder SNMPv3). Liefert Status, Temperatur, Lüfter, Festplatten und Volumes/RAID."]},
 }
 
 

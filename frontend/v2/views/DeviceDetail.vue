@@ -154,6 +154,10 @@ async function fritzAction(action, params = {}, confirmText = null) {
   } catch {} finally { busy.value = { ...busy.value, [k]: false } }
 }
 
+// ---- Synology NAS (via SNMP) ----
+const syno = computed(() => { const s = snap.value.synology; return s && !s.error ? s : null })
+const dsDot = ok => ok === 1 || ok === 2 ? 'ok' : ok == null ? '' : 'crit'
+
 const ups = computed(() => dev.value?.ups)
 // ---- UPS detail (read-only, full snapshot) ----
 const uSnap = computed(() => dev.value?.snapshot?.ups || null)
@@ -573,6 +577,63 @@ const hasUps = computed(() => metrics.value.some(m => m.ups_charge != null))
         <div v-if="hasUps">
           <div class="muted small" style="margin-bottom:4px">USV</div>
           <MetricChart :data="metrics" :max="100" :format="v => Math.round(v) + '%'" :series="[{ key: 'ups_charge', label: 'Ladung %', color: '#34d399' }, { key: 'ups_load', label: 'Last %', color: '#fbbf24' }]" />
+        </div>
+      </div>
+    </div>
+
+    <!-- Synology NAS (SNMP) -->
+    <div v-if="syno" class="card" style="margin-bottom:18px">
+      <div class="row wrap" style="margin-bottom:12px;align-items:center;gap:10px">
+        <h3 style="margin:0;font-size:16px">Synology</h3>
+        <span class="badge" :class="syno.ok ? 'ok' : 'crit'">{{ syno.ok ? 'OK' : 'Achtung' }}</span>
+        <span v-if="syno.upgrade_available" class="badge warn">DSM-Update verfügbar</span>
+        <div class="grow"></div>
+        <span v-if="syno.model" class="muted small">{{ syno.model }}<template v-if="syno.version"> · DSM {{ syno.version }}</template></span>
+      </div>
+
+      <div v-if="syno.problems && syno.problems.length" class="meta" style="color:var(--crit);margin-bottom:10px">
+        ⚠ {{ syno.problems.join(' · ') }}
+      </div>
+
+      <div class="grid tiles" style="margin-bottom:6px">
+        <div class="tile" :style="{ '--tint': dsDot(syno.status) === 'crit' ? 'var(--crit)' : 'var(--ok)' }">
+          <div class="value">{{ syno.status_label }}</div><div class="label">Systemstatus</div></div>
+        <div v-if="syno.temperature != null" class="tile" :style="{ '--tint': syno.temperature >= 60 ? 'var(--warn)' : 'var(--ok)' }">
+          <div class="value">{{ syno.temperature }} °C</div><div class="label">Temperatur</div></div>
+        <div v-if="syno.disks_total" class="tile" :style="{ '--tint': syno.disks_ok === syno.disks_total ? 'var(--ok)' : 'var(--crit)' }">
+          <div class="value">{{ syno.disks_ok }}/{{ syno.disks_total }}</div><div class="label">Festplatten OK</div></div>
+        <div v-if="syno.raids_total" class="tile" :style="{ '--tint': syno.raids_ok === syno.raids_total ? 'var(--ok)' : 'var(--crit)' }">
+          <div class="value">{{ syno.raids_ok }}/{{ syno.raids_total }}</div><div class="label">Volumes OK</div></div>
+        <div v-if="syno.system_fan_label || syno.cpu_fan_label" class="tile" :style="{ '--tint': (syno.system_fan === 2 || syno.cpu_fan === 2) ? 'var(--crit)' : 'var(--ok)' }">
+          <div class="value" style="font-size:16px">{{ syno.system_fan_label || '–' }} / {{ syno.cpu_fan_label || '–' }}</div><div class="label">Lüfter Sys/CPU</div></div>
+      </div>
+
+      <div class="grid" style="grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap:18px;margin-top:8px">
+        <div v-if="syno.disks && syno.disks.length">
+          <div class="section-title" style="margin:0 2px 6px">Festplatten</div>
+          <div class="list">
+            <div v-for="d in syno.disks" :key="d.id" class="list-row" style="padding:8px 2px">
+              <span class="dot" :class="dsDot(d.status)"></span>
+              <div class="grow" style="min-width:0">
+                <div class="ellipsis"><strong>{{ d.id }}</strong> <span class="muted small">{{ d.type }}</span></div>
+                <div class="meta muted ellipsis">{{ d.model }}</div>
+              </div>
+              <span class="small nowrap" style="text-align:right">
+                <template v-if="d.temp != null">{{ d.temp }} °C</template>
+                <div class="meta" :style="{ color: dsDot(d.status) === 'crit' ? 'var(--crit)' : 'var(--muted)' }">{{ d.status_label }}</div>
+              </span>
+            </div>
+          </div>
+        </div>
+        <div v-if="syno.raids && syno.raids.length">
+          <div class="section-title" style="margin:0 2px 6px">Volumes / RAID</div>
+          <div class="list">
+            <div v-for="(r, i) in syno.raids" :key="i" class="list-row" style="padding:8px 2px">
+              <span class="dot" :class="r.status === 1 ? 'ok' : [11,12].includes(r.status) ? 'crit' : 'warn'"></span>
+              <div class="grow ellipsis"><strong>{{ r.name }}</strong></div>
+              <span class="small nowrap" :style="{ color: [11,12].includes(r.status) ? 'var(--crit)' : 'var(--muted)' }">{{ r.status_label }}</span>
+            </div>
+          </div>
         </div>
       </div>
     </div>
