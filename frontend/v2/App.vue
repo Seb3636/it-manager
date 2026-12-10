@@ -20,6 +20,7 @@ const NAV = [
   { sep: true },
   { to: '/hosts', ico: 'monitor', label: 'Hosts' },
   { to: '/network', ico: 'network', label: 'Netzwerkgeräte' },
+  { to: '/docker', ico: 'docker', label: 'Docker', role: 'operator' },
   { to: '/webproxy', ico: 'globe', label: 'Virtueller Browser', role: 'operator', module: 'network' },
   { to: '/certificates', ico: 'certificate', label: 'Zertifikate' },
   { sep: true },

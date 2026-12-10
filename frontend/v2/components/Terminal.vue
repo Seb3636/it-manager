@@ -7,6 +7,7 @@ import { onBeforeUnmount, onMounted, ref } from 'vue'
 const props = defineProps({
   hostId: [String, Number],
   hostName: String,
+  container: String,   // set = open `docker exec` into this container instead of a host shell
   floating: { type: Boolean, default: true },   // false = fills its window (undocked popup)
 })
 const emit = defineEmits(['close'])
@@ -22,7 +23,10 @@ const THEME = { background: '#0a0e17', foreground: '#eaf0fb', cursor: '#3b82f6',
 function connect() {
   status.value = 'connecting'
   const proto = location.protocol === 'https:' ? 'wss' : 'ws'
-  ws = new WebSocket(`${proto}://${location.host}/api/hosts/${props.hostId}/terminal`)
+  const path = props.container
+    ? `/api/hosts/${props.hostId}/docker/${encodeURIComponent(props.container)}/terminal`
+    : `/api/hosts/${props.hostId}/terminal`
+  ws = new WebSocket(`${proto}://${location.host}${path}`)
   ws.onopen = () => {
     status.value = 'open'
     ws.send(JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows }))
@@ -77,13 +81,13 @@ onBeforeUnmount(() => {
     <div class="term-card">
       <div class="term-head">
         <span class="dot" :class="status === 'open' ? 'ok' : status === 'closed' ? 'crit' : ''"></span>
-        <strong class="grow ellipsis">Terminal · {{ hostName || 'Host' }}</strong>
+        <strong class="grow ellipsis">{{ container ? `Bash · ${container}` : `Terminal · ${hostName || 'Host'}` }}</strong>
         <span class="muted small nowrap" style="margin-right:4px">
           {{ status === 'open' ? 'verbunden' : status === 'connecting' ? 'verbinde …' : 'getrennt' }}
         </span>
         <button v-if="status === 'closed'" class="btn sm ghost" @click="reconnect">Neu verbinden</button>
         <button class="btn sm ghost" @click="term.clear()">Leeren</button>
-        <button v-if="floating" class="btn sm ghost" title="In eigenem Fenster öffnen" @click="undock">⤢ Ausdocken</button>
+        <button v-if="floating && !container" class="btn sm ghost" title="In eigenem Fenster öffnen" @click="undock">⤢ Ausdocken</button>
         <button class="icon-btn" :title="floating ? 'Schließen' : 'Fenster schließen'" @click="emit('close')">✕</button>
       </div>
       <div ref="el" class="term-body"></div>

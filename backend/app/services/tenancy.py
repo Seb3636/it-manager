@@ -158,7 +158,7 @@ def of_report(rid) -> int | None:
 # --- request guard for restricted users ----------------------------------------------------------------------------
 
 # global areas (configuration, automation over all hosts, credentials …) – closed for users limited to customers
-DENY = re.compile(r"^/api/(scripts|commands|jobs|runs|discovery|enroll-tokens|mail|credentials|network/credentials|"
+DENY = re.compile(r"^/api/(scripts|commands|jobs|runs|discovery|docker|enroll-tokens|mail|credentials|network/credentials|"
                   r"channels|checks($|/(?!problems))|backup|dns|targets|deployments|tokens|users|settings|audit|"
                   r"network/(proxmox-targets|sophos-targets|unifi-sites|unifi-import|test)|help-settings|"
                   r"catalog/(kinds|tags)|customers/|push/test|widget|certificates/\d+/(download|issue|deploy|deployments))")

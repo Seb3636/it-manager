@@ -130,6 +130,15 @@ const ICONS = {
     ['circle', { cx: 12, cy: 12, r: 8 }],
     ['path', { d: 'M12 4a8 8 0 0 0 0 16Z', fill: 'currentColor', stroke: 'none' }],
   ],
+  // Docker (gestapelte Container-Boxen auf der Welle)
+  docker: [
+    ['rect', { x: 3, y: 10, width: 3.2, height: 3.2, rx: 0.5 }],
+    ['rect', { x: 7, y: 10, width: 3.2, height: 3.2, rx: 0.5 }],
+    ['rect', { x: 11, y: 10, width: 3.2, height: 3.2, rx: 0.5 }],
+    ['rect', { x: 7, y: 6, width: 3.2, height: 3.2, rx: 0.5 }],
+    ['path', { d: 'M15 11.6h4.2a2.2 2.2 0 0 0 1.8-1' }],
+    ['path', { d: 'M2 15c1.6 1 3.4 1.5 5.6 1.5 5 0 8.6-2.3 10-6.4' }],
+  ],
   // Klassische Oberfläche (externer Link)
   classic: [
     ['path', { d: 'M14 4h6v6' }],

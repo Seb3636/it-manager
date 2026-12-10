@@ -614,6 +614,21 @@ async def bulk_action(action: str, body: dict, db: Session = Depends(get_db), us
 # ------------------------------------------------------------------ web terminal
 @router.websocket("/hosts/{hid}/terminal")
 async def terminal(ws: WebSocket, hid: int):
+    await _terminal(ws, hid)
+
+
+@router.websocket("/hosts/{hid}/docker/{container}/terminal")
+async def container_terminal(ws: WebSocket, hid: int, container: str):
+    if not NAME_RE.match(container):
+        await ws.close(code=4400)
+        return
+    # a login shell inside the container; prefer bash, fall back to sh
+    inner = f"docker exec -it {shlex.quote(container)} sh -c 'exec bash 2>/dev/null || exec sh'"
+    await _terminal(ws, hid, command=inner, label=("container_terminal", container), sudo=True)
+
+
+async def _terminal(ws: WebSocket, hid: int, command: str | None = None,
+                    label=("terminal_opened", None), sudo: bool = False):
     user = ws_user(ws)
     if not user or ROLES.get(user.role, 0) < ROLES["operator"] or not tenancy.ws_allowed(ws, hid):
         await ws.close(code=4401)
@@ -624,14 +639,21 @@ async def terminal(ws: WebSocket, hid: int):
     if not h:
         await ws.close(code=4404)
         return
-    audit(user, "terminal_opened", h.name)
+    audit(user, label[0], h.name if label[1] is None else f"{h.name}/{label[1]}")
+    sudo_pw = None
+    if command and sudo:
+        from ..sshutil import _sudo_prefix
+        prefix, sudo_pw = _sudo_prefix(h)   # agent/root → empty prefix & no password
+        command = prefix + command
     try:
         conn = await connect(h)
     except SSHError as e:
         await ws.send_text(json.dumps({"type": "data", "data": f"\r\n\x1b[31m{e}\x1b[0m\r\n"}))
         await ws.close()
         return
-    proc = await conn.create_process(term_type="xterm-256color", term_size=(120, 32), encoding=None)
+    proc = await conn.create_process(command, term_type="xterm-256color", term_size=(120, 32), encoding=None)
+    if sudo_pw:   # `sudo -S` reads the password from stdin (first line)
+        proc.stdin.write(sudo_pw.encode())
 
     async def pump():
         try:
