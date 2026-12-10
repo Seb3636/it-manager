@@ -33,6 +33,8 @@ STATE_FILE = UPDATES_DIR / "update_state.json"
 LOG_FILE = UPDATES_DIR / "update.log"
 KEEP_BACKUPS = 5
 USER_AGENT = "it-manager-update-check"  # generisch – niemals Nutzer-/Mail-Daten senden
+# Ordner in /data, die NICHT ins Pre-Update-Backup gehören (bereits eigene/riesige Archive bzw. temporär)
+BACKUP_SKIP = {"updates", "backups", "backup-work"}
 
 
 def current() -> dict:
@@ -129,7 +131,7 @@ def make_backup() -> dict:
         with tarfile.open(dest, "w:gz") as tar:
             tar.add(dbcopy, arcname="itm.db")
             for p in sorted(DATA_DIR.iterdir()):
-                if p.name.startswith("itm.db") or p.name == "updates":  # Live-DB separat, updates-Ordner nicht schachteln
+                if p.name.startswith("itm.db") or p.name in BACKUP_SKIP:  # Live-DB separat; eigene/große/temp-Ordner auslassen
                     continue
                 tar.add(p, arcname=p.name)
     for old in sorted(UPDATES_DIR.glob("update-*.tar.gz"))[:-KEEP_BACKUPS]:
