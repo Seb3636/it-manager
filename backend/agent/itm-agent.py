@@ -19,7 +19,7 @@ import uuid
 import http.client
 import urllib.request
 
-VERSION = "1.14.0"
+VERSION = "1.15.0"
 IDLE_TIMEOUT = 50  # seconds without any frame from the server -> reconnect
 REAL_FS = {"ext2", "ext3", "ext4", "xfs", "btrfs", "zfs", "vfat", "f2fs", "reiserfs", "jfs", "ntfs", "ntfs3", "exfat", "nfs", "nfs4", "cifs", "fuse.mergerfs"}
 SKIP_NET = ("lo", "veth", "docker", "br-", "virbr", "vnet", "tap", "fwpr", "fwln", "fwbr", "cali", "flannel", "cni")
@@ -1225,7 +1225,7 @@ class PipeProc:
 class PtyProc:
     def __init__(self, m):
         import pty
-        shell = m.get("cmd") or os.environ.get("SHELL") or ("/bin/bash" if os.path.exists("/bin/bash") else "/bin/sh")
+        cmd = m.get("cmd")   # set = run this command in the pty (e.g. docker exec), else a login shell
         self.pid, self.fd = pty.fork()
         if self.pid == 0:
             os.environ["TERM"] = m.get("term") or "xterm-256color"
@@ -1234,7 +1234,11 @@ class PtyProc:
             except (AttributeError, OSError):
                 pass
             os.chdir(os.path.expanduser("~"))
-            os.execvp(shell, [shell, "-l"])
+            if cmd:
+                os.execvp("/bin/sh", ["/bin/sh", "-c", cmd])
+            else:
+                shell = os.environ.get("SHELL") or ("/bin/bash" if os.path.exists("/bin/bash") else "/bin/sh")
+                os.execvp(shell, [shell, "-l"])
         self.resize(int(m.get("cols", 120)), int(m.get("rows", 32)))
 
     def run(self, emit):
