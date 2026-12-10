@@ -29,6 +29,7 @@ LABELS = {
     "service": "Fehlgeschlagene Dienste", "container": "Container gestoppt/unhealthy",
     "updates": "Ausstehende Updates", "reboot": "Neustart erforderlich", "cert_expiry": "Zertifikat läuft ab",
     "cert_error": "Zertifikats-/Verteilungsfehler", "job_failed": "Job fehlgeschlagen",
+    "update_available": "Update verfügbar",
     "switch_offline": "Netzwerkgerät nicht erreichbar", "port_down": "Überwachter Port down",
     "port_errors": "Port-Fehler (pro Abfrage)", "ping_latency": "Ping-Antwortzeit hoch",
     "packet_loss": "Paketverlust",

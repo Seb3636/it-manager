@@ -41,6 +41,7 @@ const routes = [
   { path: '/integrations/channels', component: () => import('./views/Channels.vue'), meta: { title: 'Benachrichtigungskanäle' } },
   { path: '/settings/sso', component: () => import('./views/Sso.vue'), meta: { title: 'Single Sign-On' } },
   { path: '/settings/branding', component: () => import('./views/Branding.vue'), meta: { title: 'Erscheinungsbild' } },
+  { path: '/settings/update', component: () => import('./views/Updates.vue'), meta: { title: 'Update' } },
   { path: '/settings/catalog', component: () => import('./views/Catalog.vue'), meta: { title: 'Listen & Typen' } },
   { path: '/docs', component: () => import('./views/Docs.vue'), meta: { title: 'Dokumentation' } },
   { path: '/integrations/sophos', component: () => import('./views/IntegrationDevices.vue'), meta: { title: 'Sophos Firewall', integration: 'sophos' } },

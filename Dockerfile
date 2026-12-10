@@ -37,6 +37,10 @@ COPY backend/app ./app
 COPY backend/agent ./agent
 COPY --from=winagent /w/ITManagerAgent.exe ./agent/win/ITManagerAgent.exe
 COPY --from=ui /ui/dist ./static
+# Versionsstempel (vom Build/Updater via --build-arg gesetzt; fehlt er -> "unknown")
+ARG ITM_COMMIT=unknown
+ARG ITM_BUILD_TIME=
+ENV ITM_COMMIT=$ITM_COMMIT ITM_BUILD_TIME=$ITM_BUILD_TIME
 USER itm
 EXPOSE 8000
 HEALTHCHECK --interval=60s --timeout=5s --start-period=20s \

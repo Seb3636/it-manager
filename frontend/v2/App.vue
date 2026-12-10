@@ -68,6 +68,12 @@ async function loadTickets() {
 }
 on('report', loadTickets)
 
+const updateAvail = ref(null)
+async function loadUpdate() {
+  if (!store.user || !can('admin')) { updateAvail.value = null; return }
+  try { const s = await get('/update/status', { silent: true }); updateAvail.value = s.available ? s.latest : null } catch {}
+}
+
 async function checkAuth() {
   try { store.user = await get('/auth/me', { silent: true }) } catch { store.user = null }
   store.authChecked = true
@@ -81,7 +87,7 @@ onMounted(async () => {
 })
 
 watch(() => store.user, u => {
-  if (u) { connectWs(); loadCustomers(); loadTickets() }
+  if (u) { connectWs(); loadCustomers(); loadTickets(); loadUpdate() }
   else { disconnectWs(); openTickets.value = 0; if (store.authChecked && !route.meta.public && !kiosk.value) router.push('/login') }
 })
 // reloading when the customer filter changes keeps the rail badge in sync with the inbox
@@ -151,6 +157,9 @@ async function logout() { await post('/auth/logout'); store.user = null }
   </div>
 
   <div v-if="store.serverDown" class="server-down"><span class="spin" style="width:16px;height:16px;border-width:2px"></span> Verbindung zum Server … wird wiederhergestellt</div>
+  <router-link v-if="updateAvail && !store.serverDown" to="/settings/update" class="update-banner">
+    ⬆ Update verfügbar ({{ updateAvail.short }}) – jetzt installieren
+  </router-link>
   <div class="toasts">
     <div v-for="t in store.toasts" :key="t.id" class="toast" :class="t.type" @click="dismiss(t.id)">{{ t.message }}</div>
   </div>

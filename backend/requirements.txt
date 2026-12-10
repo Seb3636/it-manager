@@ -19,3 +19,4 @@ apprise==1.9.*
 pywebpush==2.*
 fritzconnection==1.15.*
 markdown==3.*
+docker==7.*

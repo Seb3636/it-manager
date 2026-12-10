@@ -18,8 +18,16 @@ services:
       # served at https://<sid>.<domain>/ so device web UIs run at their own origin root (SPA routers + WebSockets
       # work). Leave empty to use the in-app path proxy instead.
       ITM_WEBPROXY_DOMAIN: ${ITM_WEBPROXY_DOMAIN:-}
+      # Selbst-Update (Web-UI): Repo/Branch/Updater-Image – Defaults passen i. d. R.
+      ITM_UPDATE_BRANCH: ${ITM_UPDATE_BRANCH:-main}
+      ITM_UPDATER_IMAGE: ${ITM_UPDATER_IMAGE:-docker:27-cli}
     volumes:
       - ./data:/data
+      # für die Update-Funktion: die App startet darüber einen Sibling-Updater-Container
+      - /var/run/docker.sock:/var/run/docker.sock
+    # erlaubt dem (unprivilegierten) itm-User den Zugriff auf den Docker-Socket (GID der docker-Gruppe auf dem Host)
+    group_add:
+      - ${ITM_DOCKER_GID:-983}
     networks: [default, guac]
 
   # Remote desktop (RDP/VNC) engine for the browser. Internal network only: it reaches hosts exclusively through

@@ -169,6 +169,9 @@ const sso = computed(() => s.value?.oidc || {})
       <router-link to="/backups?tab=targets" class="ecard link" style="text-decoration:none">
         <div class="head"><div class="avatar">⛁</div><div class="grow"><div class="name">Backup-Ziele</div><div class="meta">Speicherorte für Sicherungen</div></div><span class="dim">›</span></div>
       </router-link>
+      <router-link to="/settings/update" class="ecard link" style="text-decoration:none">
+        <div class="head"><div class="avatar">⬆</div><div class="grow"><div class="name">Update</div><div class="meta">Neueste Version ziehen &amp; installieren</div></div><span class="dim">›</span></div>
+      </router-link>
     </div>
   </template>
 </template>

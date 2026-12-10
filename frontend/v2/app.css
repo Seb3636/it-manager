@@ -317,6 +317,10 @@ input:focus, select:focus, textarea:focus { border-color: var(--accent); }
 /* server down banner */
 .server-down { position: fixed; top: 0; left: 0; right: 0; z-index: 200; display: flex; align-items: center; justify-content: center; gap: 10px;
   padding: 10px; background: color-mix(in srgb, var(--crit) 20%, var(--surface-solid)); border-bottom: 1px solid var(--crit); font-size: 14px; }
+.update-banner { position: fixed; top: 0; left: 0; right: 0; z-index: 200; display: flex; align-items: center; justify-content: center; gap: 8px;
+  padding: 9px; background: color-mix(in srgb, var(--warn) 22%, var(--surface-solid)); border-bottom: 1px solid var(--warn);
+  font-size: 14px; font-weight: 600; text-decoration: none; color: var(--text); }
+.update-banner:hover { background: color-mix(in srgb, var(--warn) 32%, var(--surface-solid)); }
 
 /* ----------------------------------------------------------------- responsive */
 @media (max-width: 820px) {
