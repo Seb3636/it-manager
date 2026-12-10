@@ -57,10 +57,14 @@ def _host(db: Session, user, hid: int) -> Host:
 def overview(request: Request, db: Session = Depends(get_db), user=Depends(require("operator"))):
     out = []
     for h in _visible_hosts(db, request, user):
+        if h.platform == "windows":
+            continue   # Docker-Verwaltung nur für Linux-Hosts
         dk = (h.snapshot or {}).get("docker")
         if not dk:
             continue
         containers = dk.get("containers") or []
+        if not containers and not dk.get("error"):
+            continue   # kein Docker im Einsatz → nicht listen
         stacks: dict[str, list] = {}
         loose: list = []
         for c in containers:
