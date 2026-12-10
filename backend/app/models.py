@@ -690,6 +690,18 @@ class UserReport(Base):
     note: Mapped[str | None] = mapped_column(Text)
 
 
+class ReportAttachment(Base):
+    """Bild-Anhang (Screenshot) zu einem Ticket. Die Datei liegt unter /data/attachments/<report_id>/<id>.<ext>;
+    in der DB stehen nur die Metadaten (Löschen des Tickets entfernt den Datensatz, Dateien werden best-effort gelöscht)."""
+    __tablename__ = "report_attachments"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    report_id: Mapped[int] = mapped_column(ForeignKey("user_reports.id", ondelete="CASCADE"), index=True)
+    filename: Mapped[str] = mapped_column(String(200))
+    content_type: Mapped[str] = mapped_column(String(64))
+    size: Mapped[int] = mapped_column(Integer, default=0)
+    created: Mapped[datetime] = mapped_column(TS(), default=utcnow)
+
+
 class Document(Base):
     """Note/document of a customer (plain text or Markdown), grouped in folders."""
     __tablename__ = "documents"

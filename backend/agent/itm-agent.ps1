@@ -886,6 +886,35 @@ Add-Label 'Kurzbeschreibung' $true; $short = Add-Box '' 0; $short.MaxLength = 15
 Add-Label 'Details' $true; $details = Add-Box '' 110; $details.MaxLength = 6000
 Add-Label 'Wichtigkeit' $true
 $prio = Add-Choice @(@('high', 'Sehr wichtig'), @('normal', 'Wichtig'), @('low', 'Nicht wichtig')) 'normal'
+# Screenshot (optional): der ganze Bildschirm wird aufgenommen und als PNG mitgeschickt
+Add-Label 'Screenshot (optional)' $true
+$script:shotBytes = $null
+$shotPanel = New-Object Windows.Forms.FlowLayoutPanel; $shotPanel.Location = New-Object Drawing.Point(13, $script:y); $shotPanel.Size = New-Object Drawing.Size(494, 34); $shotPanel.WrapContents = $false
+$btnShot = New-Object Windows.Forms.Button; $btnShot.Text = 'Bildschirm aufnehmen'; $btnShot.AutoSize = $true; $btnShot.Height = 28
+$btnShotDel = New-Object Windows.Forms.Button; $btnShotDel.Text = 'Entfernen'; $btnShotDel.AutoSize = $true; $btnShotDel.Height = 28; $btnShotDel.Visible = $false
+$shotPanel.Controls.Add($btnShot); $shotPanel.Controls.Add($btnShotDel); $f.Controls.Add($shotPanel); $script:y += 40
+$shotPic = New-Object Windows.Forms.PictureBox; $shotPic.Location = New-Object Drawing.Point(16, $script:y); $shotPic.Size = New-Object Drawing.Size(248, 140)
+$shotPic.SizeMode = 'Zoom'; $shotPic.BorderStyle = 'FixedSingle'; $shotPic.Visible = $false; $f.Controls.Add($shotPic); $script:y += 150
+$btnShot.Add_Click({
+  $f.WindowState = 'Minimized'; Start-Sleep -Milliseconds 350; [Windows.Forms.Application]::DoEvents()
+  try {
+    $vs = [Windows.Forms.SystemInformation]::VirtualScreen
+    $bmp = New-Object Drawing.Bitmap $vs.Width, $vs.Height
+    $g = [Drawing.Graphics]::FromImage($bmp); $g.CopyFromScreen($vs.Location, [Drawing.Point]::Empty, $vs.Size); $g.Dispose()
+    $src = $bmp
+    if ($bmp.Width -gt 2560) {
+      $nh = [int]($bmp.Height * 2560 / $bmp.Width); $scaled = New-Object Drawing.Bitmap 2560, $nh
+      $g2 = [Drawing.Graphics]::FromImage($scaled); $g2.InterpolationMode = 'HighQualityBicubic'; $g2.DrawImage($bmp, 0, 0, 2560, $nh); $g2.Dispose(); $src = $scaled
+    }
+    $ms = New-Object IO.MemoryStream; $src.Save($ms, [Drawing.Imaging.ImageFormat]::Png); $script:shotBytes = $ms.ToArray(); $ms.Dispose()
+    if ($shotPic.Image) { $shotPic.Image.Dispose() }
+    $shotPic.Image = New-Object Drawing.Bitmap (New-Object IO.MemoryStream (, $script:shotBytes))
+    $shotPic.Visible = $true; $btnShotDel.Visible = $true
+    if ($src -ne $bmp) { $src.Dispose() }; $bmp.Dispose()
+  } catch { [Windows.Forms.MessageBox]::Show("Der Screenshot konnte nicht erstellt werden: $_", 'Problem melden') | Out-Null }
+  $f.WindowState = 'Normal'; $f.Activate()
+})
+$btnShotDel.Add_Click({ $script:shotBytes = $null; if ($shotPic.Image) { $shotPic.Image.Dispose(); $shotPic.Image = $null }; $shotPic.Visible = $false; $btnShotDel.Visible = $false })
 $send = New-Object Windows.Forms.Button; $send.Text = 'Senden'; $send.Location = New-Object Drawing.Point(318, ($y + 6)); $send.Size = New-Object Drawing.Size(90, 32)
 $cancel = New-Object Windows.Forms.Button; $cancel.Text = 'Abbrechen'; $cancel.Location = New-Object Drawing.Point(414, ($y + 6)); $cancel.Size = New-Object Drawing.Size(90, 32)
 $cancel.Add_Click({ $f.Close() }); $f.AcceptButton = $send; $f.CancelButton = $cancel
@@ -898,6 +927,7 @@ $send.Add_Click({
   $data = @{ name = $name.Text.Trim(); contact = $contact.Text.Trim(); scope = (Get-Choice $scope); short = $short.Text.Trim();
              details = $details.Text.Trim(); priority = (Get-Choice $prio); computer = $env:COMPUTERNAME } | ConvertTo-Json -Compress
   try {
+    if ($script:shotBytes) { [IO.File]::WriteAllBytes((Join-Path $out "$id.png"), $script:shotBytes) }  # vor der JSON – die JSON ist der Auslöser
     [IO.File]::WriteAllText((Join-Path $out "$id.tmp"), $data, (New-Object Text.UTF8Encoding $false))
     Rename-Item (Join-Path $out "$id.tmp") "$id.json"
   } catch { [Windows.Forms.MessageBox]::Show("Die Meldung konnte nicht gespeichert werden: $_", 'Problem melden', 'OK', 'Error') | Out-Null; return }
@@ -1037,7 +1067,7 @@ function Send-HelpReports {
       $utf8 = New-Object Text.UTF8Encoding $false
       if ($ack.StartsWith('ok:')) { [IO.File]::WriteAllText((Join-Path $HelpOut "$id.ok"), $ack.Substring(3), $utf8) }
       else { [IO.File]::WriteAllText((Join-Path $HelpOut "$id.err"), $ack.Substring(4), $utf8) }
-      Remove-Item $f.FullName, $sent -Force -ErrorAction SilentlyContinue
+      Remove-Item $f.FullName, $sent, (Join-Path $HelpOut "$id.png") -Force -ErrorAction SilentlyContinue
       continue
     }
     if ((Test-Path $sent) -and ((Get-Date) - (Get-Item $sent).LastWriteTime).TotalSeconds -lt 60) { continue }
@@ -1050,7 +1080,7 @@ function Send-HelpReports {
       Set-Content $sent (Get-Date -Format o)
     } catch { }
   }
-  Get-ChildItem $HelpOut -Include '*.ok', '*.err', '*.sent' -Recurse -ErrorAction SilentlyContinue |
+  Get-ChildItem $HelpOut -Include '*.ok', '*.err', '*.sent', '*.png' -Recurse -ErrorAction SilentlyContinue |
     Where-Object { $_.LastWriteTime -lt (Get-Date).AddDays(-1) } | Remove-Item -Force -ErrorAction SilentlyContinue
 }
 

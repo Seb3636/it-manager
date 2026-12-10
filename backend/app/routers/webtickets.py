@@ -11,7 +11,10 @@ Der Name der API (z. B. „Website XYZ") landet am Ticket als Herkunft (source) 
 als „Betroffener Host" / „Betrifft" angezeigt. Die Tickets werden fest dem der API zugeordneten Kunden
 zugewiesen.
 """
+import base64
+import binascii
 import hashlib
+import logging
 import secrets
 from datetime import datetime, timezone
 
@@ -25,6 +28,7 @@ from ..models import Customer, WebTicketApi
 from ..security import audit, require
 
 router = APIRouter(tags=["webtickets"])
+log = logging.getLogger("itm.webtickets")
 
 # tolerante Prioritäts-Zuordnung (Websites schicken oft Worte/Zahlen statt high|normal|low)
 _PRIO = {
@@ -68,11 +72,30 @@ class TicketIn(BaseModel):
     ansprechpartner: str | None = None   # Alias
     contact: str | None = None           # Kontakt-E-Mail
     email: str | None = None             # Alias
+    screenshot: str | None = None        # ein Bild als Base64 (optional mit data:-Präfix)
+    screenshots: list | None = None      # mehrere Bilder: Strings (Base64) oder {name?, data}
+
+
+def _decode_image(val) -> tuple[bytes | None, str | None]:
+    """Nimmt einen Base64-String (ggf. data:-URL) oder {name,data} und liefert (bytes, name)."""
+    name = None
+    if isinstance(val, dict):
+        name = (val.get("name") or val.get("filename") or None)
+        val = val.get("data") or val.get("base64") or val.get("content")
+    if not isinstance(val, str) or not val.strip():
+        return None, None
+    s = val.strip()
+    if s.startswith("data:"):
+        s = s.split(",", 1)[-1]
+    try:
+        return base64.b64decode(s, validate=False), (str(name)[:200] if name else None)
+    except (binascii.Error, ValueError):
+        return None, None
 
 
 @router.post("/api/webtickets")
 async def create_ticket(data: TicketIn, api=Depends(_api_key)):
-    from ..services import helpdesk
+    from ..services import attachments, helpdesk
     short = (data.short or data.kurzbeschreibung or "").strip()
     if not short:
         raise HTTPException(400, "Kurzbeschreibung fehlt")
@@ -92,7 +115,19 @@ async def create_ticket(data: TicketIn, api=Depends(_api_key)):
         r = await helpdesk.create(None, payload)
     except ValueError as e:  # Rate-Limit
         raise HTTPException(429, str(e)) from e
-    return {"ok": True, "ticket": r.id}
+    # Screenshots anhängen (fehlerhafte Bilder verwerfen das Ticket NICHT – sie werden nur übersprungen)
+    images = ([data.screenshot] if data.screenshot else []) + (data.screenshots or [])
+    added = 0
+    for item in images[:10]:
+        raw, name = _decode_image(item)
+        if not raw:
+            continue
+        try:
+            attachments.save(r.id, raw, name)
+            added += 1
+        except ValueError as e:
+            log.warning("Screenshot zu Ticket #%s (API %s) verworfen: %s", r.id, api.name, e)
+    return {"ok": True, "ticket": r.id, "attachments": added}
 
 
 # ------------------------------------------------------------------ Verwaltung (Admin-UI)

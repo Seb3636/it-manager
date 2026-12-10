@@ -40,8 +40,13 @@ public static class Help {
                 if (new FileInfo(f).Length > 65536) { Finish(id, f, true, "Meldung zu groß"); continue; }
                 string body = BuildBody(f);
                 if (body == null) { TryDelete(f); continue; }  // unreadable – drop
+                string png = Path.Combine(Outbox, id + ".png");  // optionaler Screenshot vom Hilfe-Formular
+                if (File.Exists(png)) { try { if (new FileInfo(png).Length > 12 * 1024 * 1024) { TryDelete(png); png = null; } } catch { png = null; } }
+                else png = null;
                 _tried[id] = DateTime.Now;
-                string resp = Post(url.TrimEnd('/') + "/api/agent/help", body, token);
+                string resp = (png != null)
+                    ? PostMultipart(url.TrimEnd('/') + "/api/agent/help", body, png, token)
+                    : Post(url.TrimEnd('/') + "/api/agent/help", body, token);
                 string ticket = Channel.Json.Parse(resp).Get("ticket");
                 Finish(id, f, false, ticket ?? "");
             } catch (WebException we) {
@@ -68,6 +73,7 @@ public static class Help {
     static void Finish(string id, string jsonFile, bool error, string payload) {
         try { File.WriteAllText(Path.Combine(Outbox, id + (error ? ".err" : ".ok")), payload ?? "", new UTF8Encoding(false)); } catch {}
         TryDelete(jsonFile);
+        TryDelete(Path.Combine(Outbox, id + ".png"));
         _tried.Remove(id);
     }
 
@@ -87,6 +93,29 @@ public static class Help {
         var data = Encoding.UTF8.GetBytes(body);
         req.ContentLength = data.Length;
         using (var s = req.GetRequestStream()) s.Write(data, 0, data.Length);
+        using (var resp = req.GetResponse()) using (var rs = new StreamReader(resp.GetResponseStream())) return rs.ReadToEnd();
+    }
+
+    // Meldung (JSON-Teil "data") samt Screenshot (Teil "image") als multipart/form-data
+    static string PostMultipart(string url, string jsonBody, string imagePath, string token) {
+        string boundary = "----itm" + Guid.NewGuid().ToString("N");
+        byte[] img = File.ReadAllBytes(imagePath);
+        string imgName = Path.GetFileName(imagePath);
+        var pre = new StringBuilder();
+        pre.Append("--").Append(boundary).Append("\r\n");
+        pre.Append("Content-Disposition: form-data; name=\"data\"\r\n");
+        pre.Append("Content-Type: application/json; charset=utf-8\r\n\r\n");
+        pre.Append(jsonBody).Append("\r\n");
+        pre.Append("--").Append(boundary).Append("\r\n");
+        pre.Append("Content-Disposition: form-data; name=\"image\"; filename=\"").Append(imgName).Append("\"\r\n");
+        pre.Append("Content-Type: image/png\r\n\r\n");
+        byte[] preB = Encoding.UTF8.GetBytes(pre.ToString());
+        byte[] postB = Encoding.UTF8.GetBytes("\r\n--" + boundary + "--\r\n");
+        var req = (HttpWebRequest)WebRequest.Create(url);
+        req.Method = "POST"; req.Timeout = 60000; req.ContentType = "multipart/form-data; boundary=" + boundary;
+        req.Headers["Authorization"] = "Bearer " + token;
+        req.ContentLength = preB.Length + img.Length + postB.Length;
+        using (var s = req.GetRequestStream()) { s.Write(preB, 0, preB.Length); s.Write(img, 0, img.Length); s.Write(postB, 0, postB.Length); }
         using (var resp = req.GetResponse()) using (var rs = new StreamReader(resp.GetResponseStream())) return rs.ReadToEnd();
     }
 

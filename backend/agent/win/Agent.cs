@@ -105,6 +105,7 @@ Get-CimInstance Win32_Process -Filter ""Name='powershell.exe'"" | Where-Object {
                     }
                     WriteStatus(c);
                     if ((DateTime.Now - _trayCheck).TotalMinutes >= 5) { _trayCheck = DateTime.Now; try { Tray.StartSessions(); } catch (Exception e) { Error("Tray starten: " + e.Message); } }
+                    try { HelpForm.Provision(_cfg["url"], _cfg["token"], Channel.HelpConfig); } catch (Exception e) { Error("Hilfe-Formular bereitstellen: " + e.Message); }
                     // pin learned on first TLS handshake (self-signed): persist it
                     if (Channel.Pin != null && (!_cfg.ContainsKey("pin") || _cfg["pin"] != Channel.Pin)) { _cfg["pin"] = Channel.Pin; WriteConfig(_cfg); }
                 } else {

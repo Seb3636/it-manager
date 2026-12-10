@@ -199,6 +199,7 @@ const monitorUrl = computed(() => `${baseUrl.value}/dashboard?key=${tokenForYaml
       </div>
       <div class="meta muted" style="margin-top:10px">Endpunkt: <code class="mono">POST {{ ticketUrl }}</code> · Auth per Header <code>X-API-Key</code>.</div>
       <pre class="code-block" style="white-space:pre-wrap;margin-top:8px">{{ curlExample('') }}</pre>
+      <div class="meta muted" style="margin-top:8px">Optional lässt sich ein Screenshot als Base64 mitschicken – Feld <code>screenshot</code> (ein Bild, mit oder ohne <code>data:</code>-Präfix) oder <code>screenshots</code> (Liste). Unterstützt: PNG, JPEG, GIF, WebP, je max. 12 MB.</div>
     </div>
 
     <div class="card" style="margin-top:18px">

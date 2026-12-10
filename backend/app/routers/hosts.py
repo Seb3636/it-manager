@@ -6,7 +6,8 @@ import shlex
 from datetime import datetime, timedelta, timezone
 
 import asyncssh
-from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse
 from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -1220,27 +1221,30 @@ async def assist_status(hid: int, db: Session = Depends(get_db), _=Depends(requi
 @router.get("/hosts/{hid}/reports")
 def host_reports(hid: int, db: Session = Depends(get_db), _=Depends(current_user)):
     from ..models import UserReport
-    from ..services import helpdesk
+    from ..services import attachments, helpdesk
     rows = db.scalars(select(UserReport).where(UserReport.host_id == hid).order_by(UserReport.id.desc()).limit(200)).all()
-    return [helpdesk.as_dict(r) for r in rows]
+    amap = attachments.map_for([r.id for r in rows])
+    return [helpdesk.as_dict(r, amap.get(r.id, [])) for r in rows]
 
 
 @router.get("/reports")
 def all_reports(request: Request, status: str | None = None, db: Session = Depends(get_db), user=Depends(current_user)):
     """Central inbox: user problem reports across all hosts (filtered to the selected customer)."""
     from ..models import UserReport
-    from ..services import helpdesk
+    from ..services import attachments, helpdesk
     scope = tenancy.selection(request, user)
     q = (select(UserReport, Host).join(Host, Host.id == UserReport.host_id, isouter=True)
          .order_by(UserReport.id.desc()).limit(500))
     if status in ("open", "done"):
         q = q.where(UserReport.status == status)
+    rows = db.execute(q).all()
+    amap = attachments.map_for([r.id for r, _ in rows])
     out = []
-    for r, h in db.execute(q).all():
+    for r, h in rows:
         cust = h.customer_id if h else r.customer_id          # host-less tickets carry their own customer
         if not tenancy.visible(cust, scope):
             continue
-        d = helpdesk.as_dict(r)
+        d = helpdesk.as_dict(r, amap.get(r.id, []))
         d["host"] = h.name if h else None
         d["customer_id"] = cust
         out.append(d)
@@ -1303,6 +1307,50 @@ async def report_done(rid: int, data: ReportDoneIn, user=Depends(require("operat
         raise HTTPException(404, "Meldung nicht gefunden")
     audit(user, "user_report_done", f"#{rid}", data.note)
     return helpdesk.as_dict(r)
+
+
+def _report_visible_or_404(db: Session, rid: int, user):
+    """Load a report and enforce tenancy; 404 if missing or not visible to this user."""
+    from ..models import UserReport
+    r = db.get(UserReport, rid)
+    if not r:
+        raise HTTPException(404, "Ticket nicht gefunden")
+    cust = r.customer_id
+    if r.host_id:
+        h = db.get(Host, r.host_id)
+        cust = h.customer_id if h else cust
+    if not tenancy.visible(cust, tenancy.allowed(user)):
+        raise HTTPException(404, "Ticket nicht gefunden")
+    return r
+
+
+@router.post("/reports/{rid}/attachments")
+async def upload_report_attachment(rid: int, file: UploadFile = File(...),
+                                   db: Session = Depends(get_db), user=Depends(require("operator"))):
+    """Bild (Screenshot) an ein Ticket anhängen – aus der Web-UI beim/ nach dem Anlegen."""
+    from ..services import attachments
+    _report_visible_or_404(db, rid, user)
+    data = await file.read(attachments.MAX_BYTES + 1)
+    try:
+        a = attachments.save(rid, data, file.filename)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+    audit(user, "report_attachment_added", f"#{rid}", a["filename"])
+    return a
+
+
+@router.get("/reports/{rid}/attachments/{aid}")
+def get_report_attachment(rid: int, aid: int, db: Session = Depends(get_db), user=Depends(current_user)):
+    from ..models import ReportAttachment
+    from ..services import attachments
+    _report_visible_or_404(db, rid, user)
+    a = db.get(ReportAttachment, aid)
+    if not a or a.report_id != rid:
+        raise HTTPException(404, "Anhang nicht gefunden")
+    p = attachments.file_path(a)
+    if not p.exists():
+        raise HTTPException(404, "Datei nicht gefunden")
+    return FileResponse(p, media_type=a.content_type, filename=a.filename)
 
 
 @router.get("/help-settings")

@@ -83,27 +83,39 @@ def help_image(which: str, request: Request):
     return FileResponse(BRANDING_DIR / name)
 
 
-class HelpIn(BaseModel):
-    user: str | None = None
-    name: str | None = None
-    contact: str | None = None
-    scope: str = "user"
-    short: str
-    details: str | None = None
-    priority: str = "normal"
-
-
 @router.post("/help")
-async def help_report(data: HelpIn, request: Request):
-    """Problem report from the user (via the agent's outbox – the user never sees the agent token)."""
-    from ..services import helpdesk
+async def help_report(request: Request):
+    """Problem report from the user (via the agent's outbox – the user never sees the agent token).
+
+    Akzeptiert JSON (wie bisher) ODER multipart/form-data mit Teil ``data`` (JSON) und optionalem Bild ``image``
+    (Screenshot vom „Bildschirm aufnehmen"-Button im Hilfe-Formular)."""
+    from ..services import attachments, helpdesk
     host = _agent_host(request)
-    if not data.short.strip():
+    image, image_name = None, None
+    if request.headers.get("content-type", "").startswith("multipart/form-data"):
+        form = await request.form()
+        raw = form.get("data")
+        try:
+            data = json.loads(raw) if raw else {}
+        except (ValueError, TypeError):
+            raise HTTPException(400, "Ungültige Meldungsdaten")  # noqa: B904
+        up = form.get("image")
+        if up is not None and hasattr(up, "read"):
+            image = await up.read(attachments.MAX_BYTES + 1)
+            image_name = getattr(up, "filename", None)
+    else:
+        data = await request.json()
+    if not isinstance(data, dict) or not str(data.get("short") or "").strip():
         raise HTTPException(400, "Kurzbeschreibung fehlt")
     try:
-        r = await helpdesk.create(host.id, data.model_dump())
+        r = await helpdesk.create(host.id, data)
     except ValueError as e:
         raise HTTPException(429, str(e)) from e
+    if image:
+        try:
+            attachments.save(r.id, image, image_name)
+        except ValueError:
+            pass  # Screenshot ungültig/zu groß: Ticket trotzdem anlegen
     return {"ok": True, "ticket": r.id}
 
 

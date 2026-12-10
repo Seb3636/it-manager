@@ -1,7 +1,7 @@
 <script setup>
 // Central inbox for problems users reported via the "Hilfe" shortcut on their hosts (and tickets logged by hand).
-import { computed, onMounted, onUnmounted, ref } from 'vue'
-import { get, post } from '../api'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { get, post, upload } from '../api'
 import { can, customerName, on, store, toast } from '../store'
 import { ago, dt } from '../../src/utils'
 import Modal from '../components/Modal.vue'
@@ -19,6 +19,29 @@ const form = ref(null)
 const SCOPES = { user: 'Einzelner Benutzer', department: 'Abteilung', company: 'Ganzes Unternehmen' }
 const PRIOS = { high: 'Sehr wichtig', normal: 'Wichtig', low: 'Nicht wichtig' }
 function blankForm() { return { host_id: '', customer_id: store.customer || '', name: '', contact: '', scope: 'user', short: '', details: '', priority: 'normal' } }
+
+// --- screenshots to attach to the new ticket (local previews until the ticket exists) ---
+const shots = ref([])   // { file, url }
+function addFiles(list) {
+  for (const file of Array.from(list || [])) {
+    if (!file.type.startsWith('image/')) continue
+    if (shots.value.length >= 10) { toast('Höchstens 10 Bilder', 'error'); break }
+    shots.value.push({ file, url: URL.createObjectURL(file) })
+  }
+}
+function onPick(e) { addFiles(e.target.files); e.target.value = '' }
+function removeShot(i) { URL.revokeObjectURL(shots.value[i].url); shots.value.splice(i, 1) }
+function clearShots() { shots.value.forEach(s => URL.revokeObjectURL(s.url)); shots.value = [] }
+function onPaste(e) {
+  if (!form.value) return
+  const files = Array.from(e.clipboardData?.items || []).filter(i => i.type.startsWith('image/')).map(i => i.getAsFile()).filter(Boolean)
+  if (files.length) { e.preventDefault(); addFiles(files) }
+}
+watch(form, (f) => {
+  if (f) document.addEventListener('paste', onPaste)
+  else { document.removeEventListener('paste', onPaste); clearShots() }
+})
+
 async function openCreate() {
   if (!hosts.value.length) { try { hosts.value = await get('/hosts', { silent: true }) } catch {} }
   form.value = blankForm()
@@ -28,12 +51,16 @@ async function submitNew() {
   if (!f.short.trim()) return toast('Bitte eine Kurzbeschreibung eingeben', 'error')
   busy.value = true
   try {
-    await post('/reports', {
+    const created = await post('/reports', {
       ...f,
       host_id: f.host_id ? Number(f.host_id) : null,
       customer_id: !f.host_id && f.customer_id ? Number(f.customer_id) : null,
     })
-    toast('Ticket erstellt', 'success')
+    let failed = 0
+    for (const s of shots.value) {
+      try { await upload(`/reports/${created.id}/attachments`, s.file, { silent: true }) } catch { failed++ }
+    }
+    toast(failed ? `Ticket erstellt – ${failed} Bild(er) konnten nicht angehängt werden` : 'Ticket erstellt', failed ? 'error' : 'success')
     form.value = null
     await load()
   } catch {} finally { busy.value = false }
@@ -100,6 +127,7 @@ async function done(r) {
           </div>
         </div>
         <div class="rep-meta">
+          <span v-if="r.attachments && r.attachments.length" class="small muted nowrap" title="Screenshots angehängt">📎 {{ r.attachments.length }}</span>
           <span v-if="multiCustomer && r.customer_id" class="badge info nowrap">{{ customerName(r.customer_id) }}</span>
           <span class="badge" :class="PRIO[r.priority]">{{ r.priority_label }}</span>
           <span class="small muted nowrap" :title="dt(r.created)">{{ ago(r.created) }}</span>
@@ -108,6 +136,11 @@ async function done(r) {
       </div>
       <div v-if="open === r.id" class="rep-detail">
         <p style="white-space:pre-wrap;margin:2px 0 10px">{{ r.details || '(keine Details angegeben)' }}</p>
+        <div v-if="r.attachments && r.attachments.length" class="shots" @click.stop>
+          <a v-for="a in r.attachments" :key="a.id" :href="`/api/reports/${r.id}/attachments/${a.id}`" target="_blank" rel="noopener" :title="a.filename">
+            <img :src="`/api/reports/${r.id}/attachments/${a.id}`" alt="Screenshot" loading="lazy" />
+          </a>
+        </div>
         <p v-if="r.contact" class="small" style="margin:0 0 8px">Rückruf: <strong>{{ r.contact }}</strong></p>
         <p v-if="r.status === 'done'" class="small muted" style="margin:0">Erledigt {{ dt(r.done_at) }} von {{ r.done_by }}<template v-if="r.note"> – {{ r.note }}</template></p>
         <div v-else-if="can('operator')" class="row" style="gap:8px">
@@ -145,6 +178,20 @@ async function done(r) {
       <label class="field grow" style="min-width:160px"><span>Rückruf / Kontakt (optional)</span>
         <input v-model="form.contact" maxlength="128" placeholder="Telefon oder E-Mail" /></label>
     </div>
+    <div class="field">
+      <span>Screenshots (optional)</span>
+      <label class="shot-add">
+        <input type="file" accept="image/*" multiple hidden @change="onPick" />
+        <span class="btn sm ghost">Bild auswählen …</span>
+        <span class="muted small">oder mit Strg+V einfügen · PNG/JPEG, max. 10 Bilder</span>
+      </label>
+      <div v-if="shots.length" class="shots" style="margin-top:8px">
+        <div v-for="(s, i) in shots" :key="i" class="shot-prev">
+          <img :src="s.url" alt="Vorschau" />
+          <button type="button" class="shot-del" title="Entfernen" @click="removeShot(i)">×</button>
+        </div>
+      </div>
+    </div>
     <template #foot>
       <button class="btn ghost" @click="form = null">Abbrechen</button>
       <button class="btn primary" :disabled="busy || !form.short.trim()" @click="submitNew">
@@ -156,6 +203,13 @@ async function done(r) {
 
 <style scoped>
 .rep-detail { padding: 10px 12px 12px; margin: 2px 0 6px; background: var(--surface-2); border-radius: 11px; }
+.shots { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 10px; }
+.shots a, .shot-prev { display: block; position: relative; }
+.shots img { height: 96px; max-width: 220px; object-fit: cover; border-radius: 8px; border: 1px solid var(--border); background: var(--surface); }
+.shots a:hover img { border-color: var(--accent); }
+.shot-add { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; cursor: pointer; }
+.shot-del { position: absolute; top: -6px; right: -6px; width: 20px; height: 20px; border-radius: 50%; border: none;
+  background: var(--crit, #ef4444); color: #fff; font-size: 14px; line-height: 1; cursor: pointer; }
 .nowrap { white-space: nowrap; }
 .rep-row { flex-wrap: wrap; }
 .rep-meta { display: flex; align-items: center; gap: 8px; margin-left: auto; flex: none; }

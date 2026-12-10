@@ -139,8 +139,10 @@ async def resolve(report_id: int, user: str, note: str | None = None) -> UserRep
     return r
 
 
-def as_dict(r: UserReport) -> dict:
+def as_dict(r: UserReport, atts: list | None = None) -> dict:
+    from . import attachments
     return {"id": r.id, "host_id": r.host_id, "customer_id": r.customer_id, "source": r.source, "created": r.created, "reporter": r.reporter, "reporter_name": r.reporter_name,
             "contact": r.contact, "scope": r.scope, "scope_label": SCOPES.get(r.scope, r.scope), "short": r.short,
             "details": r.details, "priority": r.priority, "priority_label": PRIORITIES.get(r.priority, ("", r.priority))[1],
-            "status": r.status, "done_at": r.done_at, "done_by": r.done_by, "note": r.note, "event_id": r.event_id}
+            "status": r.status, "done_at": r.done_at, "done_by": r.done_by, "note": r.note, "event_id": r.event_id,
+            "attachments": atts if atts is not None else attachments.list_for(r.id)}

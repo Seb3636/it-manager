@@ -84,7 +84,7 @@ def build_itm_archive(dest: Path, include_metrics: bool) -> list[str]:
             import io
             tar.addfile(info, io.BytesIO(data))
             tar.add(db_copy, arcname="itm.db")
-            for sub in ("lego", "branding"):
+            for sub in ("lego", "branding", "attachments"):
                 if (DATA_DIR / sub).exists():
                     tar.add(DATA_DIR / sub, arcname=sub)
             if (DATA_DIR / ".secret_key").exists():

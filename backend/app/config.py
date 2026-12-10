@@ -19,7 +19,7 @@ def _apply_pending_restore():
         return
     keep = DATA_DIR / f"pre-restore-{datetime.now():%Y%m%d-%H%M%S}"
     keep.mkdir()
-    for name in ("itm.db", "itm.db-wal", "itm.db-shm", "lego", "branding", ".secret_key"):
+    for name in ("itm.db", "itm.db-wal", "itm.db-shm", "lego", "branding", "attachments", ".secret_key"):
         if (DATA_DIR / name).exists():
             shutil.move(str(DATA_DIR / name), keep / name)
     for p in pending.iterdir():
