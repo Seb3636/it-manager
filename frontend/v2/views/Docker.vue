@@ -1,11 +1,12 @@
 <script setup>
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { get, post, put } from '../api'
 import { can, on, toast } from '../store'
 import Modal from '../components/Modal.vue'
 import Terminal from '../components/Terminal.vue'
 
+const LOOSE = '__loose__'
 const route = useRoute()
 const router = useRouter()
 const data = ref([])          // [{host_id,name,status,transport,error,stacks:[...],loose:[...]}]
@@ -22,7 +23,7 @@ async function load(silent = false) {
 // live refresh when host snapshots change (throttled, don't disturb open editors)
 let last = 0
 function onHost() {
-  if (editor.value || newStack.value) return
+  if (editing.value || newStack.value) return
   const now = Date.now()
   if (now - last < 4000) return
   last = now
@@ -32,38 +33,45 @@ let off
 onMounted(() => { load(); off = on('host', onHost) })
 onUnmounted(() => { off && off(); clearTimeout(runTimer) })
 
-// ---- navigation: group list ↔ one host ----
-const selectedHid = computed(() => (route.params.hid ? Number(route.params.hid) : null))
-const selected = computed(() => data.value.find(h => h.host_id === selectedHid.value) || null)
-function openGroup(h) { q.value = ''; router.push(`/docker/${h.host_id}`) }
-function backToGroups() { q.value = ''; router.push('/docker') }
+// ---- navigation: stack list ↔ one stack ----
+const selHid = computed(() => (route.params.hid ? Number(route.params.hid) : null))
+const selProject = computed(() => route.params.project || null)
+const host = computed(() => data.value.find(h => h.host_id === selHid.value) || null)
+const isLoose = computed(() => selProject.value === LOOSE)
+const stack = computed(() => {
+  if (!host.value || !selProject.value) return null
+  if (isLoose.value) return { project: LOOSE, containers: host.value.loose }
+  return host.value.stacks.find(s => s.project === selProject.value) || null
+})
+function openStack(h, s) { q.value = ''; router.push(`/docker/${h.host_id}/${encodeURIComponent(s.project)}`) }
+function openLoose(h) { q.value = ''; router.push(`/docker/${h.host_id}/${LOOSE}`) }
+function backToList() { q.value = ''; router.push('/docker') }
 
-const cStats = h => {
-  let run = 0, tot = 0, bad = 0
-  const all = [...h.stacks.flatMap(s => s.containers), ...h.loose]
-  for (const c of all) { tot++; if (c.state === 'running') { run++; if (c.health === 'unhealthy') bad++ } }
-  return { run, tot, bad, stopped: tot - run }
+// flat list of all stacks (the "groups"), plus a loose-containers entry per host
+const cStat = list => {
+  let run = 0, bad = 0
+  for (const c of list) if (c.state === 'running') { run++; if (c.health === 'unhealthy') bad++ }
+  return { run, tot: list.length, bad }
 }
-const groups = computed(() => {
-  const t = q.value.toLowerCase().trim()
-  if (!t) return data.value
-  return data.value.filter(h => h.name.toLowerCase().includes(t)
-    || h.stacks.some(s => s.project.toLowerCase().includes(t)))
+const allStacks = computed(() => {
+  const out = []
+  for (const h of data.value) {
+    for (const s of h.stacks) out.push({ host: h, project: s.project, loose: false, containers: s.containers })
+    if (h.loose.length) out.push({ host: h, project: LOOSE, loose: true, containers: h.loose })
+  }
+  out.sort((a, b) => a.loose - b.loose || a.project.localeCompare(b.project) || a.host.name.localeCompare(b.host.name))
+  return out
 })
-const matchC = (c, t) => `${c.name} ${c.image}`.toLowerCase().includes(t)
-const hostStacks = computed(() => {
-  if (!selected.value) return []
+const shownStacks = computed(() => {
   const t = q.value.toLowerCase().trim()
-  if (!t) return selected.value.stacks
-  return selected.value.stacks.filter(s => s.project.toLowerCase().includes(t) || s.containers.some(c => matchC(c, t)))
+  if (!t) return allStacks.value
+  return allStacks.value.filter(s => (s.loose ? 'einzelne container ohne compose' : s.project).toLowerCase().includes(t)
+    || s.host.name.toLowerCase().includes(t)
+    || s.containers.some(c => `${c.name} ${c.image}`.toLowerCase().includes(t)))
 })
-const hostLoose = computed(() => {
-  if (!selected.value) return []
-  const t = q.value.toLowerCase().trim()
-  return t ? selected.value.loose.filter(c => matchC(c, t)) : selected.value.loose
-})
+const title = s => s.loose ? 'Einzelne Container' : s.project
 const cDot = c => c.state === 'running' ? (c.health === 'unhealthy' ? 'warn' : 'ok') : 'crit'
-const online = h => h.status === 'online'
+const online = h => h && h.status === 'online'
 
 // ---- container actions (reuse host endpoints) ----
 async function containerAction(h, c, action) {
@@ -123,28 +131,29 @@ async function stackLogs(h, project) {
   } catch { logsModal.value = null }
 }
 
-// ---- compose file editor ----
-const editor = ref(null)   // { hid, hname, project, file, workdir, content, orig, loading, saving }
-async function openEditor(h, project) {
-  editor.value = { hid: h.host_id, hname: h.name, project, loading: true, saving: false, content: '', orig: '', file: '', workdir: '' }
+// ---- inline compose editor (in the stack detail) ----
+const cedit = ref(null)   // { loading, saving, content, orig, file, workdir, error }
+const editing = computed(() => !!cedit.value && cedit.value.content !== cedit.value.orig)
+async function loadCompose() {
+  if (!host.value || !stack.value || isLoose.value) { cedit.value = null; return }
+  cedit.value = { loading: true, saving: false, content: '', orig: '', file: '', workdir: '', error: null }
   try {
-    const r = await get(`/docker/${h.host_id}/compose/${encodeURIComponent(project)}`)
-    editor.value = { ...editor.value, loading: false, content: r.content, orig: r.content, file: r.file, workdir: r.workdir }
-  } catch { editor.value = null }
+    const r = await get(`/docker/${host.value.host_id}/compose/${encodeURIComponent(stack.value.project)}`)
+    cedit.value = { loading: false, saving: false, content: r.content, orig: r.content, file: r.file, workdir: r.workdir, error: null }
+  } catch (e) { cedit.value = { loading: false, saving: false, content: '', orig: '', file: '', workdir: '', error: 'Compose-Datei nicht lesbar' } }
 }
-const editorDirty = computed(() => editor.value && editor.value.content !== editor.value.orig)
-async function saveEditor(deploy) {
-  const e = editor.value
-  if (!e) return
-  if (deploy && !confirm(`Stack „${e.project}“ speichern und mit „up -d“ neu ausrollen?`)) return
-  editor.value = { ...e, saving: true }
+watch([selHid, selProject, () => data.value.length], loadCompose, { immediate: true })
+async function saveCompose(deploy) {
+  const e = cedit.value
+  if (!e || e.loading) return
+  if (deploy && !confirm(`Stack „${stack.value.project}“ speichern und mit „up -d“ neu ausrollen?`)) return
+  cedit.value = { ...e, saving: true }
   try {
-    const r = await put(`/docker/${e.hid}/compose/${encodeURIComponent(e.project)}`, { content: e.content, deploy })
+    const r = await put(`/docker/${host.value.host_id}/compose/${encodeURIComponent(stack.value.project)}`, { content: e.content, deploy })
     toast(deploy ? 'Gespeichert, Ausrollen gestartet' : 'Compose-Datei gespeichert', 'success')
-    const proj = e.project, hname = e.hname
-    editor.value = null
-    if (deploy && r.run_id) { runModal.value = { id: r.run_id, title: `${proj} · up -d @ ${hname}`, loading: true, status: 'running', result: null }; pollRun(r.run_id) }
-  } catch { if (editor.value) editor.value = { ...editor.value, saving: false } }
+    cedit.value = { ...cedit.value, saving: false, orig: e.content }
+    if (deploy && r.run_id) { runModal.value = { id: r.run_id, title: `${stack.value.project} · up -d @ ${host.value.name}`, loading: true, status: 'running', result: null }; pollRun(r.run_id) }
+  } catch { if (cedit.value) cedit.value = { ...cedit.value, saving: false } }
 }
 
 // ---- container bash terminal ----
@@ -155,7 +164,7 @@ function openBash(h, c) { term.value = { hostId: h.host_id, hostName: h.name, co
 const TEMPLATE = 'services:\n  app:\n    image: nginx:alpine\n    restart: unless-stopped\n    ports:\n      - "8080:80"\n'
 const newStack = ref(null)   // { hid, dir, name, content, saving }
 function openNew() {
-  const h = selected.value || data.value[0]
+  const h = host.value || data.value[0]
   newStack.value = { hid: h ? h.host_id : null, dir: '/opt/stacks', name: '', content: TEMPLATE, saving: false }
 }
 async function createStack() {
@@ -165,132 +174,124 @@ async function createStack() {
   newStack.value = { ...n, saving: true }
   try {
     const r = await post(`/docker/${n.hid}/stacks`, { name: n.name, dir: n.dir, content: n.content })
-    const hname = (data.value.find(h => h.host_id === n.hid) || {}).name || ''
+    const h = data.value.find(x => x.host_id === n.hid)
     toast(`Stack „${n.name}“ angelegt`, 'success')
     newStack.value = null
-    if (r.run_id) { runModal.value = { id: r.run_id, title: `neuer Stack ${n.name} @ ${hname}`, loading: true, status: 'running', result: null }; pollRun(r.run_id) }
+    if (r.run_id) { runModal.value = { id: r.run_id, title: `neuer Stack ${n.name} @ ${h ? h.name : ''}`, loading: true, status: 'running', result: null }; pollRun(r.run_id) }
+    router.push(`/docker/${n.hid}/${encodeURIComponent(n.name)}`)
   } catch { if (newStack.value) newStack.value = { ...newStack.value, saving: false } }
 }
 </script>
 
 <template>
-  <!-- ========================= Gruppenliste (Docker-Hosts) ========================= -->
-  <template v-if="!selectedHid">
+  <!-- ========================= Stack-Liste (die „Gruppen") ========================= -->
+  <template v-if="!selProject">
     <div class="row wrap" style="margin-bottom:18px;align-items:center">
-      <div class="search"><input v-model="q" placeholder="Docker-Hosts durchsuchen …" /></div>
-      <span v-if="!loading" class="muted small">{{ data.length }} Gruppe{{ data.length === 1 ? '' : 'n' }}</span>
+      <div class="search"><input v-model="q" placeholder="Stacks durchsuchen …" /></div>
+      <span v-if="!loading" class="muted small">{{ allStacks.length }} Stack{{ allStacks.length === 1 ? '' : 's' }}</span>
       <div class="grow"></div>
       <button class="btn sm ghost" @click="load()">⟳ Aktualisieren</button>
       <button v-if="can('operator')" class="btn sm primary" @click="openNew">+ Neuer Stack</button>
     </div>
 
-    <div v-if="loading" class="grid cards"><div v-for="i in 4" :key="i" class="skeleton" style="height:120px"></div></div>
+    <div v-if="loading" class="grid cards"><div v-for="i in 6" :key="i" class="skeleton" style="height:96px"></div></div>
 
-    <div v-else-if="!data.length" class="empty">
-      <p>Keine Docker-Hosts gefunden.</p>
+    <div v-else-if="!allStacks.length" class="empty">
+      <p>Keine Docker-Stacks gefunden.</p>
       <p class="muted small">Es werden Hosts mit laufendem Docker-Daemon und installiertem IT-Manager-Agenten angezeigt.</p>
     </div>
 
     <div v-else class="grid cards">
-      <div v-for="h in groups" :key="h.host_id" class="card group-card" @click="openGroup(h)">
+      <div v-for="s in shownStacks" :key="s.host.host_id + '/' + s.project" class="card group-card"
+           @click="s.loose ? openLoose(s.host) : openStack(s.host, s)">
         <div class="g-head">
-          <span class="dot" :class="online(h) ? 'ok' : h.status === 'offline' ? 'crit' : 'warn'"></span>
-          <span class="g-name ellipsis">🐳 {{ h.name }}</span>
+          <span class="g-ico">{{ s.loose ? '▤' : '⬡' }}</span>
+          <span class="g-name ellipsis">{{ title(s) }}</span>
           <span class="chev">›</span>
         </div>
-        <div class="row wrap" style="gap:6px;margin-top:10px">
-          <span class="badge">{{ h.stacks.length }} Stack{{ h.stacks.length === 1 ? '' : 's' }}</span>
-          <span class="badge" :class="cStats(h).bad ? 'warn' : cStats(h).run === cStats(h).tot ? 'ok' : ''">
-            {{ cStats(h).run }}/{{ cStats(h).tot }} Container
+        <div class="meta muted ellipsis" style="margin:2px 0 10px">🐳 {{ s.host.name }}</div>
+        <div class="row wrap" style="gap:6px">
+          <span class="badge" :class="cStat(s.containers).bad ? 'warn' : cStat(s.containers).run === cStat(s.containers).tot ? 'ok' : ''">
+            {{ cStat(s.containers).run }}/{{ cStat(s.containers).tot }} Container
           </span>
-          <span v-if="cStats(h).bad" class="badge warn">{{ cStats(h).bad }} ungesund</span>
-          <span v-if="!online(h)" class="badge crit">offline</span>
-          <span v-if="h.error" class="badge crit" :title="h.error">Docker-Fehler</span>
+          <span v-if="cStat(s.containers).bad" class="badge warn">{{ cStat(s.containers).bad }} ungesund</span>
+          <span v-if="!online(s.host)" class="badge crit">Host offline</span>
         </div>
-        <div class="meta muted" style="margin-top:8px">{{ h.transport === 'agent' ? 'Agent' : 'SSH' }}</div>
       </div>
     </div>
   </template>
 
-  <!-- ========================= eine Gruppe: Stacks eines Hosts ========================= -->
-  <template v-else-if="selected">
+  <!-- ========================= ein Stack: Container + Compose ========================= -->
+  <template v-else-if="host && stack">
     <div class="row wrap" style="margin-bottom:16px;align-items:center;gap:10px">
-      <button class="btn sm ghost" @click="backToGroups">‹ Gruppen</button>
-      <span class="dot" :class="online(selected) ? 'ok' : selected.status === 'offline' ? 'crit' : 'warn'"></span>
-      <router-link :to="`/hosts/${selected.host_id}`" class="h-name ellipsis">🐳 {{ selected.name }}</router-link>
-      <span class="muted small nowrap">{{ selected.stacks.length }} Stacks · {{ selected.transport === 'agent' ? 'Agent' : 'SSH' }}</span>
-      <span v-if="selected.error" class="badge crit" :title="selected.error">Docker-Fehler</span>
+      <button class="btn sm ghost" @click="backToList">‹ Stacks</button>
+      <span class="s-ico">{{ isLoose ? '▤' : '⬡' }}</span>
+      <strong class="s-name ellipsis">{{ isLoose ? 'Einzelne Container' : stack.project }}</strong>
+      <router-link :to="`/hosts/${host.host_id}`" class="muted small nowrap">🐳 {{ host.name }}</router-link>
+      <span v-if="!online(host)" class="badge crit">Host offline</span>
       <div class="grow"></div>
-      <div class="search" style="max-width:260px"><input v-model="q" placeholder="Stacks & Container …" /></div>
-      <button class="btn sm ghost" @click="load()">⟳</button>
-      <button v-if="can('operator')" class="btn sm primary" @click="openNew">+ Neuer Stack</button>
+      <div v-if="!isLoose && can('operator') && online(host)" class="row nowrap wrap" style="gap:4px">
+        <button class="btn sm ghost" :disabled="busy['p:'+host.host_id+':'+stack.project]" @click="composeAction(host, stack.project, 'restart')">Neustart</button>
+        <button class="btn sm ghost" :disabled="busy['p:'+host.host_id+':'+stack.project]" @click="composeAction(host, stack.project, 'pull')">Pull</button>
+        <button class="btn sm ghost" :disabled="busy['p:'+host.host_id+':'+stack.project]" @click="composeAction(host, stack.project, 'up')">Up</button>
+        <button class="btn sm ghost danger" :disabled="busy['p:'+host.host_id+':'+stack.project]" @click="composeAction(host, stack.project, 'down')">Down</button>
+        <button class="btn sm ghost" @click="stackLogs(host, stack.project)">▤ Stack-Logs</button>
+      </div>
     </div>
 
-    <div v-if="!selected.stacks.length && !selected.loose.length" class="empty"><p>Keine Container auf diesem Host.</p></div>
-
-    <div class="masonry">
-      <!-- one card per compose stack -->
-      <div v-for="s in hostStacks" :key="s.project" class="card">
-        <div class="cmp-head">
-          <span class="cmp-name ellipsis">⬡ {{ s.project }}</span>
-          <div v-if="can('operator') && online(selected)" class="row nowrap" style="gap:4px">
-            <button class="icon-btn sm" title="Compose bearbeiten" :disabled="busy['p:'+selected.host_id+':'+s.project]" @click="openEditor(selected, s.project)">✎</button>
-            <button class="icon-btn sm" title="Stack-Logs" @click="stackLogs(selected, s.project)">▤</button>
-            <button class="btn sm ghost" :disabled="busy['p:'+selected.host_id+':'+s.project]" @click="composeAction(selected, s.project, 'restart')">Neustart</button>
-            <button class="btn sm ghost" :disabled="busy['p:'+selected.host_id+':'+s.project]" @click="composeAction(selected, s.project, 'pull')">Pull</button>
-            <button class="btn sm ghost" :disabled="busy['p:'+selected.host_id+':'+s.project]" @click="composeAction(selected, s.project, 'up')">Up</button>
-            <button class="btn sm ghost danger" :disabled="busy['p:'+selected.host_id+':'+s.project]" @click="composeAction(selected, s.project, 'down')">Down</button>
-          </div>
-        </div>
+    <div class="stack-grid">
+      <!-- containers -->
+      <div class="card">
+        <h3 style="margin:0 0 10px;font-size:15px">Container ({{ stack.containers.length }})</h3>
+        <div v-if="!stack.containers.length" class="muted small">Keine Container.</div>
         <div class="list">
-          <div v-for="c in s.containers" :key="c.id || c.name" class="list-row" style="padding:8px 2px">
+          <div v-for="c in stack.containers" :key="c.id || c.name" class="list-row" style="padding:9px 2px">
             <span class="dot" :class="cDot(c)"></span>
             <div class="grow" style="min-width:0">
               <div class="ellipsis">{{ c.name }}</div>
               <div class="meta muted ellipsis mono">{{ c.image }}</div>
+              <div class="meta muted ellipsis">{{ c.status }}</div>
             </div>
-            <div v-if="can('operator') && online(selected)" class="row nowrap" style="gap:3px">
-              <button v-if="c.state !== 'running'" class="icon-btn sm" title="Starten" :disabled="busy['c:'+selected.host_id+':'+c.name]" @click="containerAction(selected, c, 'start')">▶</button>
-              <button v-if="c.state === 'running'" class="icon-btn sm" title="Neu starten" :disabled="busy['c:'+selected.host_id+':'+c.name]" @click="containerAction(selected, c, 'restart')">⟳</button>
-              <button v-if="c.state === 'running'" class="icon-btn sm" title="Stoppen" :disabled="busy['c:'+selected.host_id+':'+c.name]" @click="containerAction(selected, c, 'stop')">■</button>
-              <button v-if="c.state === 'running'" class="icon-btn sm" title="Bash im Container" @click="openBash(selected, c)">▸_</button>
-              <button class="icon-btn sm" title="Logs" @click="containerLogs(selected, c)">▤</button>
+            <div v-if="can('operator') && online(host)" class="row nowrap" style="gap:3px">
+              <button v-if="c.state !== 'running'" class="icon-btn sm" title="Starten" :disabled="busy['c:'+host.host_id+':'+c.name]" @click="containerAction(host, c, 'start')">▶</button>
+              <button v-if="c.state === 'running'" class="icon-btn sm" title="Neu starten" :disabled="busy['c:'+host.host_id+':'+c.name]" @click="containerAction(host, c, 'restart')">⟳</button>
+              <button v-if="c.state === 'running'" class="icon-btn sm" title="Stoppen" :disabled="busy['c:'+host.host_id+':'+c.name]" @click="containerAction(host, c, 'stop')">■</button>
+              <button v-if="c.state === 'running'" class="icon-btn sm" title="Bash im Container" @click="openBash(host, c)">▸_</button>
+              <button class="icon-btn sm" title="Logs" @click="containerLogs(host, c)">▤</button>
             </div>
             <span v-else class="muted small nowrap">{{ c.state }}</span>
           </div>
         </div>
       </div>
 
-      <!-- loose containers (no compose project) -->
-      <div v-if="hostLoose.length" class="card">
-        <div class="cmp-head"><span class="cmp-name ellipsis muted">— ohne Compose —</span></div>
-        <div class="list">
-          <div v-for="c in hostLoose" :key="c.id || c.name" class="list-row" style="padding:8px 2px">
-            <span class="dot" :class="cDot(c)"></span>
-            <div class="grow" style="min-width:0">
-              <div class="ellipsis">{{ c.name }}</div>
-              <div class="meta muted ellipsis mono">{{ c.image }}</div>
-            </div>
-            <div v-if="can('operator') && online(selected)" class="row nowrap" style="gap:3px">
-              <button v-if="c.state !== 'running'" class="icon-btn sm" title="Starten" :disabled="busy['c:'+selected.host_id+':'+c.name]" @click="containerAction(selected, c, 'start')">▶</button>
-              <button v-if="c.state === 'running'" class="icon-btn sm" title="Neu starten" :disabled="busy['c:'+selected.host_id+':'+c.name]" @click="containerAction(selected, c, 'restart')">⟳</button>
-              <button v-if="c.state === 'running'" class="icon-btn sm" title="Stoppen" :disabled="busy['c:'+selected.host_id+':'+c.name]" @click="containerAction(selected, c, 'stop')">■</button>
-              <button v-if="c.state === 'running'" class="icon-btn sm" title="Bash im Container" @click="openBash(selected, c)">▸_</button>
-              <button class="icon-btn sm" title="Logs" @click="containerLogs(selected, c)">▤</button>
-            </div>
-            <span v-else class="muted small nowrap">{{ c.state }}</span>
-          </div>
+      <!-- compose editor (not for the loose-container group) -->
+      <div v-if="!isLoose" class="card">
+        <div class="row" style="margin:0 0 10px;align-items:center;gap:8px">
+          <h3 style="margin:0;font-size:15px">Compose</h3>
+          <span v-if="cedit && cedit.file" class="meta muted mono ellipsis grow" :title="cedit.file">{{ cedit.file }}</span>
         </div>
+        <div v-if="!cedit || cedit.loading" class="row" style="justify-content:center;padding:30px"><span class="spin"></span></div>
+        <div v-else-if="cedit.error" class="muted small">{{ cedit.error }}</div>
+        <template v-else>
+          <textarea v-model="cedit.content" class="code-block editor" spellcheck="false" wrap="off" :readonly="!can('operator')"></textarea>
+          <div v-if="can('operator')" class="row" style="margin-top:10px;gap:8px;align-items:center">
+            <span class="muted small grow">Vor dem Überschreiben wird eine Sicherung angelegt.</span>
+            <button class="btn sm" :disabled="cedit.saving || !editing" @click="saveCompose(false)">Speichern</button>
+            <button class="btn sm primary" :disabled="cedit.saving || !online(host)" @click="saveCompose(true)">
+              <span v-if="cedit.saving" class="spin"></span> Speichern & Ausrollen
+            </button>
+          </div>
+        </template>
       </div>
     </div>
   </template>
 
-  <!-- Host (noch) nicht geladen oder ohne Docker -->
+  <!-- Stack (noch) nicht geladen oder nicht gefunden -->
   <template v-else>
     <div v-if="loading" class="row" style="justify-content:center;padding:40px"><span class="spin"></span></div>
     <div v-else class="empty">
-      <p>Dieser Host hat keine Docker-Daten (mehr).</p>
-      <button class="btn sm ghost" @click="backToGroups">‹ Zur Gruppenübersicht</button>
+      <p>Dieser Stack wurde nicht gefunden (evtl. entfernt oder Host offline).</p>
+      <button class="btn sm ghost" @click="backToList">‹ Zur Stack-Übersicht</button>
     </div>
   </template>
 
@@ -310,23 +311,6 @@ async function createStack() {
   <Modal v-if="logsModal" :title="logsModal.title" size="wide" @close="logsModal = null">
     <div v-if="logsModal.loading" class="row" style="justify-content:center;padding:34px"><span class="spin"></span></div>
     <pre v-else class="code-block" style="max-height:62vh;white-space:pre-wrap">{{ logsModal.text }}</pre>
-  </Modal>
-
-  <Modal v-if="editor" :title="`Compose · ${editor.project} @ ${editor.hname}`" size="full" @close="editor = null">
-    <div v-if="editor.loading" class="row" style="justify-content:center;padding:40px"><span class="spin"></span></div>
-    <template v-else>
-      <div class="meta muted mono ellipsis" style="margin-bottom:8px" :title="editor.file">{{ editor.file }}</div>
-      <textarea v-model="editor.content" class="code-block editor" spellcheck="false" wrap="off"></textarea>
-      <p class="muted small" style="margin-top:8px">Vor dem Überschreiben wird eine Sicherung (<span class="mono">.itm-bak-…</span>) angelegt. Secrets im Compose nur, wenn unvermeidbar.</p>
-    </template>
-    <template #foot>
-      <button class="btn ghost" @click="editor = null">Abbrechen</button>
-      <div class="grow"></div>
-      <button class="btn" :disabled="editor.saving || editor.loading || !editorDirty" @click="saveEditor(false)">Speichern</button>
-      <button class="btn primary" :disabled="editor.saving || editor.loading" @click="saveEditor(true)">
-        <span v-if="editor.saving" class="spin"></span> Speichern & Ausrollen
-      </button>
-    </template>
   </Modal>
 
   <Modal v-if="newStack" title="Neuer Stack" size="full" @close="newStack = null">
@@ -360,15 +344,15 @@ async function createStack() {
 <style scoped>
 .group-card { cursor: pointer; transition: border-color .12s, transform .12s; }
 .group-card:hover { border-color: var(--accent); transform: translateY(-1px); }
-.g-head { display: flex; align-items: center; gap: 10px; }
+.g-head { display: flex; align-items: center; gap: 9px; }
+.g-ico { font-size: 15px; color: var(--accent); }
 .g-name { font-size: 15px; font-weight: 600; color: var(--text); flex: 1; min-width: 0; }
 .chev { color: var(--muted); font-size: 20px; line-height: 1; }
-.h-name { font-size: 16px; font-weight: 600; color: var(--text); text-decoration: none; }
-.h-name:hover { text-decoration: underline; }
-.masonry { display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: 14px; align-items: start; }
-.cmp-head { display: flex; align-items: center; gap: 8px; margin: 0 2px 8px; }
-.cmp-name { font-size: 14px; color: var(--text); flex: 1; min-width: 0; }
+.s-ico { font-size: 16px; color: var(--accent); }
+.s-name { font-size: 17px; }
+.stack-grid { display: grid; grid-template-columns: minmax(320px, 1fr) minmax(360px, 1.4fr); gap: 16px; align-items: start; }
+@media (max-width: 900px) { .stack-grid { grid-template-columns: 1fr; } }
 .btn.danger, .btn.ghost.danger { color: var(--crit, #e5484d); }
-.editor { width: 100%; min-height: 48vh; max-height: 62vh; resize: vertical; white-space: pre;
+.editor { width: 100%; min-height: 46vh; max-height: 64vh; resize: vertical; white-space: pre;
   overflow: auto; tab-size: 2; line-height: 1.5; }
 </style>
