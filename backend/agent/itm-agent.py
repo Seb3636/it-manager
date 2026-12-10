@@ -15,10 +15,11 @@ import subprocess
 import threading
 import sys
 import time
+import uuid
 import http.client
 import urllib.request
 
-VERSION = "1.13.1"
+VERSION = "1.14.0"
 IDLE_TIMEOUT = 50  # seconds without any frame from the server -> reconnect
 REAL_FS = {"ext2", "ext3", "ext4", "xfs", "btrfs", "zfs", "vfat", "f2fs", "reiserfs", "jfs", "ntfs", "ntfs3", "exfat", "nfs", "nfs4", "cifs", "fuse.mergerfs"}
 SKIP_NET = ("lo", "veth", "docker", "br-", "virbr", "vnet", "tap", "fwpr", "fwln", "fwbr", "cali", "flannel", "cni")
@@ -1368,6 +1369,9 @@ class Channel(threading.Thread):
                             self.triggers.refresh()
                     elif m.get("t") == "notice":
                         notice_show(self, m)
+                    elif m.get("t") == "help_config":
+                        with _help_lock:
+                            _help_cfg[0] = {k: v for k, v in m.items() if k != "t"}
                     elif m.get("t") in ("event_ack", "keepalive"):
                         pass
                     else:
@@ -1652,6 +1656,563 @@ class TriggerManager(threading.Thread):
             w.start()
 
 
+
+# ------------------------------------------------------------------ "Problem melden" (GUI-Formular, wie Windows)
+# Das Formular laeuft als angemeldeter Desktop-Benutzer (gestartet ueber einen Launcher) und legt JSON/PNG in die
+# Outbox; der Agent (root) leitet es mit dem Agent-Token an /api/agent/help weiter – der Benutzer sieht das Token nie.
+HELP_DIR = "/var/lib/itm-agent/help"
+HELP_OUTBOX = HELP_DIR + "/outbox"
+_help_cfg = [None]
+_help_lock = threading.Lock()
+_help_tried = {}
+_desk_cache = {}
+
+HELP_FORM_PY = r'''#!/usr/bin/env python3
+# IT-Manager – "Problem melden". Laeuft als angemeldeter Desktop-Benutzer. Legt die Meldung (und optional einen
+# Screenshot) in die Outbox; der Agent leitet sie weiter. Bevorzugt Tkinter, faellt sonst auf zenity zurueck.
+import json, os, sys, time, uuid, subprocess, shutil, tempfile
+try:
+    import pwd
+except Exception:
+    pwd = None
+
+DIR = os.path.dirname(os.path.abspath(__file__))
+OUT = os.path.join(DIR, "outbox")
+CFG = {"company": "IT-Support", "name": "Hilfe"}
+try:
+    with open(os.path.join(DIR, "help.json")) as _f:
+        CFG.update(json.load(_f) or {})
+except Exception:
+    pass
+COMPANY = CFG.get("company") or "IT-Support"
+
+def fullname():
+    try:
+        g = pwd.getpwuid(os.getuid()).pw_gecos.split(",")[0].strip()
+        if g:
+            return g
+    except Exception:
+        pass
+    return os.environ.get("USER") or ""
+
+SHOT = {"path": None}
+
+def grab():
+    fd, path = tempfile.mkstemp(prefix="itm-shot-", suffix=".png"); os.close(fd)
+    for t in (["gnome-screenshot", "-f", path], ["spectacle", "-b", "-n", "-f", "-o", path],
+              ["scrot", "-o", path], ["grim", path], ["import", "-window", "root", path]):
+        if not shutil.which(t[0]):
+            continue
+        try:
+            subprocess.run(t, timeout=30, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            if os.path.exists(path) and os.path.getsize(path) > 0:
+                return path
+        except Exception:
+            pass
+    try:
+        os.unlink(path)
+    except OSError:
+        pass
+    return None
+
+def store(data, shot_path):
+    rid = str(uuid.uuid4())
+    os.makedirs(OUT, exist_ok=True)
+    if shot_path and os.path.exists(shot_path):
+        shutil.copyfile(shot_path, os.path.join(OUT, rid + ".png"))
+    tmp = os.path.join(OUT, rid + ".tmp")
+    with open(tmp, "w") as f:
+        json.dump(data, f)
+    os.replace(tmp, os.path.join(OUT, rid + ".json"))  # die JSON ist der Ausloeser – zuletzt schreiben
+    return rid
+
+def tk_form():
+    import tkinter as tk
+    from tkinter import ttk, messagebox
+    root = tk.Tk()
+    root.title(COMPANY + " - Problem melden")
+    try:
+        root.attributes("-topmost", True)
+    except Exception:
+        pass
+    frm = ttk.Frame(root, padding=14); frm.pack(fill="both", expand=True)
+    frm.columnconfigure(0, weight=1)
+    st = {"row": 0}
+    def put(w, **kw):
+        w.grid(column=0, row=st["row"], sticky="we", **kw); st["row"] += 1; return w
+    put(ttk.Label(frm, text="Beschreiben Sie Ihr Problem - die Meldung geht direkt an " + COMPANY + ".", wraplength=470), pady=(0, 8))
+    def entry(label, val=""):
+        put(ttk.Label(frm, text=label))
+        e = put(ttk.Entry(frm, width=58), pady=(0, 6)); e.insert(0, val); return e
+    e_name = entry("Ihr Name", fullname())
+    e_contact = entry("Rueckruf unter (Telefon oder E-Mail, optional)")
+    put(ttk.Label(frm, text="Wer hat das Problem?"))
+    scope_var = tk.StringVar(value="user")
+    sf = put(ttk.Frame(frm), pady=(0, 6))
+    for v, l in (("user", "Nur ich"), ("department", "Meine Abteilung"), ("company", "Das ganze Unternehmen")):
+        ttk.Radiobutton(sf, text=l, value=v, variable=scope_var).pack(side="left", padx=(0, 10))
+    e_short = entry("Kurzbeschreibung")
+    put(ttk.Label(frm, text="Details"))
+    txt = put(tk.Text(frm, width=58, height=6), pady=(0, 6))
+    put(ttk.Label(frm, text="Wichtigkeit"))
+    prio_var = tk.StringVar(value="normal")
+    pf = put(ttk.Frame(frm), pady=(0, 6))
+    for v, l in (("high", "Sehr wichtig"), ("normal", "Wichtig"), ("low", "Nicht wichtig")):
+        ttk.Radiobutton(pf, text=l, value=v, variable=prio_var).pack(side="left", padx=(0, 10))
+    put(ttk.Label(frm, text="Screenshot (optional)"))
+    shotf = put(ttk.Frame(frm), pady=(0, 2))
+    img_lbl = put(ttk.Label(frm), pady=(0, 6))
+    def do_shot():
+        root.withdraw(); root.update(); time.sleep(0.4)
+        p = grab()
+        try:
+            root.deiconify(); root.lift()
+        except Exception:
+            pass
+        if not p:
+            messagebox.showinfo("Problem melden", "Es wurde kein Screenshot-Werkzeug gefunden oder die Aufnahme ist fehlgeschlagen.\n(gnome-screenshot, spectacle, scrot, grim oder ImageMagick 'import')")
+            return
+        SHOT["path"] = p
+        try:
+            im = tk.PhotoImage(file=p)
+            fac = max(1, -(-im.width() // 280))
+            prev = im.subsample(fac, fac)
+            img_lbl.configure(image=prev); img_lbl.image = prev
+        except Exception:
+            img_lbl.configure(text="(Screenshot angehaengt)")
+        del_btn.state(["!disabled"])
+    def del_shot():
+        if SHOT["path"]:
+            try:
+                os.unlink(SHOT["path"])
+            except OSError:
+                pass
+        SHOT["path"] = None
+        img_lbl.configure(image=""); img_lbl.image = None; img_lbl.configure(text="")
+        del_btn.state(["disabled"])
+    ttk.Button(shotf, text="Bildschirm aufnehmen", command=do_shot).pack(side="left")
+    del_btn = ttk.Button(shotf, text="Entfernen", command=del_shot); del_btn.pack(side="left", padx=(8, 0)); del_btn.state(["disabled"])
+    btnf = put(ttk.Frame(frm), pady=(8, 0))
+    def confirm(rid):
+        for w in list(frm.winfo_children()):
+            w.destroy()
+        lbl = ttk.Label(frm, text="Vielen Dank! Ihre Meldung wird gesendet ...", wraplength=390)
+        lbl.grid(column=0, row=0, padx=10, pady=16)
+        ttk.Button(frm, text="OK", command=root.destroy).grid(column=0, row=1, pady=(0, 10))
+        ok = os.path.join(OUT, rid + ".ok"); err = os.path.join(OUT, rid + ".err")
+        n = {"i": 0}
+        def poll():
+            n["i"] += 1
+            if os.path.exists(ok):
+                try:
+                    num = open(ok).read().strip()
+                except Exception:
+                    num = ""
+                lbl.configure(text="Vielen Dank! Ihre Meldung ist eingegangen (Nr. " + num + ").\nWir kuemmern uns darum.")
+                return
+            if os.path.exists(err):
+                try:
+                    msg = open(err, encoding="utf-8").read().strip()
+                except Exception:
+                    msg = "abgelehnt"
+                lbl.configure(text="Die Meldung wurde abgelehnt: " + msg)
+                return
+            if n["i"] >= 60:
+                lbl.configure(text="Vielen Dank! Ihre Meldung wurde gespeichert und wird gesendet, sobald eine Verbindung besteht.")
+                return
+            root.after(500, poll)
+        root.after(500, poll)
+    def submit():
+        short = e_short.get().strip()
+        if not short:
+            messagebox.showwarning("Problem melden", "Bitte geben Sie eine Kurzbeschreibung ein."); e_short.focus(); return
+        data = {"name": e_name.get().strip(), "contact": e_contact.get().strip(), "scope": scope_var.get(),
+                "short": short, "details": txt.get("1.0", "end").strip(), "priority": prio_var.get(),
+                "computer": os.uname().nodename}
+        try:
+            rid = store(data, SHOT["path"])
+        except Exception as ex:
+            messagebox.showerror("Problem melden", "Die Meldung konnte nicht gespeichert werden:\n" + str(ex)); return
+        confirm(rid)
+    ttk.Button(btnf, text="Senden", command=submit).pack(side="right")
+    ttk.Button(btnf, text="Abbrechen", command=root.destroy).pack(side="right", padx=(0, 8))
+    root.mainloop()
+
+def zenity_form():
+    z = shutil.which("zenity")
+    if not z:
+        sys.stderr.write("weder tkinter noch zenity vorhanden\n"); return
+    SEP = "\x1f"
+    r = subprocess.run([z, "--forms", "--title", COMPANY + " - Problem melden",
+                        "--text", "Problem an " + COMPANY + " melden",
+                        "--add-entry", "Ihr Name", "--add-entry", "Rueckruf (Tel./E-Mail, optional)",
+                        "--add-entry", "Kurzbeschreibung", "--add-entry", "Details",
+                        "--add-combo", "Wichtigkeit", "--combo-values", "Wichtig|Sehr wichtig|Nicht wichtig",
+                        "--separator", SEP], capture_output=True, text=True)
+    if r.returncode != 0:
+        return
+    vals = (r.stdout.rstrip("\n").split(SEP) + [""] * 5)[:5]
+    name, contact, short, details, prio = vals
+    if not short.strip():
+        subprocess.run([z, "--error", "--text", "Kurzbeschreibung fehlt."]); return
+    pmap = {"Sehr wichtig": "high", "Wichtig": "normal", "Nicht wichtig": "low"}
+    data = {"name": name.strip(), "contact": contact.strip(), "scope": "user", "short": short.strip(),
+            "details": details.strip(), "priority": pmap.get(prio, "normal"), "computer": os.uname().nodename}
+    shot = None
+    if subprocess.run([z, "--question", "--text", "Soll ein Screenshot des Bildschirms angehaengt werden?"]).returncode == 0:
+        shot = grab()
+    try:
+        store(data, shot)
+    except Exception as ex:
+        subprocess.run([z, "--error", "--text", "Konnte nicht gespeichert werden: " + str(ex)]); return
+    subprocess.run([z, "--info", "--text", "Vielen Dank! Ihre Meldung wurde gesendet."])
+
+try:
+    import tkinter as _tkcheck  # noqa: F401
+    _HAVE_TK = True
+except Exception:
+    _HAVE_TK = False
+
+if __name__ == "__main__":
+    try:
+        if _HAVE_TK:
+            tk_form()
+        else:
+            zenity_form()
+    except Exception as e:
+        sys.stderr.write("help form: %s\n" % e)
+'''
+
+
+def _run_as_user(user, uid, args, timeout=20):
+    env = ["XDG_RUNTIME_DIR=/run/user/%s" % uid, "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/%s/bus" % uid]
+    return subprocess.run(["sudo", "-u", user, "env"] + env + list(args), capture_output=True, text=True, timeout=timeout)
+
+
+def _have_tkinter():
+    py = shutil.which("python3") or sys.executable
+    try:
+        return subprocess.run([py, "-c", "import tkinter"], stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL, timeout=15).returncode == 0
+    except Exception:
+        return False
+
+
+def _install_tk():
+    env = dict(os.environ, DEBIAN_FRONTEND="noninteractive", NEEDRESTART_SUSPEND="1", NEEDRESTART_MODE="a")
+    cmds = []
+    if shutil.which("apt-get"):
+        cmds = [["apt-get", "install", "-y", "-q", "python3-tk"]]
+    elif shutil.which("dnf"):
+        cmds = [["dnf", "-y", "-q", "install", "python3-tkinter"]]
+    elif shutil.which("apk"):
+        cmds = [["apk", "add", "-q", "python3-tkinter"]]
+    elif shutil.which("zypper"):
+        cmds = [["zypper", "--non-interactive", "install", "python3-tk"]]
+    elif shutil.which("pacman"):
+        cmds = [["pacman", "-S", "--noconfirm", "tk"]]
+    for c in cmds:
+        try:
+            subprocess.run(c, env=env, timeout=600, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except Exception as e:
+            sys.stderr.write("python3-tk Installation: %s\n" % e)
+
+
+def help_write_files(agent_cfg, hc):
+    os.makedirs(HELP_OUTBOX, exist_ok=True)
+    try:
+        os.chmod(HELP_DIR, 0o755)
+        os.chmod(HELP_OUTBOX, 0o1733)  # sticky: jeder darf anlegen, aber nicht fremde Dateien sehen/loeschen
+    except OSError:
+        pass
+    with open(os.path.join(HELP_DIR, "help.py"), "w") as f:
+        f.write(HELP_FORM_PY)
+    os.chmod(os.path.join(HELP_DIR, "help.py"), 0o755)
+    with open(os.path.join(HELP_DIR, "help.json"), "w") as f:
+        json.dump({"company": hc.get("company") or "IT-Support", "name": hc.get("name") or "Hilfe"}, f)
+    for which in ("logo", "icon"):
+        if not hc.get(which):
+            p = os.path.join(HELP_DIR, which + ".png")
+            if os.path.exists(p):
+                _safe_unlink(p)
+            continue
+        try:
+            st, data = https(agent_cfg, "GET", "/api/agent/help-image/" + which,
+                             headers={"Authorization": "Bearer " + agent_cfg["token"]}, timeout=30)
+            if st == 200 and data:
+                with open(os.path.join(HELP_DIR, which + ".png"), "wb") as f:
+                    f.write(data)
+        except Exception:
+            pass
+
+
+def _desktop_entry(hc):
+    name = hc.get("name") or "Hilfe"
+    company = hc.get("company") or "IT-Support"
+    icon = os.path.join(HELP_DIR, "icon.png")
+    if not os.path.exists(icon):
+        icon = "help-browser"
+    py = shutil.which("python3") or "/usr/bin/python3"
+    return ("[Desktop Entry]\n"
+            "Type=Application\n"
+            "Version=1.0\n"
+            "Name=" + name + "\n"
+            "Comment=Problem an " + company + " melden\n"
+            "Exec=" + py + " " + os.path.join(HELP_DIR, "help.py") + "\n"
+            "Icon=" + icon + "\n"
+            "Terminal=false\n"
+            "Categories=Utility;\n")
+
+
+def _file_has(path, content):
+    try:
+        with open(path) as f:
+            return f.read() == content
+    except OSError:
+        return False
+
+
+def _write_user_file(directory, name, content, pw, executable=False):
+    os.makedirs(directory, exist_ok=True)
+    path = os.path.join(directory, name)
+    with open(path, "w") as f:
+        f.write(content)
+    os.chmod(path, 0o755 if executable else 0o644)
+    try:
+        os.chown(path, pw.pw_uid, pw.pw_gid)
+    except OSError:
+        pass
+    return path
+
+
+def _user_desktop_dir(user, uid, home):
+    if user in _desk_cache:
+        d = _desk_cache[user]
+        return d if d and os.path.isdir(d) else None
+    d = None
+    try:
+        r = _run_as_user(user, uid, ["xdg-user-dir", "DESKTOP"], timeout=8)
+        cand = (r.stdout or "").strip()
+        if cand and os.path.isdir(cand):
+            d = cand
+    except Exception:
+        pass
+    if not d:
+        cand = os.path.join(home, "Desktop")
+        d = cand if os.path.isdir(cand) else None
+    _desk_cache[user] = d
+    return d
+
+
+def _write_launchers(hc, sess):
+    import pwd
+    entry = _desktop_entry(hc)
+    name = hc.get("name") or "Hilfe"
+    for user, uid, _disp in sess:
+        try:
+            pw = pwd.getpwnam(user)
+        except KeyError:
+            continue
+        appfile = os.path.join(pw.pw_dir, ".local", "share", "applications", "itm-help.desktop")
+        if not _file_has(appfile, entry):
+            try:
+                _write_user_file(os.path.dirname(appfile), "itm-help.desktop", entry, pw)
+            except OSError as e:
+                sys.stderr.write("help launcher (menu) %s: %s\n" % (user, e))
+        desk = _user_desktop_dir(user, uid, pw.pw_dir)
+        if desk:
+            deskfile = os.path.join(desk, name + ".desktop")
+            if not _file_has(deskfile, entry):
+                try:
+                    _write_user_file(desk, name + ".desktop", entry, pw, executable=True)
+                    try:
+                        _run_as_user(user, uid, ["gio", "set", deskfile, "metadata::trusted", "true"], timeout=10)
+                    except Exception:
+                        pass
+                except OSError as e:
+                    sys.stderr.write("help launcher (desktop) %s: %s\n" % (user, e))
+
+
+def _remove_launchers(sess):
+    import pwd
+    for user, uid, _disp in sess:
+        try:
+            pw = pwd.getpwnam(user)
+        except KeyError:
+            continue
+        _safe_unlink(os.path.join(pw.pw_dir, ".local", "share", "applications", "itm-help.desktop"))
+        desk = _user_desktop_dir(user, uid, pw.pw_dir)
+        if not desk:
+            continue
+        try:
+            for f in os.listdir(desk):
+                if f.endswith(".desktop"):
+                    fp = os.path.join(desk, f)
+                    try:
+                        with open(fp, errors="replace") as fh:
+                            if "itm-agent/help/help.py" in fh.read():
+                                os.unlink(fp)
+                    except OSError:
+                        pass
+        except OSError:
+            pass
+
+
+def _safe_unlink(path):
+    try:
+        os.unlink(path)
+    except OSError:
+        pass
+
+
+def _help_finish(rid, error, payload):
+    p = os.path.join(HELP_OUTBOX, rid + (".err" if error else ".ok"))
+    try:
+        with open(p, "w", encoding="utf-8") as f:
+            f.write(payload or "")
+        os.chmod(p, 0o644)
+    except OSError:
+        pass
+    _safe_unlink(os.path.join(HELP_OUTBOX, rid + ".json"))
+    _safe_unlink(os.path.join(HELP_OUTBOX, rid + ".png"))
+    _help_tried.pop(rid, None)
+
+
+def _help_post(cfg, data, png_path):
+    body_json = json.dumps(data).encode()
+    if png_path:
+        boundary = "----itm" + uuid.uuid4().hex
+        parts = [("--" + boundary + "\r\n").encode(),
+                 b'Content-Disposition: form-data; name="data"\r\nContent-Type: application/json; charset=utf-8\r\n\r\n',
+                 body_json + b"\r\n",
+                 ("--" + boundary + "\r\n").encode(),
+                 ('Content-Disposition: form-data; name="image"; filename="%s"\r\n' % os.path.basename(png_path)).encode(),
+                 b"Content-Type: image/png\r\n\r\n"]
+        with open(png_path, "rb") as f:
+            parts.append(f.read())
+        parts.append(("\r\n--" + boundary + "--\r\n").encode())
+        body = b"".join(parts)
+        headers = {"Authorization": "Bearer " + cfg["token"], "Content-Type": "multipart/form-data; boundary=" + boundary}
+    else:
+        body = body_json
+        headers = {"Authorization": "Bearer " + cfg["token"], "Content-Type": "application/json"}
+    return https(cfg, "POST", "/api/agent/help", body, headers, timeout=60)
+
+
+def help_forward(cfg):
+    import uuid  # noqa: F401 (uuid wird in _help_post genutzt)
+    if not os.path.isdir(HELP_OUTBOX):
+        return
+    try:
+        files = [f for f in os.listdir(HELP_OUTBOX) if f.endswith(".json")]
+    except OSError:
+        return
+    done = 0
+    for fn in files:
+        if done >= 5:
+            break
+        rid = fn[:-5]
+        jpath = os.path.join(HELP_OUTBOX, fn)
+        if not re.match(r"^[0-9a-fA-F-]{36}$", rid):
+            _safe_unlink(jpath)
+            continue
+        if time.time() - _help_tried.get(rid, 0) < 60:
+            continue
+        done += 1
+        png = os.path.join(HELP_OUTBOX, rid + ".png")
+        try:
+            if os.path.getsize(jpath) > 65536:
+                _help_finish(rid, True, "Meldung zu groß"); continue
+            with open(jpath, encoding="utf-8") as f:
+                data = json.load(f)
+            if not isinstance(data, dict):
+                _safe_unlink(jpath); continue
+            try:
+                import pwd
+                data["user"] = pwd.getpwuid(os.stat(jpath).st_uid).pw_name
+            except Exception:
+                pass
+            has_png = os.path.exists(png) and 0 < os.path.getsize(png) <= 12 * 1024 * 1024
+            if os.path.exists(png) and not has_png:
+                _safe_unlink(png)
+            _help_tried[rid] = time.time()
+            st, body = _help_post(cfg, data, png if has_png else None)
+            if st == 200:
+                try:
+                    ticket = str((json.loads(body or b"{}") or {}).get("ticket") or "")
+                except Exception:
+                    ticket = ""
+                _help_finish(rid, False, ticket)
+            elif 400 <= st < 500:
+                try:
+                    msg = str((json.loads(body or b"{}") or {}).get("detail") or "abgelehnt")
+                except Exception:
+                    msg = "abgelehnt"
+                _help_finish(rid, True, msg)
+            # 5xx / Netzfehler: Datei liegen lassen, spaeter erneut
+        except Exception as e:
+            sys.stderr.write("help forward %s: %s\n" % (rid, e))
+    _help_cleanup()
+
+
+def _help_cleanup():
+    try:
+        now = time.time()
+        for f in os.listdir(HELP_OUTBOX):
+            if f.endswith((".ok", ".err", ".png", ".tmp")):
+                p = os.path.join(HELP_OUTBOX, f)
+                try:
+                    if now - os.path.getmtime(p) > 86400:
+                        os.unlink(p)
+                except OSError:
+                    pass
+    except OSError:
+        pass
+
+
+class HelpManager(threading.Thread):
+    """Stellt das "Problem melden"-Formular im Desktop bereit und leitet eingegangene Meldungen weiter."""
+
+    def __init__(self, cfg):
+        super().__init__(daemon=True)
+        self.cfg = cfg
+        self._state = None
+        self._synced = 0.0
+        self._tk_done = False
+
+    def run(self):
+        while True:
+            try:
+                self._tick()
+            except Exception as e:
+                sys.stderr.write("help: %s\n" % e)
+            time.sleep(30)
+
+    def _tick(self):
+        help_forward(self.cfg)  # ausstehende Meldungen weiterleiten (auch ohne GUI/aktivierte Funktion)
+        with _help_lock:
+            hc = _help_cfg[0]
+        if not hc:
+            return
+        enabled = bool(hc.get("enabled"))
+        sess = _gui_sessions()
+        if not enabled:
+            _remove_launchers(sess)
+            return
+        if not sess:
+            return  # Headless-Server: nichts bereitstellen, nichts installieren
+        if not self._tk_done:
+            self._tk_done = True
+            if not _have_tkinter():
+                _install_tk()
+        state = "|".join(str(x) for x in (enabled, hc.get("name"), hc.get("company"), hc.get("icon"), hc.get("logo"), VERSION))
+        now = time.time()
+        if state != self._state or now - self._synced > 3600:
+            help_write_files(self.cfg, hc)
+            self._state = state
+            self._synced = now
+        _write_launchers(hc, sess)
+
 _beat = [time.time()]
 
 
@@ -1677,6 +2238,7 @@ def loop(cfg_path):
         tm = TriggerManager(cfg, ch)
         ch.triggers = tm
         tm.start()
+        HelpManager(cfg).start()
     threading.Thread(target=watchdog, daemon=True).start()
     s = Sampler()
     time.sleep(1)

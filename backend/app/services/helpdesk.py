@@ -50,13 +50,13 @@ def agent_config() -> dict:
 
 
 async def push_config() -> int:
-    """Send the current help_config to all connected Windows agents (otherwise they only get it on reconnect)."""
+    """Send the current help_config to all connected GUI-capable agents (Windows + Linux); otherwise only on reconnect."""
     from . import agentlink
     with session() as db:
-        win = set(db.scalars(select(Host.id).where(Host.platform == "windows")))
+        gui = set(db.scalars(select(Host.id).where(Host.platform.in_(("windows", "linux")))))
     msg, sent = agent_config(), 0
     for hid, link in list(agentlink.links.items()):
-        if hid in win and not link.closed:
+        if hid in gui and not link.closed:
             try:
                 await link.send(t="help_config", **msg)
                 sent += 1

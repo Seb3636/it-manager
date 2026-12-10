@@ -180,7 +180,7 @@ async def channel(ws: WebSocket):
             db.commit()
             hub.publish("host", monitor.host_summary(h))
         await link.send(t="welcome", interval=monitor.AGENT_INTERVAL, agent_version=_latest_for(hello))
-        if hello.get("platform") == "windows":
+        if hello.get("platform") in ("windows", "linux"):  # beide können ein GUI-„Problem melden"-Formular zeigen
             from ..services import helpdesk
             await link.send(t="help_config", **helpdesk.agent_config())
         await link.send(t="triggers_changed")  # the agent fetches /api/agent/triggers
