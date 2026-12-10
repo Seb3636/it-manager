@@ -64,6 +64,47 @@ const shownPorts = computed(() => {
   const t = portQ.value.trim().toLowerCase()
   return ports.value.filter(p => !t || `${p.name} ${p.alias || ''} ${p.descr || ''}`.toLowerCase().includes(t))
 })
+
+// ---- front panel (physical port layout, like on the device) ----
+const selected = ref(null)
+const portsById = computed(() => Object.fromEntries((snap.value.ports || []).map(p => [p.index, p])))
+const lags = computed(() => (snap.value.ports || []).filter(p => p.lag && p.oper === 'up'))
+const lagsIdle = computed(() => (snap.value.ports || []).filter(p => p.lag && p.oper !== 'up').length)
+// one panel per stack unit, ports in two rows (odd top, even bottom) like on the front plate
+const panels = computed(() => {
+  const groups = {}
+  ports.value.forEach(p => (groups[p.unit ?? 0] ||= []).push(p))
+  return Object.entries(groups).map(([unit, list]) => ({
+    unit: Object.keys(groups).length > 1 ? unit : null,
+    rows: list.length <= 12 ? [list] : [list.filter((_, i) => i % 2 === 0), list.filter((_, i) => i % 2 === 1)],
+  }))
+})
+function portNo(p) { const m = (p.name || '').match(/(\d+)\s*$/); return m ? m[1] : p.index }
+function portClass(p) {
+  if (p.admin === 'down') return 'admin-down'
+  if (p.oper !== 'up') return 'down'
+  if (p.err_delta) return 'err'
+  if (p.speed >= 10000) return 'up10g'
+  if (p.speed >= 1000) return 'up1g'
+  return 'up100'
+}
+function portTitle(p) {
+  return [`${p.name}${p.alias ? ' – ' + p.alias : ''}`, `Status: ${p.oper} (admin ${p.admin})`,
+    p.oper === 'up' ? `Speed: ${speed(p.speed)} ${p.duplex || ''}` : '', p.pvid ? `PVID: ${p.pvid}` : '',
+    p.tagged?.length ? `Tagged: ${p.tagged.join(', ')}` : '', p.lldp ? `Nachbar: ${p.lldp.sys_name} (${p.lldp.port_id})` : '',
+    p.macs ? `${p.macs} MAC(s)` : ''].filter(Boolean).join('\n')
+}
+const selPort = computed(() => selected.value != null ? portsById.value[selected.value] : null)
+const sinceChange = p => p?.last_change == null ? '–' : duration(Math.max(0, p.last_change))
+async function toggleWatch(p) {
+  const s = new Set(dev.value.watched_ports || [])
+  s.has(p.index) ? s.delete(p.index) : s.add(p.index)
+  try {
+    const r = await put(`/network/devices/${id}/watch`, { ports: [...s] })
+    dev.value = { ...dev.value, watched_ports: r.watched_ports }
+    toast(s.has(p.index) ? `${p.name} wird überwacht – Alarm bei Linkausfall` : `${p.name} nicht mehr überwacht`, 'success')
+  } catch {}
+}
 // ---- proxmox guests (operator) ----
 const guestQ = ref('')
 const pxSum = computed(() => dev.value?.proxmox || {})
@@ -491,10 +532,67 @@ const hasUps = computed(() => metrics.value.some(m => m.ups_charge != null))
       </div>
     </div>
 
+    <!-- front panel (ports as on the device) -->
+    <div v-if="ports.length" class="card" style="margin-bottom:18px">
+      <div class="row wrap" style="margin-bottom:12px;align-items:center;gap:10px">
+        <h3 style="margin:0;font-size:16px">Ports ({{ dev.ports_up }}/{{ ports.length }})</h3>
+        <div class="grow"></div>
+        <div class="row wrap small muted" style="gap:6px;align-items:center">
+          <span class="legend up10g"></span>10G <span class="legend up1g"></span>1G <span class="legend up100"></span>≤100M
+          <span class="legend down"></span>kein Link <span class="legend admin-down"></span>aus <span class="legend err"></span>Fehler
+          <span>★ überwacht</span>
+        </div>
+      </div>
+      <div v-for="pn in panels" :key="pn.unit ?? 'x'" class="panel-wrap">
+        <div v-if="pn.unit" class="small muted" style="margin:6px 0 3px">Stack-Einheit {{ pn.unit }}</div>
+        <div class="panel">
+          <div v-for="(row, ri) in pn.rows" :key="ri" class="panel-row">
+            <button v-for="p in row" :key="p.index" class="port" :class="[portClass(p), { sel: selected === p.index }]"
+              :title="portTitle(p)" @click="selected = selected === p.index ? null : p.index">
+              <span class="no">{{ portNo(p) }}</span>
+              <span v-if="watched.has(p.index)" class="star">★</span>
+              <span v-if="p.poe === 'liefert'" class="poe">⚡</span>
+            </button>
+          </div>
+        </div>
+      </div>
+      <div v-if="lags.length || lagsIdle" class="row wrap small" style="margin-top:10px;gap:6px;align-items:center">
+        <span class="muted">LAG/Trunks:</span>
+        <span v-for="p in lags" :key="p.index" class="badge ok">{{ p.name }} {{ speed(p.speed) }}</span>
+        <span v-if="lagsIdle" class="muted">+ {{ lagsIdle }} unbenutzt</span>
+      </div>
+      <div v-if="snap.absent_units?.length" class="meta muted" style="margin-top:8px">Nicht vorhandene Stack-Einheit(en) {{ snap.absent_units.join(', ') }} ausgeblendet.</div>
+
+      <!-- selected port detail -->
+      <div v-if="selPort" class="card" style="margin-top:12px;background:var(--surface-2)">
+        <div class="row" style="align-items:center;gap:8px">
+          <strong class="grow ellipsis">{{ selPort.name }} <span class="muted small">{{ selPort.alias }}</span></strong>
+          <button v-if="can('operator')" class="btn sm ghost" @click="toggleWatch(selPort)">{{ watched.has(selPort.index) ? '★ Überwachung aus' : '☆ Link überwachen' }}</button>
+          <button class="icon-btn sm" @click="selected = null">✕</button>
+        </div>
+        <div class="list" style="margin-top:6px">
+          <div class="list-row" style="padding:6px 2px"><div class="grow dim">Status</div>
+            <span><span class="badge" :class="selPort.oper === 'up' ? 'ok' : selPort.admin === 'down' ? '' : 'crit'">{{ selPort.oper }}</span> admin {{ selPort.admin }}</span></div>
+          <div class="list-row" style="padding:6px 2px"><div class="grow dim">Speed/Duplex</div><span>{{ speed(selPort.speed) }} {{ selPort.duplex || '' }}</span></div>
+          <div v-if="selPort.oper === 'up'" class="list-row" style="padding:6px 2px"><div class="grow dim">Traffic</div><span class="mono small">↓ {{ rate(selPort.in_rate) }} · ↑ {{ rate(selPort.out_rate) }}</span></div>
+          <div class="list-row" style="padding:6px 2px"><div class="grow dim">Seit</div><span>{{ sinceChange(selPort) }}</span></div>
+          <div v-if="selPort.pvid != null || selPort.tagged?.length" class="list-row" style="padding:6px 2px"><div class="grow dim">VLAN</div>
+            <span class="small">PVID {{ selPort.pvid ?? '–' }}<template v-if="selPort.tagged?.length"> · Tagged {{ selPort.tagged.join(', ') }}</template></span></div>
+          <div v-if="selPort.poe" class="list-row" style="padding:6px 2px"><div class="grow dim">PoE</div><span>{{ selPort.poe }}</span></div>
+          <div v-if="selPort.err_delta || selPort.in_errors || selPort.out_errors" class="list-row" style="padding:6px 2px"><div class="grow dim">Fehler</div>
+            <span class="small">in {{ selPort.in_errors ?? 0 }} · out {{ selPort.out_errors ?? 0 }}<template v-if="selPort.err_delta"> · neu {{ selPort.err_delta }}</template></span></div>
+          <div v-if="selPort.lldp" class="list-row" style="padding:6px 2px"><div class="grow dim">Nachbar (LLDP)</div>
+            <span class="small ellipsis">{{ selPort.lldp.sys_name || selPort.lldp.chassis }} · {{ selPort.lldp.port_id }}</span></div>
+          <div v-if="selPort.mac || selPort.macs" class="list-row" style="padding:6px 2px"><div class="grow dim">MAC</div>
+            <span class="mono small">{{ selPort.mac || (selPort.macs + ' MAC(s)') }}</span></div>
+        </div>
+      </div>
+    </div>
+
     <!-- ports table (switches) -->
     <div v-if="ports.length" class="card" style="margin-bottom:18px">
       <div class="row" style="margin-bottom:12px">
-        <h3 style="margin:0;font-size:16px">Ports ({{ dev.ports_up }}/{{ ports.length }})</h3>
+        <h3 style="margin:0;font-size:16px">Portliste ({{ dev.ports_up }}/{{ ports.length }})</h3>
         <div class="search right" style="max-width:240px"><input v-model="portQ" placeholder="Port suchen …" /></div>
       </div>
       <div class="list" style="max-height:480px;overflow:auto">
@@ -535,3 +633,24 @@ const hasUps = computed(() => metrics.value.some(m => m.ups_charge != null))
     </div>
   </template>
 </template>
+
+<style scoped>
+.panel-wrap { margin-top: 6px; }
+.panel { display: inline-flex; flex-direction: column; gap: 6px; padding: 10px; background: var(--surface-2);
+  border: 1px solid var(--border); border-radius: var(--radius); max-width: 100%; overflow-x: auto; }
+.panel-row { display: flex; gap: 5px; }
+.port { position: relative; width: 34px; height: 30px; padding: 0; display: inline-flex; align-items: center;
+  justify-content: center; border-radius: 4px; font-size: 11px; cursor: pointer;
+  font-family: ui-monospace, Menlo, Consolas, monospace; border: 2px solid transparent; }
+.port .star { position: absolute; top: -7px; right: -5px; font-size: 11px; color: var(--warn); }
+.port .poe { position: absolute; bottom: -6px; right: -4px; font-size: 10px; }
+.port.sel { border-color: var(--text); }
+.up10g, .legend.up10g { background: #0ea5e9; color: #fff; }
+.up1g, .legend.up1g { background: #22c55e; color: #fff; }
+.up100, .legend.up100 { background: #eab308; color: #111; }
+.down, .legend.down { background: var(--surface-hover); color: var(--muted); }
+.admin-down, .legend.admin-down { background: repeating-linear-gradient(45deg, var(--surface-hover), var(--surface-hover) 4px, var(--surface) 4px, var(--surface) 8px); color: var(--muted); }
+.err, .legend.err { background: #ef4444; color: #fff; }
+.legend { display: inline-block; width: 12px; height: 12px; border-radius: 3px; margin-left: 6px; vertical-align: middle; }
+.dim { color: var(--text-dim); }
+</style>
