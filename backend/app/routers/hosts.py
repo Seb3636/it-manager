@@ -622,8 +622,11 @@ async def container_terminal(ws: WebSocket, hid: int, container: str):
     if not NAME_RE.match(container):
         await ws.close(code=4400)
         return
-    # a login shell inside the container; prefer bash, fall back to sh
-    inner = f"docker exec -it {shlex.quote(container)} sh -c 'exec bash 2>/dev/null || exec sh'"
+    # a login shell inside the container; prefer bash, fall back to sh. The shell detection
+    # must NOT redirect the shell's own stderr (the prompt is written there) – so probe with
+    # `command -v` instead of `exec bash 2>/dev/null`, which would hide the prompt.
+    inner = (f"docker exec -it {shlex.quote(container)} "
+             f"sh -c 'if command -v bash >/dev/null 2>&1; then exec bash; else exec sh; fi'")
     await _terminal(ws, hid, command=inner, label=("container_terminal", container), sudo=True)
 
 
