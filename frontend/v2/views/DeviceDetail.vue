@@ -131,6 +131,18 @@ const fbApi = computed(() => dev.value?.snapshot?.fritzbox?.api || {})
 const fbControl = computed(() => !!dev.value?.integration_config?.control)
 const wlans = computed(() => fbApi.value.wlans || [])
 const smarthome = computed(() => fbApi.value.smarthome || [])
+// FRITZ!Box LAN ports (front-panel, like the sockets on the box)
+const fbLan = computed(() => fbApi.value.lan || null)
+const fbPorts = computed(() => (fbLan.value?.ports || []))
+const fbSel = ref(null)
+const fbSelPort = computed(() => fbPorts.value.find(p => p.port === fbSel.value) || null)
+function fbRate(kbit) { return kbit ? (kbit >= 1e6 ? `${(kbit / 1e6).toLocaleString('de-DE')} Gbit/s` : `${Math.round(kbit / 1e3)} Mbit/s`) : '–' }
+function fbPortClass(p) { return !p.connected ? 'down' : p.rate && p.rate < 1e6 ? 'up100' : 'up1g' }
+function fbPortTitle(p) {
+  return [`LAN ${p.port}`, p.connected ? 'verbunden' : 'frei',
+    p.rate ? `Rate: ${fbRate(p.rate)}` : '', p.peer ? `Nachbar: ${p.peer}` : '',
+    p.devices?.length ? `Geräte: ${p.devices.join(', ')}` : ''].filter(Boolean).join('\n')
+}
 async function fritzAction(action, params = {}, confirmText = null) {
   if (confirmText && !confirm(confirmText)) return
   const k = `f:${action}:${params.wlan ?? params.ain ?? ''}`
@@ -240,6 +252,39 @@ const hasUps = computed(() => metrics.value.some(m => m.ups_charge != null))
           <span v-else class="muted small nowrap">{{ g.status }}</span>
         </div>
         <div v-if="!shownGuests.length" class="empty" style="padding:24px">Keine Treffer</div>
+      </div>
+    </div>
+
+    <!-- FRITZ!Box LAN ports (front panel, like the sockets on the box) -->
+    <div v-if="dev.integration === 'fritzbox' && fbPorts.length" class="card" style="margin-bottom:18px">
+      <div class="row wrap" style="margin-bottom:12px;align-items:center;gap:10px">
+        <h3 style="margin:0;font-size:16px">LAN-Ports ({{ fbPorts.filter(p => p.connected).length }}/{{ fbPorts.length }})</h3>
+        <div class="grow"></div>
+        <div class="row wrap small muted" style="gap:6px;align-items:center">
+          <span class="legend up1g"></span>verbunden <span class="legend down"></span>frei
+        </div>
+      </div>
+      <div class="panel-wrap">
+        <div class="panel">
+          <div class="panel-row">
+            <button v-for="p in fbPorts" :key="p.port" class="port" :class="[fbPortClass(p), { sel: fbSel === p.port }]"
+              :title="fbPortTitle(p)" @click="fbSel = fbSel === p.port ? null : p.port">
+              <span class="no">{{ p.port }}</span>
+            </button>
+          </div>
+        </div>
+      </div>
+      <div v-if="fbSelPort" class="card" style="margin-top:12px;background:var(--surface-2)">
+        <div class="row" style="align-items:center;gap:8px">
+          <strong class="grow">LAN {{ fbSelPort.port }}</strong>
+          <span class="badge" :class="fbSelPort.connected ? 'ok' : ''">{{ fbSelPort.connected ? 'verbunden' : 'frei' }}</span>
+          <button class="icon-btn sm" @click="fbSel = null">✕</button>
+        </div>
+        <div class="list" style="margin-top:6px">
+          <div v-if="fbSelPort.rate" class="list-row" style="padding:6px 2px"><div class="grow dim">Rate</div><span class="mono small">{{ fbRate(fbSelPort.rate) }}<template v-if="fbSelPort.max_rate"> / {{ fbRate(fbSelPort.max_rate) }}</template></span></div>
+          <div v-if="fbSelPort.peer" class="list-row" style="padding:6px 2px"><div class="grow dim">Nachbar</div><span class="ellipsis">{{ fbSelPort.peer }}</span></div>
+          <div class="list-row" style="padding:6px 2px"><div class="grow dim">Geräte dahinter</div><span class="small ellipsis">{{ fbSelPort.devices?.length ? fbSelPort.devices.join(', ') : '–' }}</span></div>
+        </div>
       </div>
     </div>
 
