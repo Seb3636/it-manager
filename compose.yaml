@@ -8,8 +8,14 @@ services:
       nofile: 65536
     ports:
       - 8095:8000
+      # Syslog-Empfänger (Live-Log von Netzwerkgeräten, z. B. Sophos): Host-Port 514 → Container 5514 (UDP + TCP).
+      # Steht 514 auf dem Host schon in Benutzung, ITM_SYSLOG_PORT auf einen freien Port setzen und die Firewall dorthin senden lassen.
+      - ${ITM_SYSLOG_PORT:-514}:5514/udp
+      - ${ITM_SYSLOG_PORT:-514}:5514/tcp
     environment:
       TZ: Europe/Berlin
+      # Port, den die UI als Ziel für die Firewall-Konfiguration anzeigt (muss zum veröffentlichten Host-Port oben passen)
+      ITM_SYSLOG_PORT: ${ITM_SYSLOG_PORT:-514}
       ITM_ADMIN_USER: ${ITM_ADMIN_USER:-admin}
       ITM_ADMIN_PASSWORD: ${ITM_ADMIN_PASSWORD:-}
       ITM_COOKIE_SECURE: ${ITM_COOKIE_SECURE:-false}

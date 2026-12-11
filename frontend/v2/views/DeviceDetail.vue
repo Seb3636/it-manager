@@ -9,6 +9,7 @@ import DeviceForm from '../components/DeviceForm.vue'
 import ConnectedTo from '../components/ConnectedTo.vue'
 import PortLinkEditor from '../components/PortLinkEditor.vue'
 import PortTarget from '../components/PortTarget.vue'
+import SyslogView from '../components/SyslogView.vue'
 
 const editing = ref(false)
 function onSaved() { editing.value = false; loadDev() }
@@ -427,6 +428,9 @@ const hasUps = computed(() => metrics.value.some(m => m.ups_charge != null))
 
       <div class="meta muted" style="margin-top:12px">Regel-, NAT- und Zertifikatsdetails sowie Verlauf in der klassischen Ansicht.</div>
     </div>
+
+    <!-- Sophos: Live-Log via Syslog -->
+    <SyslogView v-if="dev.integration === 'sophos'" :device-id="dev.id" :address="dev.address" />
 
     <!-- UniFi: Firmware-Updates-Hinweis (read-only) -->
     <div v-if="dev.integration === 'unifi' && (uiSum.firmware_updates || []).length" class="card" style="margin-bottom:18px" :style="{ borderColor: 'var(--warn)' }">
