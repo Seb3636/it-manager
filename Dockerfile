@@ -20,7 +20,7 @@ FROM python:3.13-slim
 ARG LEGO_VERSION=5.5.2
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 TZ=Europe/Berlin \
     ITM_DATA_DIR=/data ITM_STATIC_DIR=/app/static ITM_AGENT_FILE=/app/agent/itm-agent.py
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl tzdata \
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl tzdata gosu \
  && curl -fsSL "https://github.com/go-acme/lego/releases/download/v${LEGO_VERSION}/lego_v${LEGO_VERSION}_linux_$(dpkg --print-architecture).tar.gz" \
     | tar xz -C /usr/local/bin lego \
  && apt-get purge -y curl && apt-get autoremove -y && rm -rf /var/lib/apt/lists/* \
@@ -37,12 +37,15 @@ COPY backend/app ./app
 COPY backend/agent ./agent
 COPY --from=winagent /w/ITManagerAgent.exe ./agent/win/ITManagerAgent.exe
 COPY --from=ui /ui/dist ./static
+COPY docker-entrypoint.sh /entrypoint.sh
+RUN chmod +x /entrypoint.sh
 # Versionsstempel (vom Build/Updater via --build-arg gesetzt; fehlt er -> "unknown")
 ARG ITM_COMMIT=unknown
 ARG ITM_BUILD_TIME=
 ENV ITM_COMMIT=$ITM_COMMIT ITM_BUILD_TIME=$ITM_BUILD_TIME
-USER itm
+# Start als root: der Entrypoint heilt die /data-Rechte und übergibt via gosu an den Dienst-User itm.
 EXPOSE 8000
 HEALTHCHECK --interval=60s --timeout=5s --start-period=20s \
   CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=4)"
+ENTRYPOINT ["/entrypoint.sh"]
 CMD ["uvicorn", "app.main:asgi", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers", "--forwarded-allow-ips", "*", "--no-access-log"]
