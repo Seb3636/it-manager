@@ -162,22 +162,40 @@ function openBash(h, c) { term.value = { hostId: h.host_id, hostName: h.name, co
 
 // ---- new stack ----
 const TEMPLATE = 'services:\n  app:\n    image: nginx:alpine\n    restart: unless-stopped\n    ports:\n      - "8080:80"\n'
-const newStack = ref(null)   // { hid, dir, name, content, saving }
+const newStack = ref(null)   // { mode, hid, dir, name, content, repo, ref, subdir, saving }
 function openNew() {
   const h = host.value || data.value[0]
-  newStack.value = { hid: h ? h.host_id : null, dir: '/opt/stacks', name: '', content: TEMPLATE, saving: false }
+  newStack.value = { mode: 'editor', hid: h ? h.host_id : null, dir: '/opt/stacks', name: '',
+                     content: TEMPLATE, repo: '', ref: '', subdir: '', saving: false }
+}
+// derive a stack name from a git URL (last path segment without .git)
+function nameFromRepo(url) {
+  const m = (url || '').replace(/\.git$/, '').replace(/\/+$/, '').match(/([^/:]+)$/)
+  return m ? m[1].toLowerCase().replace(/[^a-z0-9_.-]/g, '-') : ''
 }
 async function createStack() {
   const n = newStack.value
   if (!n || !n.hid) { toast('Bitte einen Host wählen', 'error'); return }
+  if (n.mode === 'git' && !n.name) n.name = nameFromRepo(n.repo)
   if (!/^[A-Za-z0-9_.-]+$/.test(n.name)) { toast('Ungültiger Name (Buchstaben, Ziffern, . _ -)', 'error'); return }
+  if (n.mode === 'git' && !/^(https?:\/\/|ssh:\/\/|git:\/\/|git@)/.test((n.repo || '').trim())) {
+    toast('Bitte eine gültige Repo-URL angeben (http(s)://, ssh:// oder git@…)', 'error'); return
+  }
   newStack.value = { ...n, saving: true }
+  const h = data.value.find(x => x.host_id === n.hid)
   try {
-    const r = await post(`/docker/${n.hid}/stacks`, { name: n.name, dir: n.dir, content: n.content })
-    const h = data.value.find(x => x.host_id === n.hid)
-    toast(`Stack „${n.name}“ angelegt`, 'success')
+    let r, title
+    if (n.mode === 'git') {
+      r = await post(`/docker/${n.hid}/stacks/from-git`, { repo: n.repo.trim(), name: n.name, dir: n.dir, ref: n.ref || null, subdir: n.subdir || null })
+      title = `Git-Stack ${n.name} @ ${h ? h.name : ''}`
+      toast(`Repo wird geklont & gestartet …`, 'success')
+    } else {
+      r = await post(`/docker/${n.hid}/stacks`, { name: n.name, dir: n.dir, content: n.content })
+      title = `neuer Stack ${n.name} @ ${h ? h.name : ''}`
+      toast(`Stack „${n.name}“ angelegt`, 'success')
+    }
     newStack.value = null
-    if (r.run_id) { runModal.value = { id: r.run_id, title: `neuer Stack ${n.name} @ ${h ? h.name : ''}`, loading: true, status: 'running', result: null }; pollRun(r.run_id) }
+    if (r.run_id) { runModal.value = { id: r.run_id, title, loading: true, status: 'running', result: null }; pollRun(r.run_id) }
     router.push(`/docker/${n.hid}/${encodeURIComponent(n.name)}`)
   } catch { if (newStack.value) newStack.value = { ...newStack.value, saving: false } }
 }
@@ -314,7 +332,33 @@ async function createStack() {
   </Modal>
 
   <Modal v-if="newStack" title="Neuer Stack" size="full" @close="newStack = null">
-    <div class="row wrap" style="gap:12px;margin-bottom:10px">
+    <div class="row" style="gap:6px;margin-bottom:12px">
+      <button class="btn sm" :class="newStack.mode === 'editor' ? 'primary' : 'ghost'" @click="newStack.mode = 'editor'">Compose-Editor</button>
+      <button class="btn sm" :class="newStack.mode === 'git' ? 'primary' : 'ghost'" @click="newStack.mode = 'git'">Aus Git-Repo</button>
+    </div>
+
+    <div v-if="newStack.mode === 'git'" class="row wrap" style="gap:12px;margin-bottom:10px">
+      <label class="field" style="flex:1 1 100%"><span>Repository-URL</span>
+        <input v-model="newStack.repo" class="mono" placeholder="https://github.com/user/projekt.git" spellcheck="false"
+               @change="!newStack.name && (newStack.name = nameFromRepo(newStack.repo))" />
+      </label>
+      <label class="field" style="flex:1 1 180px"><span>Host</span>
+        <select v-model="newStack.hid"><option v-for="h in data" :key="h.host_id" :value="h.host_id">{{ h.name }}</option></select>
+      </label>
+      <label class="field" style="flex:1 1 180px"><span>Verzeichnis</span>
+        <input v-model="newStack.dir" placeholder="/opt/stacks" spellcheck="false" />
+      </label>
+      <label class="field" style="flex:1 1 160px"><span>Name (Projekt)</span>
+        <input v-model="newStack.name" placeholder="autom. aus URL" spellcheck="false" />
+      </label>
+      <label class="field" style="flex:1 1 160px"><span>Branch/Tag (optional)</span>
+        <input v-model="newStack.ref" placeholder="z. B. main" spellcheck="false" />
+      </label>
+      <label class="field" style="flex:1 1 160px"><span>Unterordner (optional)</span>
+        <input v-model="newStack.subdir" class="mono" placeholder="z. B. docker" spellcheck="false" />
+      </label>
+    </div>
+    <div v-else class="row wrap" style="gap:12px;margin-bottom:10px">
       <label class="field" style="flex:1 1 220px"><span>Host</span>
         <select v-model="newStack.hid">
           <option v-for="h in data" :key="h.host_id" :value="h.host_id">{{ h.name }}</option>
@@ -327,13 +371,16 @@ async function createStack() {
         <input v-model="newStack.name" placeholder="z. B. meinapp" spellcheck="false" />
       </label>
     </div>
-    <div v-if="newStack.name" class="meta muted mono ellipsis" style="margin-bottom:8px">→ {{ (newStack.dir || '/opt/stacks').replace(/\/$/, '') }}/{{ newStack.name }}/compose.yaml</div>
-    <textarea v-model="newStack.content" class="code-block editor" spellcheck="false" wrap="off"></textarea>
+
+    <div v-if="newStack.name" class="meta muted mono ellipsis" style="margin-bottom:8px">→ {{ (newStack.dir || '/opt/stacks').replace(/\/$/, '') }}/{{ newStack.name }}{{ newStack.mode === 'git' ? '' : '/compose.yaml' }}</div>
+    <textarea v-if="newStack.mode !== 'git'" v-model="newStack.content" class="code-block editor" spellcheck="false" wrap="off"></textarea>
+    <p v-else class="muted small" style="margin:0">Das Repository wird auf dem Host geklont und anschließend <strong class="mono">docker compose up -d</strong> ausgeführt. Enthält die Compose-Datei in einem Unterordner, diesen oben angeben. Benötigt <strong class="mono">git</strong> auf dem Host; private Repos nur mit in der URL hinterlegten Zugangsdaten.</p>
+
     <template #foot>
       <button class="btn ghost" @click="newStack = null">Abbrechen</button>
       <div class="grow"></div>
-      <button class="btn primary" :disabled="newStack.saving || !newStack.name" @click="createStack">
-        <span v-if="newStack.saving" class="spin"></span> Anlegen & Starten
+      <button class="btn primary" :disabled="newStack.saving || (newStack.mode === 'git' ? !newStack.repo : !newStack.name)" @click="createStack">
+        <span v-if="newStack.saving" class="spin"></span> {{ newStack.mode === 'git' ? 'Klonen & Starten' : 'Anlegen & Starten' }}
       </button>
     </template>
   </Modal>
