@@ -9,6 +9,7 @@ import Modal from '../components/Modal.vue'
 import Terminal from '../components/Terminal.vue'
 import RemoteDesktop from '../components/RemoteDesktop.vue'
 import HostReports from '../components/HostReports.vue'
+import ConnectedTo from '../components/ConnectedTo.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -697,6 +698,9 @@ async function removeHost() {
       </div>
     </div>
 
+    <!-- where this host is plugged in (switch/firewall ports) -->
+    <ConnectedTo :host-id="id" :customer-id="host.customer_id" style="margin-top:20px" />
+
     <!-- hardware & network detail widgets -->
     <div v-if="nics.length || pdisks.length || disks.length || gpus.length" class="masonry-wide" style="margin-top:20px">
       <!-- network adapters -->
@@ -711,7 +715,7 @@ async function removeHost() {
               <div v-if="n.mac" class="meta muted mono ellipsis">{{ n.mac }}</div>
               <div v-for="ip in n.ips" :key="ip" class="meta mono ellipsis">{{ ip }}</div>
               <div v-if="n.gateway" class="meta muted ellipsis">GW {{ n.gateway }}{{ n.dhcp ? ' · DHCP' : '' }}</div>
-              <div v-if="n.switch" class="meta muted ellipsis">⇄ <router-link :to="`${n.switch.device_link}?port=${encodeURIComponent(n.switch.port)}`">{{ n.switch.device_name }}</router-link> · Port {{ n.switch.port }}<template v-if="n.switch.port_info?.pvid"> · VLAN {{ n.switch.port_info.pvid }}</template></div>
+              <div v-if="n.switch" class="meta muted ellipsis">⇄ <router-link :to="`${n.switch.device_link}?port=${encodeURIComponent(n.switch.port)}`">{{ n.switch.device_name }}</router-link> · Port {{ n.switch.port }}<template v-if="n.switch.port_info?.pvid"> · VLAN {{ n.switch.port_info.pvid }}</template><span class="small" :title="n.switch.via === 'mac' ? `erkannt über die MAC-Tabelle (${n.switch.mac_count} MAC(s) an diesem Port)` : 'dokumentierte Verkabelung'"> · {{ n.switch.via === 'mac' ? 'auto' : 'dokumentiert' }}</span></div>
             </div>
             <span class="badge" :class="n.up ? 'ok' : ''">{{ n.up ? 'Verbunden' : 'getrennt' }}</span>
           </div>

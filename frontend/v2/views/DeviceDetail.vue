@@ -6,6 +6,9 @@ import { can, on, toast } from '../store'
 import { ago, duration, kindIcon, rate, speed } from '../../src/utils'
 import MetricChart from '../../src/components/MetricChart.vue'
 import DeviceForm from '../components/DeviceForm.vue'
+import ConnectedTo from '../components/ConnectedTo.vue'
+import PortLinkEditor from '../components/PortLinkEditor.vue'
+import PortTarget from '../components/PortTarget.vue'
 
 const editing = ref(false)
 function onSaved() { editing.value = false; loadDev() }
@@ -51,8 +54,8 @@ async function togglePause() {
 }
 
 onMounted(() => {
-  loadDev(); loadMetrics()
-  timer = setInterval(() => { loadDev(); loadMetrics() }, 60000)
+  loadDev(); loadMetrics(); loadLinks()
+  timer = setInterval(() => { loadDev(); loadMetrics(); loadLinks() }, 60000)
   off = on('netdev', d => { if (d.id === id) dev.value = { ...dev.value, ...d } })
 })
 onUnmounted(() => { clearInterval(timer); off && off() })
@@ -105,6 +108,14 @@ async function toggleWatch(p) {
     toast(s.has(p.index) ? `${p.name} wird überwacht – Alarm bei Linkausfall` : `${p.name} nicht mehr überwacht`, 'success')
   } catch {}
 }
+
+// ---- port links (what is plugged into each port) ----
+const links = ref({ ports: {}, connected_to: [] })
+async function loadLinks() { try { links.value = await get(`/network/devices/${id}/links`) } catch {} }
+const editLink = ref(null) // { port, current, lldp }
+function openLink(p) { editLink.value = { port: p.name, current: links.value.ports[p.name], lldp: p.lldp } }
+function linkSaved(r) { links.value = r; editLink.value = null }
+
 // ---- proxmox guests (operator) ----
 const guestQ = ref('')
 const pxSum = computed(() => dev.value?.proxmox || {})
@@ -222,6 +233,8 @@ const hasUps = computed(() => metrics.value.some(m => m.ups_charge != null))
     </div>
 
     <DeviceForm v-if="editing" :device="dev" @close="editing = false" @saved="onSaved" />
+    <PortLinkEditor v-if="editLink" :customer-id="dev.customer_id" :device-id="dev.id" :port="editLink.port" :current="editLink.current" :lldp="editLink.lldp"
+      @close="editLink = null" @saved="linkSaved" />
 
     <div v-if="dev.status === 'offline'" class="card" style="margin-bottom:18px">
       <div class="row"><span class="dot crit"></span><strong>Offline</strong><span class="muted">· zuletzt gesehen {{ ago(dev.last_seen) }}</span></div>
@@ -679,6 +692,12 @@ const hasUps = computed(() => metrics.value.some(m => m.ups_charge != null))
         <div class="list" style="margin-top:6px">
           <div class="list-row" style="padding:6px 2px"><div class="grow dim">Status</div>
             <span><span class="badge" :class="selPort.oper === 'up' ? 'ok' : selPort.admin === 'down' ? '' : 'crit'">{{ selPort.oper }}</span> admin {{ selPort.admin }}</span></div>
+          <div class="list-row" style="padding:6px 2px"><div class="grow dim">Angeschlossen</div>
+            <span>
+              <PortTarget :t="links.ports[selPort.name]?.target" :label="links.ports[selPort.name]?.label" />
+              <span v-if="!links.ports[selPort.name]" class="muted">–</span>
+              <button v-if="can('operator')" class="btn sm ghost" style="margin-left:6px" @click="openLink(selPort)">{{ links.ports[selPort.name] ? '✎' : '＋ zuordnen' }}</button>
+            </span></div>
           <div class="list-row" style="padding:6px 2px"><div class="grow dim">Speed/Duplex</div><span>{{ speed(selPort.speed) }} {{ selPort.duplex || '' }}</span></div>
           <div v-if="selPort.oper === 'up'" class="list-row" style="padding:6px 2px"><div class="grow dim">Traffic</div><span class="mono small">↓ {{ rate(selPort.in_rate) }} · ↑ {{ rate(selPort.out_rate) }}</span></div>
           <div class="list-row" style="padding:6px 2px"><div class="grow dim">Seit</div><span>{{ sinceChange(selPort) }}</span></div>
@@ -695,6 +714,9 @@ const hasUps = computed(() => metrics.value.some(m => m.ups_charge != null))
       </div>
     </div>
 
+    <!-- where this device is plugged in (uplinks / patch panel) -->
+    <ConnectedTo :device-id="dev.id" :customer-id="dev.customer_id" />
+
     <!-- ports table (switches) -->
     <div v-if="ports.length" class="card" style="margin-bottom:18px">
       <div class="row" style="margin-bottom:12px">
@@ -710,6 +732,7 @@ const hasUps = computed(() => metrics.value.some(m => m.ups_charge != null))
               <span v-if="p.poe" class="badge" style="margin-left:4px">PoE</span>
             </div>
             <div v-if="p.alias || p.descr" class="meta muted ellipsis">{{ p.alias || p.descr }}</div>
+            <div v-if="links.ports[p.name]" class="meta ellipsis">⇢ <PortTarget :t="links.ports[p.name].target" :label="links.ports[p.name].label" /></div>
           </div>
           <div class="small muted nowrap" style="text-align:right">
             <template v-if="p.oper === 'up'">↓ {{ rate(p.in_rate) }} · ↑ {{ rate(p.out_rate) }}</template>
@@ -718,6 +741,7 @@ const hasUps = computed(() => metrics.value.some(m => m.ups_charge != null))
           <span class="badge nowrap" :class="p.err_delta ? 'warn' : ''" style="min-width:56px;justify-content:center">
             {{ p.err_delta ? p.err_delta + ' Err' : (p.speed ? speed(p.speed) : '–') }}
           </span>
+          <button v-if="can('operator')" class="icon-btn sm" :title="links.ports[p.name] ? 'Zuordnung ändern' : 'Angeschlossenes Gerät zuordnen'" @click="openLink(p)">{{ links.ports[p.name] ? '✎' : '＋' }}</button>
         </div>
       </div>
     </div>
