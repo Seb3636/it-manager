@@ -257,8 +257,8 @@ onUnmounted(() => { if (ws) try { ws.close() } catch {}; clearInterval(clock) })
           <span class="gcol" style="flex:0 0 72px">Schwere</span>
           <span v-for="c in layout.cols" :key="c.label" class="gcol" :style="colStyle(c)">{{ c.label }}</span>
         </div>
-        <template v-for="l in rows" :key="l.id">
-          <div class="grow-row" :class="{ open: expanded.has(l.id) }" @click="toggle(l.id)">
+        <template v-for="(l, i) in rows" :key="l.id">
+          <div class="grow-row" :class="{ open: expanded.has(l.id), alt: i % 2 === 1 }" @click="toggle(l.id)">
             <span class="gcol time mono" style="flex:0 0 88px">{{ timeOf(l) }}</span>
             <span class="gcol" style="flex:0 0 72px"><span class="sev" :class="sevClass(l.sev)">{{ l.sev_label || '·' }}</span></span>
             <span v-for="c in layout.cols" :key="c.label" class="gcol" :style="colStyle(c)" :title="cell(l, c)">
@@ -304,6 +304,7 @@ onUnmounted(() => { if (ws) try { ws.close() } catch {}; clearInterval(clock) })
   border-bottom: 1px solid var(--border); }
 .ghead .gcol { font-weight: 600; color: var(--muted); font-size: 11.5px; padding: 6px 8px; }
 .grow-row { display: flex; align-items: baseline; border-bottom: 1px solid var(--border); cursor: pointer; }
+.grow-row.alt { background: color-mix(in srgb, var(--text) 5%, transparent); }  /* Zebrastreifen (hell/dunkel-tauglich) */
 .grow-row:hover { background: var(--surface-hover); }
 .grow-row.open { background: var(--surface-2); }
 .gcol { padding: 4px 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
