@@ -1,7 +1,8 @@
 <script setup>
-// Eigenständiges, großes Log-Fenster (route meta.bare, per window.open geöffnet):
-// strukturierte Ansicht des gespeicherten Syslogs eines Geräts, filterbar nach Log-Typ/Schwere/Text.
-// Eine Zeile pro Eintrag (einzeilig, Klick = alle Felder aufklappen) – dadurch keine überlappenden Zeilen.
+// Großes Log-Fenster (route meta.bare, per window.open geöffnet) im Stil der Sophos-Protokollansicht:
+// Tabs je Log-Art (Firewall, WAF, Content Filtering, Event, System Health …), je Tab eine echte
+// Tabelle mit typgerechten Spalten und passenden Filtern (Aktion Erlaubt/Verweigert, Kategorie,
+// Schwere, Volltext). Zeile anklicken = alle Rohfelder.
 import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { get } from '../api'
@@ -9,15 +10,17 @@ import { get } from '../api'
 const route = useRoute()
 const id = Number(route.params.id)
 
-const info = ref({ port: 514, source: null, configured: null, sources: [], types: [], device: '' })
+const info = ref({ port: 514, source: null, configured: null, sources: [], types: [], subtypes: [], device: '' })
 const lines = ref([])
 const connected = ref(false)
 const paused = ref(false)
 const autoscroll = ref(true)
 const source = ref(null)
-const logType = ref('')
+const activeType = ref('')     // '' = Alle
+const subtype = ref('')        // Aktion/Subtyp (serverseitig)
 const maxSev = ref('')
 const q = ref('')
+const extraVal = ref('')       // typ-spezifischer Zusatzfilter (z. B. Kategorie), clientseitig
 const expanded = ref(new Set())
 const pane = ref(null)
 const now = ref(Date.now())
@@ -34,25 +37,103 @@ function parseKV(msg) {
   return out
 }
 function fieldsOf(l) { if (!l._f) l._f = parseKV(l.msg); return l._f }
-function kind(l) { const f = fieldsOf(l); return [l.log_type, f.log_component].filter(Boolean).join(' · ') }
-function summary(l) {
-  const f = fieldsOf(l)
-  const keys = Object.keys(f).filter(k => !BOILER.has(k))
-  return keys.length ? keys.map(k => `${k}=${f[k]}`).join('  ') : l.msg
+function hostport(ip, port) { return ip ? (port ? `${ip}:${port}` : ip) : '' }
+function healthVals(f) { return Object.entries(f).filter(([k]) => !BOILER.has(k)).map(([k, v]) => `${k}=${v}`).join('  ') }
+function actCls(st) {
+  const s = (st || '').toLowerCase()
+  if (['denied', 'drop', 'dropped', 'deny', 'blocked', 'reset'].includes(s)) return 'deny'
+  if (['allowed', 'allow', 'accept', 'permitted'].includes(s)) return 'allow'
+  return 'neutral'
 }
+
+// Spaltenlayout je Log-Art. get(l, f) liefert den Zelltext; act:true nutzt Aktions-Farbe.
+const LAYOUTS = {
+  'Firewall': {
+    cols: [
+      { label: 'Aktion', w: '92px', act: true, get: l => l.subtype },
+      { label: 'Regel', w: '64px', get: (l, f) => f.fw_rule_id ? '#' + f.fw_rule_id : '' },
+      { label: 'Quelle', w: '180px', get: (l, f) => hostport(f.src_ip, f.src_port) },
+      { label: 'Ziel', w: '180px', get: (l, f) => hostport(f.dst_ip, f.dst_port) },
+      { label: 'Proto', w: '64px', get: (l, f) => f.protocol },
+      { label: 'Interface', w: '96px', get: (l, f) => f.in_interface || f.out_interface },
+    ],
+  },
+  'Content Filtering': {
+    extra: { field: 'http_category', label: 'Kategorie' },
+    cols: [
+      { label: 'Aktion', w: '92px', act: true, get: l => l.subtype },
+      { label: 'Quelle', w: '150px', get: (l, f) => f.src_ip },
+      { label: 'Kategorie', w: '180px', get: (l, f) => f.http_category },
+      { label: 'Domain', w: '200px', get: (l, f) => f.domain },
+      { label: 'URL', grow: true, get: (l, f) => f.url },
+    ],
+  },
+  'WAF': {
+    cols: [
+      { label: 'Status', w: '64px', get: (l, f) => f.http_status },
+      { label: 'Methode', w: '78px', get: (l, f) => f.http_method },
+      { label: 'Quelle', w: '150px', get: (l, f) => f.src_ip },
+      { label: 'Domain', w: '190px', get: (l, f) => f.domain },
+      { label: 'URL', grow: true, get: (l, f) => f.url },
+      { label: 'Grund', w: '190px', get: (l, f) => f.reason || f.message },
+    ],
+  },
+  'Event': {
+    cols: [
+      { label: 'Komponente', w: '150px', get: (l, f) => f.log_component },
+      { label: 'Subtyp', w: '110px', get: l => l.subtype },
+      { label: 'Status', w: '88px', get: (l, f) => f.status },
+      { label: 'Benutzer', w: '120px', get: (l, f) => f.user_name },
+      { label: 'Quelle', w: '130px', get: (l, f) => f.src_ip },
+      { label: 'Meldung', grow: true, get: (l, f) => f.message },
+    ],
+  },
+  'System Health': {
+    cols: [
+      { label: 'Komponente', w: '160px', get: (l, f) => f.log_component },
+      { label: 'Subtyp', w: '110px', get: l => l.subtype },
+      { label: 'Werte', grow: true, get: (l, f) => healthVals(f) },
+    ],
+  },
+}
+const GENERIC = {
+  cols: [
+    { label: 'Typ', w: '200px', get: (l, f) => [l.log_type, f.log_component].filter(Boolean).join(' · ') },
+    { label: 'Meldung', grow: true, get: (l, f) => healthVals(f) || l.msg },
+  ],
+}
+const layout = computed(() => LAYOUTS[activeType.value] || GENERIC)
+
 function timeOf(l) {
   const f = fieldsOf(l)
   const d = new Date(f.timestamp || l.ts)
   return isNaN(d) ? '' : d.toLocaleTimeString('de-DE')
 }
+function cell(l, c) { return c.get(l, fieldsOf(l)) || '' }
 function toggle(lid) { const s = new Set(expanded.value); s.has(lid) ? s.delete(lid) : s.add(lid); expanded.value = s }
 
+// Tabs (Alle + je Log-Art mit Zähler)
+const tabs = computed(() => [{ type: '', label: 'Alle', lines: info.value.types.reduce((a, t) => a + t.lines, 0) },
+  ...info.value.types.map(t => ({ type: t.type === '—' ? '' : t.type, label: t.type === '—' ? 'Sonstige' : t.type, lines: t.lines }))
+    .filter(t => t.type !== '')])
+
+// clientseitiger Zusatzfilter (Kategorie o. ä.) + abgeleitete Optionen
+const extraField = computed(() => layout.value.extra?.field || null)
+const extraOptions = computed(() => {
+  if (!extraField.value) return []
+  const set = new Map()
+  for (const l of lines.value) { const v = fieldsOf(l)[extraField.value]; if (v) set.set(v, (set.get(v) || 0) + 1) }
+  return [...set.entries()].sort((a, b) => b[1] - a[1]).map(([v, n]) => ({ v, n }))
+})
+const rows = computed(() => (extraField.value && extraVal.value)
+  ? lines.value.filter(l => fieldsOf(l)[extraField.value] === extraVal.value) : lines.value)
+
 const lastTs = computed(() => lines.value.length ? new Date(lines.value[lines.value.length - 1].ts).getTime() : 0)
-// nur werten, wenn der Zeitstempel plausibel ist (> 2020) – schützt vor fehlerhaften ts-Werten
 const staleSec = computed(() => lastTs.value > 1.6e12 ? Math.round((now.value - lastTs.value) / 1000) : null)
 
 function matchLive(l) {
-  if (logType.value && (l.log_type || '') !== logType.value) return false
+  if (activeType.value && (l.log_type || '') !== activeType.value) return false
+  if (subtype.value && (l.subtype || '') !== subtype.value) return false
   if (maxSev.value !== '' && !(l.sev != null && l.sev <= Number(maxSev.value))) return false
   if (q.value && !(l.msg || '').toLowerCase().includes(q.value.toLowerCase())) return false
   return true
@@ -82,7 +163,8 @@ function wsConnect() {
 async function reload() {
   const p = new URLSearchParams({ limit: '2000' })
   if (source.value) p.set('source', source.value)
-  if (logType.value) p.set('log_type', logType.value)
+  if (activeType.value) p.set('log_type', activeType.value)
+  if (subtype.value) p.set('subtype', subtype.value)
   if (maxSev.value !== '') p.set('max_sev', maxSev.value)
   if (q.value) p.set('q', q.value)
   const r = await get(`/network/devices/${id}/syslog?${p}`).catch(() => null)
@@ -90,9 +172,11 @@ async function reload() {
   info.value = r
   if (!source.value) source.value = r.source
   lines.value = r.lines || []
+  expanded.value = new Set()
   wsConnect()
   scrollDown()
 }
+function pickTab(t) { if (activeType.value === t) return; activeType.value = t; subtype.value = ''; extraVal.value = ''; reload() }
 function pickSource(ip) { source.value = ip; lines.value = []; reload() }
 let searchTimer
 function onSearch() { clearTimeout(searchTimer); searchTimer = setTimeout(reload, 350) }
@@ -122,11 +206,23 @@ onUnmounted(() => { if (ws) try { ws.close() } catch {}; clearInterval(clock) })
       <button class="btn sm ghost" @click="reload">↻ Neu laden</button>
     </header>
 
+    <nav class="slog-tabs">
+      <button v-for="t in tabs" :key="t.type" class="tab" :class="{ active: activeType === t.type }" @click="pickTab(t.type)">
+        {{ t.label }} <span class="cnt">{{ t.lines }}</span>
+      </button>
+    </nav>
+
     <div class="slog-filters">
-      <label class="chip">Typ
-        <select v-model="logType" @change="reload">
+      <label v-if="info.subtypes.length" class="chip">Aktion
+        <select v-model="subtype" @change="reload">
           <option value="">alle</option>
-          <option v-for="t in info.types" :key="t.type" :value="t.type === '—' ? '' : t.type">{{ t.type }} ({{ t.lines }})</option>
+          <option v-for="s in info.subtypes" :key="s.subtype" :value="s.subtype">{{ s.subtype }} ({{ s.lines }})</option>
+        </select>
+      </label>
+      <label v-if="extraField" class="chip">{{ layout.extra.label }}
+        <select v-model="extraVal">
+          <option value="">alle</option>
+          <option v-for="o in extraOptions" :key="o.v" :value="o.v">{{ o.v }} ({{ o.n }})</option>
         </select>
       </label>
       <label class="chip">Schwere
@@ -146,24 +242,39 @@ onUnmounted(() => { if (ws) try { ws.close() } catch {}; clearInterval(clock) })
     </div>
 
     <div ref="pane" class="slog-body" @scroll="onScroll">
-      <div v-if="!lines.length" class="empty" style="padding:40px">Keine Log-Einträge für die aktuelle Auswahl.</div>
-      <template v-else v-for="l in lines" :key="l.id">
-        <div class="entry" :class="{ open: expanded.has(l.id) }" @click="toggle(l.id)">
-          <span class="e-time mono">{{ timeOf(l) }}</span>
-          <span class="e-sev" :class="sevClass(l.sev)">{{ l.sev_label || '·' }}</span>
-          <span class="e-type">{{ kind(l) || '—' }}</span>
-          <span class="e-msg mono">{{ summary(l) }}</span>
-        </div>
-        <div v-if="expanded.has(l.id)" class="detail">
-          <div class="fields">
-            <template v-for="(v, k) in fieldsOf(l)" :key="k"><span class="fk">{{ k }}</span><span class="fv mono">{{ v }}</span></template>
-            <template v-if="!Object.keys(fieldsOf(l)).length"><span class="fk">msg</span><span class="fv mono">{{ l.msg }}</span></template>
-          </div>
-        </div>
-      </template>
+      <div v-if="!rows.length" class="empty" style="padding:40px">Keine Log-Einträge für die aktuelle Auswahl.</div>
+      <table v-else class="slog-table">
+        <thead>
+          <tr>
+            <th class="th-time">Zeit</th>
+            <th class="th-sev">Schwere</th>
+            <th v-for="c in layout.cols" :key="c.label" :style="c.w ? { width: c.w } : {}">{{ c.label }}</th>
+          </tr>
+        </thead>
+        <tbody>
+          <template v-for="l in rows" :key="l.id">
+            <tr class="row" :class="{ open: expanded.has(l.id) }" @click="toggle(l.id)">
+              <td class="td-time mono">{{ timeOf(l) }}</td>
+              <td class="td-sev"><span class="sev" :class="sevClass(l.sev)">{{ l.sev_label || '·' }}</span></td>
+              <td v-for="c in layout.cols" :key="c.label" :title="cell(l, c)">
+                <span v-if="c.act" class="act" :class="actCls(cell(l, c))">{{ cell(l, c) || '·' }}</span>
+                <span v-else class="mono">{{ cell(l, c) }}</span>
+              </td>
+            </tr>
+            <tr v-if="expanded.has(l.id)" class="detail">
+              <td :colspan="2 + layout.cols.length">
+                <div class="fields">
+                  <template v-for="(v, k) in fieldsOf(l)" :key="k"><span class="fk">{{ k }}</span><span class="fv mono">{{ v }}</span></template>
+                  <template v-if="!Object.keys(fieldsOf(l)).length"><span class="fk">msg</span><span class="fv mono">{{ l.msg }}</span></template>
+                </div>
+              </td>
+            </tr>
+          </template>
+        </tbody>
+      </table>
     </div>
 
-    <footer class="slog-foot muted small">{{ lines.length }} Einträge · dauerhaft gespeichert (~30 Tage) · Zeile anklicken für alle Felder</footer>
+    <footer class="slog-foot muted small">{{ rows.length }} Einträge · dauerhaft gespeichert (~30 Tage) · Zeile anklicken für alle Felder</footer>
   </div>
 </template>
 
@@ -176,18 +287,31 @@ onUnmounted(() => { if (ws) try { ws.close() } catch {}; clearInterval(clock) })
 .chip { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }
 .chip select, .slog-head select { background: var(--surface-2); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 4px 6px; }
 
-.slog-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; }
-.entry { display: flex; align-items: baseline; gap: 12px; padding: 4px 14px; border-bottom: 1px solid var(--border);
-  cursor: pointer; line-height: 1.5; }
-.entry:hover { background: var(--surface-hover); }
-.entry.open { background: var(--surface-2); }
-.e-time { flex: 0 0 72px; color: var(--text-dim); white-space: nowrap; }
-.e-sev { flex: 0 0 64px; font-weight: 600; white-space: nowrap; }
-.e-sev.crit { color: var(--crit); } .e-sev.warn { color: var(--warn); } .e-sev.info { color: var(--info); } .e-sev.dim { color: var(--text-dim); }
-.e-type { flex: 0 0 200px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--muted); }
-.e-msg { flex: 1 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--text); }
+.slog-tabs { display: flex; gap: 4px; padding: 6px 12px 0; border-bottom: 1px solid var(--border); flex: 0 0 auto; overflow-x: auto; }
+.tab { background: transparent; border: 0; border-bottom: 2px solid transparent; color: var(--muted); padding: 6px 12px 8px;
+  cursor: pointer; white-space: nowrap; font-size: 13px; }
+.tab:hover { color: var(--text); }
+.tab.active { color: var(--text); border-bottom-color: var(--accent, #4a90d9); font-weight: 600; }
+.tab .cnt { font-size: 11px; color: var(--text-dim); margin-left: 2px; }
 
-.detail { padding: 8px 14px 12px 98px; background: var(--surface); border-bottom: 1px solid var(--border); }
+.slog-body { flex: 1 1 auto; min-height: 0; overflow: auto; }
+.slog-table { width: 100%; border-collapse: collapse; table-layout: fixed; }
+.slog-table thead th { position: sticky; top: 0; z-index: 1; background: var(--surface-2); text-align: left;
+  font-weight: 600; color: var(--muted); font-size: 11.5px; padding: 6px 8px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+.th-time { width: 72px; } .th-sev { width: 76px; }
+.slog-table td { padding: 4px 8px; border-bottom: 1px solid var(--border); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.row { cursor: pointer; }
+.row:hover td { background: var(--surface-hover); }
+.row.open td { background: var(--surface-2); }
+.td-time { color: var(--text-dim); } .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+.sev { font-weight: 600; }
+.sev.crit { color: var(--crit); } .sev.warn { color: var(--warn); } .sev.info { color: var(--info); } .sev.dim { color: var(--text-dim); }
+.act { display: inline-block; padding: 1px 8px; border-radius: 10px; font-size: 11.5px; font-weight: 600; }
+.act.deny { background: color-mix(in srgb, var(--crit) 22%, transparent); color: var(--crit); }
+.act.allow { background: color-mix(in srgb, var(--ok, #3fb950) 22%, transparent); color: var(--ok, #3fb950); }
+.act.neutral { background: var(--surface-2); color: var(--muted); }
+
+.detail td { background: var(--surface); padding: 8px 12px 12px; white-space: normal; }
 .fields { display: grid; grid-template-columns: max-content 1fr; gap: 3px 16px; }
 .fk { color: var(--muted); }
 .fv { word-break: break-all; }

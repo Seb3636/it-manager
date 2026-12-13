@@ -134,7 +134,7 @@ _COLS = "id, ts, sev, facility, host, msg, log_type, subtype"
 
 
 def tail(ip: str, limit: int = 500, log_type: str | None = None, q: str | None = None,
-         max_sev: int | None = None) -> list[dict]:
+         max_sev: int | None = None, subtype: str | None = None) -> list[dict]:
     if not _db:
         return []
     where = ["ip=?"]
@@ -142,6 +142,9 @@ def tail(ip: str, limit: int = 500, log_type: str | None = None, q: str | None =
     if log_type:
         where.append("log_type=?")
         args.append(log_type)
+    if subtype:
+        where.append("subtype=?")
+        args.append(subtype)
     if max_sev is not None:          # only lines at this severity or worse (lower number = worse)
         where.append("sev IS NOT NULL AND sev<=?")
         args.append(max_sev)
@@ -160,6 +163,15 @@ def types(ip: str) -> list[dict]:
     cur = _db.execute("SELECT COALESCE(log_type,'—'), COUNT(*) FROM lines WHERE ip=? GROUP BY log_type "
                       "ORDER BY COUNT(*) DESC", (ip,))
     return [{"type": r[0], "lines": r[1]} for r in cur.fetchall()]
+
+
+def subtypes(ip: str, log_type: str) -> list[dict]:
+    """Distinct subtypes (e.g. Allowed/Denied) for a given log type – drives the per-tab action filter."""
+    if not _db or not log_type:
+        return []
+    cur = _db.execute("SELECT subtype, COUNT(*) FROM lines WHERE ip=? AND log_type=? AND subtype IS NOT NULL "
+                      "GROUP BY subtype ORDER BY COUNT(*) DESC", (ip, log_type))
+    return [{"subtype": r[0], "lines": r[1]} for r in cur.fetchall()]
 
 
 def sources() -> list[dict]:
