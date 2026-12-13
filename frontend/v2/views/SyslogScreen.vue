@@ -110,6 +110,7 @@ function timeOf(l) {
   return isNaN(d) ? '' : d.toLocaleTimeString('de-DE')
 }
 function cell(l, c) { return c.get(l, fieldsOf(l)) || '' }
+function colStyle(c) { return c.grow ? { flex: '1 1 0', minWidth: '160px' } : { flex: `0 0 ${c.w || '120px'}` } }
 function toggle(lid) { const s = new Set(expanded.value); s.has(lid) ? s.delete(lid) : s.add(lid); expanded.value = s }
 
 // Tabs (Alle + je Log-Art mit Zähler)
@@ -243,35 +244,29 @@ onUnmounted(() => { if (ws) try { ws.close() } catch {}; clearInterval(clock) })
 
     <div ref="pane" class="slog-body" @scroll="onScroll">
       <div v-if="!rows.length" class="empty" style="padding:40px">Keine Log-Einträge für die aktuelle Auswahl.</div>
-      <table v-else class="slog-table">
-        <thead>
-          <tr>
-            <th class="th-time">Zeit</th>
-            <th class="th-sev">Schwere</th>
-            <th v-for="c in layout.cols" :key="c.label" :style="c.w ? { width: c.w } : {}">{{ c.label }}</th>
-          </tr>
-        </thead>
-        <tbody>
-          <template v-for="l in rows" :key="l.id">
-            <tr class="row" :class="{ open: expanded.has(l.id) }" @click="toggle(l.id)">
-              <td class="td-time mono">{{ timeOf(l) }}</td>
-              <td class="td-sev"><span class="sev" :class="sevClass(l.sev)">{{ l.sev_label || '·' }}</span></td>
-              <td v-for="c in layout.cols" :key="c.label" :title="cell(l, c)">
-                <span v-if="c.act" class="act" :class="actCls(cell(l, c))">{{ cell(l, c) || '·' }}</span>
-                <span v-else class="mono">{{ cell(l, c) }}</span>
-              </td>
-            </tr>
-            <tr v-if="expanded.has(l.id)" class="detail">
-              <td :colspan="2 + layout.cols.length">
-                <div class="fields">
-                  <template v-for="(v, k) in fieldsOf(l)" :key="k"><span class="fk">{{ k }}</span><span class="fv mono">{{ v }}</span></template>
-                  <template v-if="!Object.keys(fieldsOf(l)).length"><span class="fk">msg</span><span class="fv mono">{{ l.msg }}</span></template>
-                </div>
-              </td>
-            </tr>
-          </template>
-        </tbody>
-      </table>
+      <div v-else class="grid">
+        <div class="ghead">
+          <span class="gcol" style="flex:0 0 72px">Zeit</span>
+          <span class="gcol" style="flex:0 0 72px">Schwere</span>
+          <span v-for="c in layout.cols" :key="c.label" class="gcol" :style="colStyle(c)">{{ c.label }}</span>
+        </div>
+        <template v-for="l in rows" :key="l.id">
+          <div class="grow-row" :class="{ open: expanded.has(l.id) }" @click="toggle(l.id)">
+            <span class="gcol time mono" style="flex:0 0 72px">{{ timeOf(l) }}</span>
+            <span class="gcol" style="flex:0 0 72px"><span class="sev" :class="sevClass(l.sev)">{{ l.sev_label || '·' }}</span></span>
+            <span v-for="c in layout.cols" :key="c.label" class="gcol" :style="colStyle(c)" :title="cell(l, c)">
+              <span v-if="c.act" class="act" :class="actCls(cell(l, c))">{{ cell(l, c) || '·' }}</span>
+              <span v-else class="mono">{{ cell(l, c) }}</span>
+            </span>
+          </div>
+          <div v-if="expanded.has(l.id)" class="detail">
+            <div class="fields">
+              <template v-for="(v, k) in fieldsOf(l)" :key="k"><span class="fk">{{ k }}</span><span class="fv mono">{{ v }}</span></template>
+              <template v-if="!Object.keys(fieldsOf(l)).length"><span class="fk">msg</span><span class="fv mono">{{ l.msg }}</span></template>
+            </div>
+          </div>
+        </template>
+      </div>
     </div>
 
     <footer class="slog-foot muted small">{{ rows.length }} Einträge · dauerhaft gespeichert (~30 Tage) · Zeile anklicken für alle Felder</footer>
@@ -295,15 +290,16 @@ onUnmounted(() => { if (ws) try { ws.close() } catch {}; clearInterval(clock) })
 .tab .cnt { font-size: 11px; color: var(--text-dim); margin-left: 2px; }
 
 .slog-body { flex: 1 1 auto; min-height: 0; overflow: auto; }
-.slog-table { width: 100%; border-collapse: collapse; table-layout: fixed; }
-.slog-table thead th { position: sticky; top: 0; z-index: 1; background: var(--surface-2); text-align: left;
-  font-weight: 600; color: var(--muted); font-size: 11.5px; padding: 6px 8px; border-bottom: 1px solid var(--border); white-space: nowrap; }
-.th-time { width: 72px; } .th-sev { width: 76px; }
-.slog-table td { padding: 4px 8px; border-bottom: 1px solid var(--border); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.row { cursor: pointer; }
-.row:hover td { background: var(--surface-hover); }
-.row.open td { background: var(--surface-2); }
-.td-time { color: var(--text-dim); } .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+.grid { min-width: min-content; }
+.ghead { display: flex; position: sticky; top: 0; z-index: 1; background: var(--surface-2);
+  border-bottom: 1px solid var(--border); }
+.ghead .gcol { font-weight: 600; color: var(--muted); font-size: 11.5px; padding: 6px 8px; }
+.grow-row { display: flex; align-items: baseline; border-bottom: 1px solid var(--border); cursor: pointer; }
+.grow-row:hover { background: var(--surface-hover); }
+.grow-row.open { background: var(--surface-2); }
+.gcol { padding: 4px 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.gcol.time { color: var(--text-dim); }
+.mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
 .sev { font-weight: 600; }
 .sev.crit { color: var(--crit); } .sev.warn { color: var(--warn); } .sev.info { color: var(--info); } .sev.dim { color: var(--text-dim); }
 .act { display: inline-block; padding: 1px 8px; border-radius: 10px; font-size: 11.5px; font-weight: 600; }
@@ -311,7 +307,7 @@ onUnmounted(() => { if (ws) try { ws.close() } catch {}; clearInterval(clock) })
 .act.allow { background: color-mix(in srgb, var(--ok, #3fb950) 22%, transparent); color: var(--ok, #3fb950); }
 .act.neutral { background: var(--surface-2); color: var(--muted); }
 
-.detail td { background: var(--surface); padding: 8px 12px 12px; white-space: normal; }
+.detail { background: var(--surface); padding: 8px 12px 12px; white-space: normal; border-bottom: 1px solid var(--border); }
 .fields { display: grid; grid-template-columns: max-content 1fr; gap: 3px 16px; }
 .fk { color: var(--muted); }
 .fv { word-break: break-all; }
