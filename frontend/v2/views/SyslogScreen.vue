@@ -112,7 +112,13 @@ function timeOf(l) {
   return isNaN(d) ? '' : d.toLocaleTimeString('de-DE')
 }
 function cell(l, c) { return c.get(l, fieldsOf(l)) || '' }
-function colStyle(c) { return c.grow ? { flex: '1 1 0', minWidth: '160px' } : { flex: `0 0 ${c.w || '120px'}` } }
+// Spalten füllen die Fensterbreite: proportional zur Grundbreite wachsen (grow-Spalte stärker),
+// aber bei schmalem Fenster schrumpfen (Ellipsis).
+function colStyle(c) {
+  if (c.grow) return { flex: '400 1 220px', minWidth: '160px' }
+  const n = parseInt(c.w) || 100
+  return { flex: `${n} 1 ${n}px` }
+}
 function toggle(lid) { const s = new Set(expanded.value); s.has(lid) ? s.delete(lid) : s.add(lid); expanded.value = s }
 
 // Tabs je Log-Art mit Zähler (kein „Alle" – jede Art hat ihre eigene Spalten-/Filter-Ansicht)
@@ -247,13 +253,13 @@ onUnmounted(() => { if (ws) try { ws.close() } catch {}; clearInterval(clock) })
       <div v-if="!rows.length" class="empty" style="padding:40px">Keine Log-Einträge für die aktuelle Auswahl.</div>
       <div v-else class="grid">
         <div class="ghead">
-          <span class="gcol" style="flex:0 0 72px">Zeit</span>
+          <span class="gcol" style="flex:0 0 88px">Zeit</span>
           <span class="gcol" style="flex:0 0 72px">Schwere</span>
           <span v-for="c in layout.cols" :key="c.label" class="gcol" :style="colStyle(c)">{{ c.label }}</span>
         </div>
         <template v-for="l in rows" :key="l.id">
           <div class="grow-row" :class="{ open: expanded.has(l.id) }" @click="toggle(l.id)">
-            <span class="gcol time mono" style="flex:0 0 72px">{{ timeOf(l) }}</span>
+            <span class="gcol time mono" style="flex:0 0 88px">{{ timeOf(l) }}</span>
             <span class="gcol" style="flex:0 0 72px"><span class="sev" :class="sevClass(l.sev)">{{ l.sev_label || '·' }}</span></span>
             <span v-for="c in layout.cols" :key="c.label" class="gcol" :style="colStyle(c)" :title="cell(l, c)">
               <span v-if="c.act" class="act" :class="actCls(cell(l, c))">{{ cell(l, c) || '·' }}</span>
@@ -291,8 +297,10 @@ onUnmounted(() => { if (ws) try { ws.close() } catch {}; clearInterval(clock) })
 .tab .cnt { font-size: 11px; color: var(--text-dim); margin-left: 2px; }
 
 .slog-body { flex: 1 1 auto; min-height: 0; overflow: auto; }
-.grid { min-width: min-content; }
-.ghead { display: flex; position: sticky; top: 0; z-index: 1; background: var(--surface-2);
+.grid { width: 100%; }
+/* --surface-2 ist halbtransparent → über solidem --bg schichten, sonst scheinen Zeilen durch den Kopf */
+.ghead { display: flex; position: sticky; top: 0; z-index: 2;
+  background: linear-gradient(var(--surface-2), var(--surface-2)), var(--bg);
   border-bottom: 1px solid var(--border); }
 .ghead .gcol { font-weight: 600; color: var(--muted); font-size: 11.5px; padding: 6px 8px; }
 .grow-row { display: flex; align-items: baseline; border-bottom: 1px solid var(--border); cursor: pointer; }
