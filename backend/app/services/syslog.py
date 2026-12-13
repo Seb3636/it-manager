@@ -35,8 +35,8 @@ _PRI = re.compile(rb"^<(\d{1,3})>")
 _VER = re.compile(rb"^\d{1,2}\s")                                  # RFC 5424 version digit right after <PRI>
 # RFC 3164 header: "Mmm dd hh:mm:ss host tag…" – strip to a cleaner message while keeping the host.
 _RFC3164 = re.compile(r"^([A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})\s+(\S+)\s+(.*)$", re.S)
-# RFC 5424 header remainder after <PRI>: "VER TIMESTAMP HOST APP PROCID MSGID ..."
-_RFC5424 = re.compile(r"^\d{1,2}\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(.*)$", re.S)
+# RFC 5424 header remainder after <PRI>: "VER TIMESTAMP HOST APP PROCID MSGID [SD|-] MSG"
+_RFC5424 = re.compile(r"^\d{1,2}\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(?:-\s+)?(.*)$", re.S)
 
 _subs: dict[str, set[asyncio.Queue]] = defaultdict(set)
 _pending: list[tuple] = []          # rows waiting to be flushed to disk
