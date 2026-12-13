@@ -52,10 +52,12 @@ const LAYOUTS = {
     cols: [
       { label: 'Aktion', w: '92px', act: true, get: l => l.subtype },
       { label: 'Regel', w: '64px', get: (l, f) => f.fw_rule_id ? '#' + f.fw_rule_id : '' },
-      { label: 'Quelle', w: '180px', get: (l, f) => hostport(f.src_ip, f.src_port) },
-      { label: 'Ziel', w: '180px', get: (l, f) => hostport(f.dst_ip, f.dst_port) },
+      { label: 'Quell-IP', w: '140px', get: (l, f) => f.src_ip },
+      { label: 'Ziel-IP', w: '140px', get: (l, f) => f.dst_ip },
+      { label: 'Ziel-Port', w: '78px', get: (l, f) => f.dst_port },
       { label: 'Proto', w: '64px', get: (l, f) => f.protocol },
-      { label: 'Interface', w: '96px', get: (l, f) => f.in_interface || f.out_interface },
+      { label: 'Quell-Interface', w: '120px', get: (l, f) => f.in_interface },
+      { label: 'Ziel-Interface', w: '120px', get: (l, f) => f.out_interface },
     ],
   },
   'Content Filtering': {
@@ -113,10 +115,8 @@ function cell(l, c) { return c.get(l, fieldsOf(l)) || '' }
 function colStyle(c) { return c.grow ? { flex: '1 1 0', minWidth: '160px' } : { flex: `0 0 ${c.w || '120px'}` } }
 function toggle(lid) { const s = new Set(expanded.value); s.has(lid) ? s.delete(lid) : s.add(lid); expanded.value = s }
 
-// Tabs (Alle + je Log-Art mit Zähler)
-const tabs = computed(() => [{ type: '', label: 'Alle', lines: info.value.types.reduce((a, t) => a + t.lines, 0) },
-  ...info.value.types.map(t => ({ type: t.type === '—' ? '' : t.type, label: t.type === '—' ? 'Sonstige' : t.type, lines: t.lines }))
-    .filter(t => t.type !== '')])
+// Tabs je Log-Art mit Zähler (kein „Alle" – jede Art hat ihre eigene Spalten-/Filter-Ansicht)
+const tabs = computed(() => info.value.types.map(t => ({ type: t.type, label: t.type === '—' ? 'Sonstige' : t.type, lines: t.lines })))
 
 // clientseitiger Zusatzfilter (Kategorie o. ä.) + abgeleitete Optionen
 const extraField = computed(() => layout.value.extra?.field || null)
@@ -133,7 +133,7 @@ const lastTs = computed(() => lines.value.length ? new Date(lines.value[lines.va
 const staleSec = computed(() => lastTs.value > 1.6e12 ? Math.round((now.value - lastTs.value) / 1000) : null)
 
 function matchLive(l) {
-  if (activeType.value && (l.log_type || '') !== activeType.value) return false
+  if (activeType.value && activeType.value !== '—' && (l.log_type || '') !== activeType.value) return false
   if (subtype.value && (l.subtype || '') !== subtype.value) return false
   if (maxSev.value !== '' && !(l.sev != null && l.sev <= Number(maxSev.value))) return false
   if (q.value && !(l.msg || '').toLowerCase().includes(q.value.toLowerCase())) return false
@@ -164,7 +164,7 @@ function wsConnect() {
 async function reload() {
   const p = new URLSearchParams({ limit: '2000' })
   if (source.value) p.set('source', source.value)
-  if (activeType.value) p.set('log_type', activeType.value)
+  if (activeType.value && activeType.value !== '—') p.set('log_type', activeType.value)
   if (subtype.value) p.set('subtype', subtype.value)
   if (maxSev.value !== '') p.set('max_sev', maxSev.value)
   if (q.value) p.set('q', q.value)
@@ -186,6 +186,7 @@ onMounted(async () => {
   document.title = `Log · Gerät ${id}`
   await reload()
   if (info.value.device) document.title = `Log · ${info.value.device}`
+  if (!activeType.value && info.value.types.length) pickTab(info.value.types[0].type)  // Standard: häufigste Log-Art
   clock = setInterval(() => { now.value = Date.now() }, 1000)
 })
 onUnmounted(() => { if (ws) try { ws.close() } catch {}; clearInterval(clock) })
