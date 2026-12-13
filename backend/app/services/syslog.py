@@ -30,6 +30,10 @@ SEVERITY = ["emerg", "alert", "crit", "err", "warning", "notice", "info", "debug
 FACILITY = ["kern", "user", "mail", "daemon", "auth", "syslog", "lpr", "news", "uucp", "cron", "authpriv",
             "ftp", "ntp", "audit", "alert", "clock", "local0", "local1", "local2", "local3", "local4",
             "local5", "local6", "local7"]
+# severity words some devices (e.g. Sophos) put in the message, mapped to the syslog severity index
+SEV_WORD = {"emergency": 0, "emerg": 0, "alert": 1, "critical": 2, "crit": 2, "error": 3, "err": 3,
+            "warning": 4, "warn": 4, "notice": 5, "notification": 5, "information": 6, "informational": 6,
+            "info": 6, "debug": 7}
 
 _PRI = re.compile(rb"^<(\d{1,3})>")
 _VER = re.compile(rb"^\d{1,2}\s")                                  # RFC 5424 version digit right after <PRI>
@@ -37,6 +41,12 @@ _VER = re.compile(rb"^\d{1,2}\s")                                  # RFC 5424 ve
 _RFC3164 = re.compile(r"^([A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})\s+(\S+)\s+(.*)$", re.S)
 # RFC 5424 header remainder after <PRI>: "VER TIMESTAMP HOST APP PROCID MSGID [SD|-] MSG"
 _RFC5424 = re.compile(r"^\d{1,2}\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(?:-\s+)?(.*)$", re.S)
+
+
+def _field(text: str, key: str) -> str | None:
+    """Extract a key=value / key=\"value\" field (Sophos & co. send key=value messages)."""
+    m = re.search(rf'\b{key}=(?:"([^"]*)"|(\S+))', text)
+    return (m.group(1) if m.group(1) is not None else m.group(2)) if m else None
 
 _subs: dict[str, set[asyncio.Queue]] = defaultdict(set)
 _pending: list[tuple] = []          # rows waiting to be flushed to disk
@@ -82,16 +92,21 @@ def _parse(raw: bytes) -> dict | None:
     text = "".join(ch for ch in text if ch >= " " or ch == "\t").strip()
     if not text:
         return None
+    log_type = _field(text, "log_type")
+    subtype = _field(text, "log_subtype")
+    sev_word = (_field(text, "severity") or "").lower()
+    if sev_word in SEV_WORD:                 # a device-provided severity word is more meaningful than the facility PRI
+        sev = SEV_WORD[sev_word]
     return {"id": next(_seq), "ts": time.time(), "sev": sev,
             "sev_label": SEVERITY[sev] if sev is not None else None,
             "facility": FACILITY[fac] if fac is not None and fac < len(FACILITY) else fac,
-            "host": host, "msg": text}
+            "host": host, "msg": text, "log_type": log_type, "subtype": subtype}
 
 
 def _row_to_dict(r) -> dict:
     return {"id": r[0], "ts": datetime.fromtimestamp(r[1], timezone.utc).isoformat(), "sev": r[2],
             "sev_label": SEVERITY[r[2]] if r[2] is not None and r[2] < len(SEVERITY) else None,
-            "facility": r[3], "host": r[4], "msg": r[5]}
+            "facility": r[3], "host": r[4], "msg": r[5], "log_type": r[6], "subtype": r[7]}
 
 
 # ------------------------------------------------------------------ ingest
@@ -104,7 +119,8 @@ def feed(ip: str, raw: bytes):
         rec = _parse(line)
         if not rec:
             continue
-        _pending.append((rec["id"], ip, rec["ts"], rec["sev"], rec["facility"], rec["host"], rec["msg"]))
+        _pending.append((rec["id"], ip, rec["ts"], rec["sev"], rec["facility"], rec["host"], rec["msg"],
+                         rec["log_type"], rec["subtype"]))
         if subs:
             for q in list(subs):
                 try:
@@ -114,12 +130,36 @@ def feed(ip: str, raw: bytes):
 
 
 # ------------------------------------------------------------------ queries
-def tail(ip: str, limit: int = 500) -> list[dict]:
+_COLS = "id, ts, sev, facility, host, msg, log_type, subtype"
+
+
+def tail(ip: str, limit: int = 500, log_type: str | None = None, q: str | None = None,
+         max_sev: int | None = None) -> list[dict]:
     if not _db:
         return []
-    cur = _db.execute("SELECT id, ts, sev, facility, host, msg FROM lines WHERE ip=? ORDER BY id DESC LIMIT ?",
-                      (ip, max(1, min(limit, MAX_LINES))))
+    where = ["ip=?"]
+    args: list = [ip]
+    if log_type:
+        where.append("log_type=?")
+        args.append(log_type)
+    if max_sev is not None:          # only lines at this severity or worse (lower number = worse)
+        where.append("sev IS NOT NULL AND sev<=?")
+        args.append(max_sev)
+    if q:
+        where.append("msg LIKE ?")
+        args.append(f"%{q}%")
+    args.append(max(1, min(limit, MAX_LINES)))
+    cur = _db.execute(f"SELECT {_COLS} FROM lines WHERE {' AND '.join(where)} ORDER BY id DESC LIMIT ?", args)
     return [_row_to_dict(r) for r in reversed(cur.fetchall())]
+
+
+def types(ip: str) -> list[dict]:
+    """Distinct log types seen for a source (for the filter dropdown), most frequent first."""
+    if not _db:
+        return []
+    cur = _db.execute("SELECT COALESCE(log_type,'—'), COUNT(*) FROM lines WHERE ip=? GROUP BY log_type "
+                      "ORDER BY COUNT(*) DESC", (ip,))
+    return [{"type": r[0], "lines": r[1]} for r in cur.fetchall()]
 
 
 def sources() -> list[dict]:
@@ -151,9 +191,15 @@ def _init_db():
     conn.execute("PRAGMA synchronous=NORMAL")
     conn.execute("CREATE TABLE IF NOT EXISTS lines "
                  "(id INTEGER PRIMARY KEY, ip TEXT NOT NULL, ts REAL NOT NULL, sev INTEGER, "
-                 " facility TEXT, host TEXT, msg TEXT NOT NULL)")
+                 " facility TEXT, host TEXT, msg TEXT NOT NULL, log_type TEXT, subtype TEXT)")
+    for col in ("log_type", "subtype"):   # additive migration for an existing table
+        try:
+            conn.execute(f"ALTER TABLE lines ADD COLUMN {col} TEXT")
+        except sqlite3.OperationalError:
+            pass
     conn.execute("CREATE INDEX IF NOT EXISTS ix_lines_ip_id ON lines(ip, id)")
     conn.execute("CREATE INDEX IF NOT EXISTS ix_lines_ts ON lines(ts)")
+    conn.execute("CREATE INDEX IF NOT EXISTS ix_lines_ip_type ON lines(ip, log_type)")
     conn.commit()
     _db = conn
     mx = conn.execute("SELECT COALESCE(MAX(id), 0) FROM lines").fetchone()[0]
@@ -168,8 +214,8 @@ async def _writer():
         if _pending:
             batch, _pending[:] = _pending[:], []
             try:
-                _db.executemany("INSERT OR REPLACE INTO lines (id, ip, ts, sev, facility, host, msg) "
-                                "VALUES (?,?,?,?,?,?,?)", batch)
+                _db.executemany("INSERT OR REPLACE INTO lines (id, ip, ts, sev, facility, host, msg, log_type, subtype) "
+                                "VALUES (?,?,?,?,?,?,?,?,?)", batch)
                 _db.commit()
             except Exception as e:  # noqa: BLE001
                 log.warning("Syslog-Schreiben fehlgeschlagen: %s", e)

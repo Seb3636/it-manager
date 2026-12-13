@@ -57,6 +57,7 @@ async function remember() {
   try { await put(`/network/devices/${props.deviceId}/syslog`, { source_ip: source.value }); info.value.configured = source.value; toast('Quelle gemerkt', 'success') } catch {}
 }
 function clear() { lines.value = [] }
+function openWindow() { window.open(`/syslog/${props.deviceId}`, `itm-syslog-${props.deviceId}`, 'width=1200,height=800') }
 
 onMounted(load)
 onUnmounted(() => { if (ws) try { ws.close() } catch {} })
@@ -71,6 +72,7 @@ onUnmounted(() => { if (ws) try { ws.close() } catch {} })
       <input v-model="filter" class="search" placeholder="filtern …" style="max-width:200px" />
       <button class="btn sm" :class="{ primary: paused }" @click="paused = !paused">{{ paused ? '▶ Weiter' : '⏸ Pause' }}</button>
       <button class="btn sm ghost" @click="clear">Leeren</button>
+      <button class="btn sm" title="Großes Log-Fenster öffnen" @click="openWindow">⤢ Großes Fenster</button>
     </div>
 
     <div class="row wrap" style="margin-bottom:10px;gap:8px;align-items:center">

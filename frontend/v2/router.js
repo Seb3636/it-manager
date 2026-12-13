@@ -13,6 +13,7 @@ const routes = [
   { path: '/hosts/:id', component: () => import('./views/HostDetail.vue'), meta: { title: 'Host' } },
   { path: '/terminal/:id', component: () => import('./views/TerminalWindow.vue'), meta: { title: 'Terminal', bare: true } },
   { path: '/screen/:id', component: () => import('./views/DesktopWindow.vue'), meta: { title: 'Bildschirm', bare: true } },
+  { path: '/syslog/:id', component: () => import('./views/SyslogScreen.vue'), meta: { title: 'Log', bare: true } },
   { path: '/network', component: () => import('./views/Network.vue'), meta: { title: 'Netzwerk' } },
   { path: '/docker/:hid?/:project?', component: () => import('./views/Docker.vue'), meta: { title: 'Docker' } },
   { path: '/webproxy', component: () => import('./views/VirtualBrowser.vue'), meta: { title: 'Virtueller Browser' } },

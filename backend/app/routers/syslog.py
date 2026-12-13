@@ -43,12 +43,15 @@ def _visible(d: NetworkDevice | None, user) -> NetworkDevice:
 
 
 @router.get("/network/devices/{did}/syslog")
-def device_syslog(did: int, source: str | None = None, limit: int = 500,
+def device_syslog(did: int, source: str | None = None, limit: int = 500, log_type: str | None = None,
+                  q: str | None = None, max_sev: int | None = None,
                   db: Session = Depends(get_db), user=Depends(require("operator"))):
     d = _visible(db.get(NetworkDevice, did), user)
     ip = source or _device_ip(d)
+    lt = log_type if log_type not in (None, "", "—") else None
     return {"port": syslog.ADVERTISED_PORT, "source": ip, "configured": _device_ip(d),
-            "sources": syslog.sources(), "lines": syslog.tail(ip, min(limit, syslog.MAX_LINES)) if ip else []}
+            "sources": syslog.sources(), "types": syslog.types(ip) if ip else [], "device": d.name,
+            "lines": syslog.tail(ip, min(limit, syslog.MAX_LINES), lt, q, max_sev) if ip else []}
 
 
 class SourceIn(BaseModel):
