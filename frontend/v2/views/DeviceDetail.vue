@@ -9,7 +9,6 @@ import DeviceForm from '../components/DeviceForm.vue'
 import ConnectedTo from '../components/ConnectedTo.vue'
 import PortLinkEditor from '../components/PortLinkEditor.vue'
 import PortTarget from '../components/PortTarget.vue'
-import SyslogView from '../components/SyslogView.vue'
 
 const editing = ref(false)
 function onSaved() { editing.value = false; loadDev() }
@@ -177,6 +176,7 @@ const uFmt = (v, unit, d = 0) => v == null ? '–' : `${Number(v).toLocaleString
 const uRuntime = m => m == null ? '–' : m >= 60 ? `${Math.floor(m / 60)} h ${Math.round(m % 60)} min` : `${Math.round(m)} min`
 
 // ---- Sophos firewall (read-only summary) ----
+function openLog() { window.open(`/syslog/${id}`, `itm-syslog-${id}`, 'width=1280,height=860') }
 const sSum = computed(() => dev.value?.sophos || {})
 const sApi = computed(() => dev.value?.snapshot?.sophos?.api || {})
 const sUpd = computed(() => dev.value?.snapshot?.sophos?.updates || null)
@@ -228,6 +228,7 @@ const hasUps = computed(() => metrics.value.some(m => m.ups_charge != null))
         <button v-if="can('operator')" class="btn sm ghost" :disabled="busy.pause" @click="togglePause">
           {{ dev.paused ? '▶ Fortsetzen' : '⏸ Pausieren' }}
         </button>
+        <button v-if="dev.integration === 'sophos'" class="btn sm" @click="openLog">📋 Protokoll / Log öffnen</button>
         <button v-if="can('admin')" class="btn sm ghost" @click="editing = true">✎ Bearbeiten</button>
         <a :href="`/classic/network/${id}`" class="btn sm ghost">klassische Ansicht →</a>
       </div>
@@ -430,7 +431,6 @@ const hasUps = computed(() => metrics.value.some(m => m.ups_charge != null))
     </div>
 
     <!-- Sophos: Live-Log via Syslog -->
-    <SyslogView v-if="dev.integration === 'sophos'" :device-id="dev.id" :address="dev.address" />
 
     <!-- UniFi: Firmware-Updates-Hinweis (read-only) -->
     <div v-if="dev.integration === 'unifi' && (uiSum.firmware_updates || []).length" class="card" style="margin-bottom:18px" :style="{ borderColor: 'var(--warn)' }">
