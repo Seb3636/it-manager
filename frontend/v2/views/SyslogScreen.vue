@@ -48,7 +48,8 @@ function timeOf(l) {
 function toggle(lid) { const s = new Set(expanded.value); s.has(lid) ? s.delete(lid) : s.add(lid); expanded.value = s }
 
 const lastTs = computed(() => lines.value.length ? new Date(lines.value[lines.value.length - 1].ts).getTime() : 0)
-const staleSec = computed(() => lastTs.value ? Math.round((now.value - lastTs.value) / 1000) : null)
+// nur werten, wenn der Zeitstempel plausibel ist (> 2020) – schützt vor fehlerhaften ts-Werten
+const staleSec = computed(() => lastTs.value > 1.6e12 ? Math.round((now.value - lastTs.value) / 1000) : null)
 
 function matchLive(l) {
   if (logType.value && (l.log_type || '') !== logType.value) return false

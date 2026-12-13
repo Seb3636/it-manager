@@ -4,6 +4,7 @@ The device must be configured to forward its logs to this server (host port 514 
 Messages are matched to the device by the sender's source IP (the device address, or a stored override).
 """
 import ipaddress
+from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, WebSocket
 from pydantic import BaseModel
@@ -100,7 +101,9 @@ async def syslog_ws(ws: WebSocket, did: int, source: str | None = None):
         await ws.send_json({"type": "tail", "lines": syslog.tail(ip, syslog.MAX_LINES)})
         while True:
             rec = await q.get()
-            await ws.send_json({"type": "line", "line": rec})
+            # live records carry ts as epoch seconds; the client expects ISO (same as tail())
+            line = {**rec, "ts": datetime.fromtimestamp(rec["ts"], timezone.utc).isoformat()}
+            await ws.send_json({"type": "line", "line": line})
     except Exception:  # noqa: BLE001 – client gone
         pass
     finally:
