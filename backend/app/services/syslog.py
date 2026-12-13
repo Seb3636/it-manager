@@ -1,54 +1,60 @@
-"""Receive syslog (RFC 3164 / RFC 5424) from network devices (e.g. Sophos Firewall) and keep a live, in-memory
-tail per source IP. Strictly read-only: nothing is persisted, nothing is ever sent back to the device.
+"""Receive syslog (RFC 3164 / RFC 5424) from network devices (e.g. Sophos Firewall) and store it durably.
 
 One UDP and one TCP listener on ITM_SYSLOG_BIND_PORT (default 5514; the compose file publishes the host's
-standard port 514 → 5514). The browser views the tail via the network router (GET + WebSocket stream).
+standard port 514 → 5514). Lines are parsed, binary/non-syslog traffic (e.g. someone sending TLS to the port)
+is dropped, and the rest is written to a dedicated SQLite database /data/syslog.db (batched) with age-based
+retention. The browser reads the tail and streams new lines via the network router.
 """
 import asyncio
 import logging
 import os
 import re
+import sqlite3
 import time
-from collections import defaultdict, deque
+from collections import defaultdict
 from datetime import datetime, timezone
+from itertools import count
+
+from ..config import DATA_DIR
 
 log = logging.getLogger("itm.syslog")
 
 BIND_PORT = int(os.environ.get("ITM_SYSLOG_BIND_PORT", "5514"))
-ADVERTISED_PORT = int(os.environ.get("ITM_SYSLOG_PORT", "514"))  # host port shown in the UI (for firewall config)
-MAX_LINES = int(os.environ.get("ITM_SYSLOG_BUFFER", "2000"))     # ring-buffer length per source
-MAX_SOURCES = int(os.environ.get("ITM_SYSLOG_SOURCES", "128"))   # distinct source IPs kept (flood guard)
+ADVERTISED_PORT = int(os.environ.get("ITM_SYSLOG_PORT", "514"))   # host port shown in the UI (firewall config)
+MAX_LINES = int(os.environ.get("ITM_SYSLOG_TAIL", "2000"))        # default tail length served to the browser
+RETENTION_DAYS = int(os.environ.get("ITM_SYSLOG_RETENTION_DAYS", "30"))
+MAX_ROWS = int(os.environ.get("ITM_SYSLOG_MAX_ROWS", "2000000"))  # hard cap (disk guard), oldest pruned beyond it
+DB_PATH = str(DATA_DIR / "syslog.db")
 
 SEVERITY = ["emerg", "alert", "crit", "err", "warning", "notice", "info", "debug"]
 FACILITY = ["kern", "user", "mail", "daemon", "auth", "syslog", "lpr", "news", "uucp", "cron", "authpriv",
             "ftp", "ntp", "audit", "alert", "clock", "local0", "local1", "local2", "local3", "local4",
             "local5", "local6", "local7"]
 
-_buffers: dict[str, deque] = {}
-_last_seen: dict[str, float] = {}
-_subs: dict[str, set[asyncio.Queue]] = defaultdict(set)
-_seq = 0
-_servers: list = []
-
 _PRI = re.compile(rb"^<(\d{1,3})>")
-# RFC 3164 header: "Mmm dd hh:mm:ss host tag…" – strip it to a cleaner message while keeping host/tag.
+_VER = re.compile(rb"^\d{1,2}\s")                                  # RFC 5424 version digit right after <PRI>
+# RFC 3164 header: "Mmm dd hh:mm:ss host tag…" – strip to a cleaner message while keeping the host.
 _RFC3164 = re.compile(r"^([A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})\s+(\S+)\s+(.*)$", re.S)
+# RFC 5424 header remainder after <PRI>: "VER TIMESTAMP HOST APP PROCID MSGID ..."
+_RFC5424 = re.compile(r"^\d{1,2}\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(.*)$", re.S)
+
+_subs: dict[str, set[asyncio.Queue]] = defaultdict(set)
+_pending: list[tuple] = []          # rows waiting to be flushed to disk
+_seq = count(1)
+_db: sqlite3.Connection | None = None
 
 
-def _buf(ip: str) -> deque:
-    b = _buffers.get(ip)
-    if b is None:
-        if len(_buffers) >= MAX_SOURCES:  # evict the source we have not heard from for the longest
-            old = min(_last_seen, key=_last_seen.get)
-            _buffers.pop(old, None)
-            _last_seen.pop(old, None)
-        b = _buffers[ip] = deque(maxlen=MAX_LINES)
-    return b
+# ------------------------------------------------------------------ parsing
+def _printable_ratio_ok(body: bytes) -> bool:
+    """Reject binary / non-syslog traffic (e.g. a TLS ClientHello hitting the port): a real syslog line is
+    almost entirely printable text."""
+    if not body:
+        return False
+    bad = sum(1 for b in body if b < 9 or (13 < b < 32))   # control chars except \t,\n,\v,\f,\r
+    return bad / len(body) <= 0.10
 
 
-def _parse(raw: bytes) -> dict:
-    global _seq
-    _seq += 1
+def _parse(raw: bytes) -> dict | None:
     pri = fac = sev = None
     body = raw
     m = _PRI.match(raw)
@@ -56,27 +62,49 @@ def _parse(raw: bytes) -> dict:
         pri = int(m.group(1))
         fac, sev = pri >> 3, pri & 7
         body = raw[m.end():]
-    text = body.decode("utf-8", "replace").rstrip("\r\n")
+    elif not _printable_ratio_ok(raw):
+        return None                 # no <PRI> and looks binary → not syslog, drop it
+    if not _printable_ratio_ok(body):
+        return None
+    text = body.decode("utf-8", "replace").replace("\x00", "").rstrip("\r\n")
+    if not text.strip():
+        return None
     host = None
-    m2 = _RFC3164.match(text)
-    if m2:
-        host, text = m2.group(2), m2.group(3)
-    return {"id": _seq, "ts": datetime.now(timezone.utc).isoformat(), "sev": sev,
+    if m and _VER.match(body):                       # RFC 5424
+        m5 = _RFC5424.match(text)
+        if m5:
+            host = m5.group(2) if m5.group(2) != "-" else None
+            text = m5.group(6)
+    else:                                            # RFC 3164
+        m3 = _RFC3164.match(text)
+        if m3:
+            host, text = m3.group(2), m3.group(3)
+    text = "".join(ch for ch in text if ch >= " " or ch == "\t").strip()
+    if not text:
+        return None
+    return {"id": next(_seq), "ts": time.time(), "sev": sev,
             "sev_label": SEVERITY[sev] if sev is not None else None,
             "facility": FACILITY[fac] if fac is not None and fac < len(FACILITY) else fac,
             "host": host, "msg": text}
 
 
+def _row_to_dict(r) -> dict:
+    return {"id": r[0], "ts": datetime.fromtimestamp(r[1], timezone.utc).isoformat(), "sev": r[2],
+            "sev_label": SEVERITY[r[2]] if r[2] is not None and r[2] < len(SEVERITY) else None,
+            "facility": r[3], "host": r[4], "msg": r[5]}
+
+
+# ------------------------------------------------------------------ ingest
 def feed(ip: str, raw: bytes):
-    _last_seen[ip] = time.time()
-    buf = _buf(ip)
     subs = _subs.get(ip)
     for line in raw.split(b"\n"):
         line = line.strip()
         if not line:
             continue
         rec = _parse(line)
-        buf.append(rec)
+        if not rec:
+            continue
+        _pending.append((rec["id"], ip, rec["ts"], rec["sev"], rec["facility"], rec["host"], rec["msg"]))
         if subs:
             for q in list(subs):
                 try:
@@ -85,15 +113,20 @@ def feed(ip: str, raw: bytes):
                     pass
 
 
+# ------------------------------------------------------------------ queries
 def tail(ip: str, limit: int = 500) -> list[dict]:
-    b = _buffers.get(ip)
-    return list(b)[-limit:] if b else []
+    if not _db:
+        return []
+    cur = _db.execute("SELECT id, ts, sev, facility, host, msg FROM lines WHERE ip=? ORDER BY id DESC LIMIT ?",
+                      (ip, max(1, min(limit, MAX_LINES))))
+    return [_row_to_dict(r) for r in reversed(cur.fetchall())]
 
 
 def sources() -> list[dict]:
-    """All source IPs we currently hold logs for (helps the user find the firewall's sending IP)."""
-    return sorted(({"ip": ip, "lines": len(b), "last": _last_seen.get(ip)} for ip, b in _buffers.items() if b),
-                  key=lambda s: s["last"] or 0, reverse=True)
+    if not _db:
+        return []
+    cur = _db.execute("SELECT ip, COUNT(*), MAX(ts) FROM lines GROUP BY ip ORDER BY MAX(ts) DESC")
+    return [{"ip": r[0], "lines": r[1], "last": r[2]} for r in cur.fetchall()]
 
 
 def subscribe(ip: str) -> asyncio.Queue:
@@ -108,6 +141,49 @@ def unsubscribe(ip: str, q: asyncio.Queue):
         s.discard(q)
         if not s:
             _subs.pop(ip, None)
+
+
+# ------------------------------------------------------------------ storage
+def _init_db():
+    global _db, _seq
+    conn = sqlite3.connect(DB_PATH, check_same_thread=False)
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA synchronous=NORMAL")
+    conn.execute("CREATE TABLE IF NOT EXISTS lines "
+                 "(id INTEGER PRIMARY KEY, ip TEXT NOT NULL, ts REAL NOT NULL, sev INTEGER, "
+                 " facility TEXT, host TEXT, msg TEXT NOT NULL)")
+    conn.execute("CREATE INDEX IF NOT EXISTS ix_lines_ip_id ON lines(ip, id)")
+    conn.execute("CREATE INDEX IF NOT EXISTS ix_lines_ts ON lines(ts)")
+    conn.commit()
+    _db = conn
+    mx = conn.execute("SELECT COALESCE(MAX(id), 0) FROM lines").fetchone()[0]
+    _seq = count(mx + 1)
+
+
+async def _writer():
+    """Flush buffered lines to disk in batches and prune old rows – keeps the event loop responsive."""
+    last_prune = 0.0
+    while True:
+        await asyncio.sleep(1.0)
+        if _pending:
+            batch, _pending[:] = _pending[:], []
+            try:
+                _db.executemany("INSERT OR REPLACE INTO lines (id, ip, ts, sev, facility, host, msg) "
+                                "VALUES (?,?,?,?,?,?,?)", batch)
+                _db.commit()
+            except Exception as e:  # noqa: BLE001
+                log.warning("Syslog-Schreiben fehlgeschlagen: %s", e)
+        now = time.time()
+        if now - last_prune > 300:   # retention every 5 min
+            last_prune = now
+            try:
+                _db.execute("DELETE FROM lines WHERE ts < ?", (now - RETENTION_DAYS * 86400,))
+                over = _db.execute("SELECT COUNT(*) FROM lines").fetchone()[0] - MAX_ROWS
+                if over > 0:
+                    _db.execute("DELETE FROM lines WHERE id IN (SELECT id FROM lines ORDER BY id LIMIT ?)", (over,))
+                _db.commit()
+            except Exception as e:  # noqa: BLE001
+                log.warning("Syslog-Aufräumen fehlgeschlagen: %s", e)
 
 
 class _UDP(asyncio.DatagramProtocol):
@@ -134,16 +210,16 @@ async def _tcp_client(reader: asyncio.StreamReader, writer: asyncio.StreamWriter
 
 
 async def start():
+    _init_db()
+    asyncio.create_task(_writer())
     loop = asyncio.get_running_loop()
     try:
         transport, _ = await loop.create_datagram_endpoint(_UDP, local_addr=("0.0.0.0", BIND_PORT))
-        _servers.append(transport)
-        log.info("Syslog-Empfänger (UDP) lauscht auf :%d", BIND_PORT)
+        log.info("Syslog-Empfänger (UDP) lauscht auf :%d → %s", BIND_PORT, DB_PATH)
     except Exception as e:  # noqa: BLE001 – a busy port must not stop the app
         log.warning("Syslog UDP :%d konnte nicht gestartet werden: %s", BIND_PORT, e)
     try:
-        server = await asyncio.start_server(_tcp_client, "0.0.0.0", BIND_PORT)
-        _servers.append(server)
+        await asyncio.start_server(_tcp_client, "0.0.0.0", BIND_PORT)
         log.info("Syslog-Empfänger (TCP) lauscht auf :%d", BIND_PORT)
     except Exception as e:  # noqa: BLE001
         log.warning("Syslog TCP :%d konnte nicht gestartet werden: %s", BIND_PORT, e)

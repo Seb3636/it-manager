@@ -87,15 +87,16 @@ onUnmounted(() => { if (ws) try { ws.close() } catch {} })
     <div ref="pane" class="syslog-pane" @scroll="onScroll">
       <div v-if="!shown.length" class="empty" style="padding:24px">
         <p style="margin:0 0 6px">Noch keine Logs empfangen.</p>
-        <p class="muted small" style="margin:0">In der Sophos unter <strong>System services → Log settings</strong> einen Syslog-Server anlegen:
-          Ziel <strong class="mono">{{ host }}</strong>, Port <strong class="mono">{{ info.port }}</strong> (UDP), und die gewünschten Log-Typen aktivieren.</p>
+        <p class="muted small" style="margin:0 0 6px">In der Sophos unter <strong>System services → Log settings</strong> einen Syslog-Server anlegen:
+          Ziel <strong class="mono">{{ host }}</strong>, Port <strong class="mono">{{ info.port }}</strong>, und die gewünschten Log-Typen aktivieren.</p>
+        <p class="muted small" style="margin:0"><strong>Wichtig:</strong> Transport <strong class="mono">UDP</strong> (Klartext) wählen – <em>nicht</em> „Secure/TLS", sonst kommen nur verschlüsselte Bytes an.</p>
       </div>
       <div v-for="l in shown" :key="l.id" class="syslog-line">
         <span class="syslog-sev" :class="sevClass(l.sev)">{{ l.sev_label || '·' }}</span>
         <span class="syslog-msg">{{ l.msg }}</span>
       </div>
     </div>
-    <div class="muted small" style="margin-top:8px">{{ shown.length }} Zeilen<template v-if="filter"> (gefiltert)</template> · Logs werden nur flüchtig im Speicher gehalten (kein Dauerarchiv).</div>
+    <div class="muted small" style="margin-top:8px">{{ shown.length }} Zeilen<template v-if="filter"> (gefiltert)</template> · dauerhaft gespeichert (Aufbewahrung ~30 Tage); Binär-/TLS-Verkehr wird verworfen.</div>
   </div>
 </template>
 
