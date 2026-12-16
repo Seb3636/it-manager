@@ -6,7 +6,7 @@ import secrets
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import func, select
 
@@ -185,10 +185,50 @@ if STATIC_DIR.exists():
         """Lets browsers install the UI as an app (required for push on iOS)."""
         b = branding.public_branding()
         icon = b["urls"].get("favicon") or b["urls"].get("logo")
+        icons = [{"src": "/apple-touch-icon.png", "sizes": "180x180", "type": "image/png"}]
+        if icon:
+            icons.append({"src": icon, "sizes": "any"})
         return JSONResponse({"name": b["name"], "short_name": b["name"][:12], "start_url": "/", "scope": "/",
                              "display": "standalone", "theme_color": b["accent"], "background_color": "#0d1117",
-                             "icons": [{"src": icon, "sizes": "any"}] if icon else []},
+                             "icons": icons},
                             media_type="application/manifest+json")
+
+    @app.get("/apple-touch-icon.png", include_in_schema=False)
+    @app.get("/apple-touch-icon-precomposed.png", include_in_schema=False)
+    def apple_touch_icon():
+        """180×180 PNG für das iOS-Homescreen-Lesezeichen – spiegelt das Favicon (Branding bzw. Default)."""
+        import io
+
+        from PIL import Image, ImageDraw
+
+        from .routers import branding as _b
+        meta = _b.branding()
+        accent = (meta.get("accent") or "#3b82f6").lstrip("#")
+        try:
+            rgb = (int(accent[0:2], 16), int(accent[2:4], 16), int(accent[4:6], 16))
+        except ValueError:
+            rgb = (59, 130, 246)
+        S = 180
+        img = None
+        fav = (meta.get("files") or {}).get("favicon")
+        if fav and (_b.BRANDING_DIR / fav).is_file():
+            try:                                   # ein hochgeladenes (Raster-)Favicon wird übernommen
+                src = Image.open(_b.BRANDING_DIR / fav).convert("RGBA")
+                img = Image.new("RGBA", (S, S), (255, 255, 255, 255))
+                src.thumbnail((S, S))
+                img.paste(src, ((S - src.width) // 2, (S - src.height) // 2), src)
+            except Exception:                      # noqa: BLE001 – SVG/ICO o. Ä.: Default zeichnen
+                img = None
+        if img is None:                            # Default-Icon in Akzentfarbe (wie das SVG-Favicon)
+            img = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+            d = ImageDraw.Draw(img)
+            d.rounded_rectangle([0, 0, S - 1, S - 1], radius=39, fill=rgb + (255,))
+            f = S / 32
+            for x in (8, 14.5, 21):                # drei Balken, y 10..22 (wie der Favicon-Pfad)
+                d.rectangle([x * f, 10 * f, (x + 3) * f, 22 * f], fill=(255, 255, 255, 255))
+        buf = io.BytesIO()
+        img.convert("RGB").save(buf, "PNG")
+        return Response(buf.getvalue(), media_type="image/png", headers={"Cache-Control": "public, max-age=3600"})
 
     @app.get("/{path:path}", include_in_schema=False)
     def spa(path: str):

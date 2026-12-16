@@ -349,6 +349,18 @@ input:focus, select:focus, textarea:focus { border-color: var(--accent); }
   .content .grow > .ellipsis:not(.meta):not(.small):not(.right):not(.mono) {
     white-space: normal; overflow: visible; text-overflow: clip; overflow-wrap: break-word;
   }
+  /* kein versehentliches horizontales Scrollen der ganzen Seite auf dem Handy (iPhone 17 ≈ 402px) */
+  html, body { overflow-x: hidden; }
+  /* breite Tabellen scrollen innerhalb ihrer Karte statt die Seite zu verbreitern */
+  .card table, .doc-content table { display: block; width: max-content; max-width: 100%;
+    overflow-x: auto; -webkit-overflow-scrolling: touch; }
+  .card { padding: 16px; }
+  /* Modals nutzen den kleinen Bildschirm voll */
+  .modal-backdrop { padding: 10px; }
+  .modal-card { max-height: 94vh; }
+  .modal-foot { flex-wrap: wrap; }
+  /* Toasts über der unteren Navigationsleiste und volle Breite */
+  .toasts { left: 12px; right: 12px; bottom: calc(76px + env(safe-area-inset-bottom)); max-width: none; }
 }
 
 /* ----------------------------------------------------------------- a11y & polish */
