@@ -285,7 +285,7 @@ def sophos_summary(d: NetworkDevice) -> dict:
     watched = set(d.watched_names or [])
     subscribed = [lic for lic in fw.get("licenses", []) if lic["status"] in ("abonniert", "Evaluierung", "abgelaufen")]
     days = [x for x in (license_days(lic) for lic in subscribed) if x is not None]
-    svc_bad = [s["name"] for s in api.get("services", []) if s["status"] not in ("RUNNING", "UNREGISTERED")]
+    svc_bad = [s["name"] for s in api.get("services", []) if s["status"] not in ("RUNNING", "UNREGISTERED", "UNTOUCHED")]
     svc_bad += [s["name"] for s in fw.get("services", []) if s["state"] in ("dead", "frozen")]
     return {
         "firmware": fw.get("firmware"), "model": fw.get("device_type"), "hostname": api.get("hostname"),

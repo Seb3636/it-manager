@@ -533,7 +533,7 @@ def _firewall_checks(rule, d, s) -> list[tuple[str, str | None]]:
     out: list[tuple[str, str | None]] = []
     if rule.kind == "fw_service":
         for svc in api.get("services", []):
-            bad = svc["status"] not in ("RUNNING", "UNREGISTERED")
+            bad = svc["status"] not in ("RUNNING", "UNREGISTERED", "UNTOUCHED")  # UNTOUCHED = nie konfiguriert, kein Fehler
             out.append((f"svc:{svc['name']}", f"Dienst {svc['name']} auf {d.name}: {svc['status']}" if bad else None))
         for svc in fw.get("services", []):
             bad = svc["state"] in ("dead", "frozen")
