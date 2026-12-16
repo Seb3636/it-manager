@@ -91,10 +91,10 @@ onMounted(() => { loadFeeds(); loadItems(true) })
       <span class="muted small">{{ feeds.length }} Feed(s)</span>
     </div>
 
-    <div v-if="can('operator')" class="row wrap" style="gap:8px;margin-bottom:12px">
-      <input v-model="newUrl" class="search" style="flex:2 1 320px" placeholder="Feed-URL (https://…/rss)" @keyup.enter="addFeed" />
-      <input v-model="newTitle" class="search" style="flex:1 1 160px" placeholder="Titel (optional)" @keyup.enter="addFeed" />
-      <button class="btn sm" :disabled="adding || !newUrl.trim()" @click="addFeed">＋ Hinzufügen</button>
+    <div v-if="can('operator')" class="row wrap addrow" style="gap:8px;margin-bottom:12px">
+      <input v-model="newUrl" class="search url-in" placeholder="Feed-URL (https://…/rss)" @keyup.enter="addFeed" />
+      <input v-model="newTitle" class="search title-in" placeholder="Titel (optional)" @keyup.enter="addFeed" />
+      <button class="btn sm add-btn" :disabled="adding || !newUrl.trim()" @click="addFeed">＋ Hinzufügen</button>
     </div>
 
     <div v-if="!feeds.length" class="muted small">Noch keine Feeds. Oben eine Feed-URL hinzufügen.</div>
@@ -129,13 +129,13 @@ onMounted(() => { loadFeeds(); loadItems(true) })
 
   <!-- Einträge -->
   <div class="card">
-    <div class="row wrap" style="gap:8px;align-items:center;margin-bottom:12px">
+    <div class="row wrap itemfilter" style="gap:8px;align-items:center;margin-bottom:12px">
       <strong style="margin-right:auto">Einträge</strong>
-      <select v-model="feedFilter" style="width:auto" @change="loadItems(true)">
+      <select v-model="feedFilter" class="fsel" @change="loadItems(true)">
         <option value="">Alle Feeds</option>
         <option v-for="f in feeds" :key="f.id" :value="f.id">{{ f.title }}</option>
       </select>
-      <input v-model="q" class="search" style="max-width:260px" placeholder="Einträge durchsuchen …" @input="onSearch" />
+      <input v-model="q" class="search qsearch" placeholder="Einträge durchsuchen …" @input="onSearch" />
     </div>
 
     <div v-if="!items.length && !loading" class="muted small" style="padding:20px 0">Keine Einträge.</div>
@@ -161,6 +161,12 @@ onMounted(() => { loadFeeds(); loadItems(true) })
 </template>
 
 <style scoped>
+/* Desktop-Breiten der Eingabefelder */
+.addrow .url-in { flex: 2 1 320px; }
+.addrow .title-in { flex: 1 1 160px; }
+.itemfilter .fsel { width: auto; }
+.itemfilter .qsearch { max-width: 260px; }
+
 .feeds { width: 100%; border-collapse: collapse; }
 .feeds td { padding: 8px 6px; border-top: 1px solid var(--border); vertical-align: top; }
 .feeds tr:first-child td { border-top: 0; }
@@ -180,4 +186,23 @@ onMounted(() => { loadFeeds(); loadItems(true) })
 .item-sum { margin: 6px 0 0; color: var(--muted); font-size: 13px; line-height: 1.5;
   display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 .tag { font-size: 11px; padding: 1px 7px; border-radius: 10px; background: var(--surface-2); color: var(--muted); }
+
+/* ---- Handy: nichts breiter als der Bildschirm (iPhone 17 ≈ 402px) ---- */
+@media (max-width: 680px) {
+  /* Eingabefelder voll breit, Button eigene Zeile */
+  .addrow .url-in, .addrow .title-in, .addrow .add-btn { flex: 1 1 100%; width: 100%; max-width: none; }
+  .itemfilter .qsearch { max-width: none; flex: 1 1 100%; }
+  .itemfilter .fsel { flex: 1 1 100%; width: 100%; }
+
+  /* Feeds-Tabelle → gestapelte Blöcke (kein horizontales Scrollen) */
+  .feeds, .feeds tbody, .feeds tr, .feeds td { display: block; width: auto; max-width: 100%; }
+  .feeds tr { padding: 10px 0; border-top: 1px solid var(--border); }
+  .feeds tr:first-child { border-top: 0; }
+  .feeds td { border: 0; padding: 2px 0; }
+  .f-title .url { max-width: 100%; }
+  .f-actions { text-align: left; margin-top: 8px; }
+
+  /* lange Titel/Links umbrechen statt überlaufen */
+  .item-title { overflow-wrap: anywhere; }
+}
 </style>
