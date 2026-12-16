@@ -17,7 +17,7 @@ from .models import AlertRule, User
 import html
 
 from .routers import (agent, alerts, auth, backups, backuplog, branding, breachwatch, catalog, certs, checks, customers, discovery, docker, documents, enroll, hosts, network, notices, notifications, ports,
-                      push, scripts, syslog, system, update, users, vbrowser, webproxy, webscan, webtickets, widget)
+                      push, rss, scripts, syslog, system, update, users, vbrowser, webproxy, webscan, webtickets, widget)
 from .security import hash_password
 from .services import webproxy as _webproxy
 from .ws import hub
@@ -146,6 +146,8 @@ async def lifespan(app: FastAPI):
     selfcheck.start()
     from .services import syslog as syslog_svc
     await syslog_svc.start()
+    from .services import rss as rss_svc
+    await rss_svc.start()
     yield
     watchdog.cancel()
     scheduler.scheduler.shutdown(wait=False)
@@ -153,7 +155,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="IT-Manager", lifespan=lifespan, docs_url="/api/docs", openapi_url="/api/openapi.json")
 for r in (auth, users, hosts, agent, certs, scripts, alerts, system, branding, notifications, notices, widget, network, backups,
-          checks, push, discovery, ports, catalog, enroll, customers, documents, webproxy, vbrowser, backuplog, webscan, breachwatch, webtickets, update, docker, syslog):
+          checks, push, discovery, ports, catalog, enroll, customers, documents, webproxy, vbrowser, backuplog, webscan, breachwatch, webtickets, update, docker, syslog, rss):
     app.include_router(r.router)
 
 

@@ -12,6 +12,12 @@ const ICONS = {
     ['rect', { x: 14, y: 14, width: 7, height: 7, rx: 1 }],
     ['rect', { x: 3, y: 14, width: 7, height: 7, rx: 1 }],
   ],
+  // RSS
+  rss: [
+    ['path', { d: 'M4 11a9 9 0 0 1 9 9' }],
+    ['path', { d: 'M4 4a16 16 0 0 1 16 16' }],
+    ['circle', { cx: 5, cy: 19, r: 1 }],
+  ],
   // Kunden (Gebäude)
   building: [
     ['path', { d: 'M3 21h18' }],

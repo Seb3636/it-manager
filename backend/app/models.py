@@ -731,3 +731,32 @@ class DocumentVersion(Base):
     content: Mapped[str] = mapped_column(Text, default="")
     saved: Mapped[datetime] = mapped_column(TS(), default=utcnow)
     saved_by: Mapped[str | None] = mapped_column(String(64))
+
+
+class RssFeed(Base):
+    """A subscribed RSS/Atom feed. Global (not tenant-bound) – e.g. CERT-Bund security advisories."""
+    __tablename__ = "rss_feeds"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    url: Mapped[str] = mapped_column(String(1024))
+    title: Mapped[str | None] = mapped_column(String(512))     # feed title (from the feed, user may override)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    created: Mapped[datetime] = mapped_column(TS(), default=utcnow)
+    last_fetch: Mapped[datetime | None] = mapped_column(TS())
+    last_status: Mapped[str | None] = mapped_column(String(300))  # "ok" or an error message
+    etag: Mapped[str | None] = mapped_column(String(300))          # conditional-GET caching
+    modified: Mapped[str | None] = mapped_column(String(300))
+
+
+class RssItem(Base):
+    """A single entry of a feed, archived permanently (pruned only after the retention window)."""
+    __tablename__ = "rss_items"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    feed_id: Mapped[int] = mapped_column(ForeignKey("rss_feeds.id", ondelete="CASCADE"), index=True)
+    guid: Mapped[str] = mapped_column(String(1024), index=True)   # dedupe key per feed (guid, else link)
+    title: Mapped[str | None] = mapped_column(Text)
+    link: Mapped[str | None] = mapped_column(Text)
+    summary: Mapped[str | None] = mapped_column(Text)
+    author: Mapped[str | None] = mapped_column(String(300))
+    categories: Mapped[list] = mapped_column(JSON, default=list)
+    published: Mapped[datetime | None] = mapped_column(TS(), index=True)
+    fetched_at: Mapped[datetime] = mapped_column(TS(), default=utcnow)

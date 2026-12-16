@@ -31,6 +31,7 @@ const NAV = [
   { to: '/breachwatch', ico: 'unlock', label: 'Datenleck-Überwachung', role: 'operator' },
   { to: '/notifications', ico: 'mail', label: 'Benachrichtigungen' },
   { to: '/messages', ico: 'message', label: 'Mitteilungen', role: 'operator' },
+  { to: '/rss', ico: 'rss', label: 'RSS-Feeds' },
   { sep: true },
   { to: '/scripts', ico: 'code', label: 'Skripte' },
   { to: '/jobs', ico: 'clock', label: 'Zeitpläne' },
