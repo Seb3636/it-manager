@@ -728,7 +728,7 @@ const hasUps = computed(() => metrics.value.some(m => m.ups_charge != null))
         <div class="search right" style="max-width:240px"><input v-model="portQ" placeholder="Port suchen …" /></div>
       </div>
       <div class="list" style="max-height:480px;overflow:auto">
-        <div v-for="p in shownPorts" :key="p.index" class="list-row" style="padding:9px 2px">
+        <div v-for="p in shownPorts" :key="p.index" class="list-row portrow" style="padding:9px 2px">
           <span class="dot" :class="p.oper === 'up' ? 'ok' : p.admin === 'down' ? '' : 'crit'"></span>
           <div class="grow" style="min-width:0">
             <div class="ellipsis"><strong>{{ p.name }}</strong>
@@ -738,14 +738,16 @@ const hasUps = computed(() => metrics.value.some(m => m.ups_charge != null))
             <div v-if="p.alias || p.descr" class="meta muted ellipsis">{{ p.alias || p.descr }}</div>
             <div v-if="links.ports[p.name]" class="meta ellipsis">⇢ <PortTarget :t="links.ports[p.name].target" :label="links.ports[p.name].label" /></div>
           </div>
-          <div class="small muted nowrap" style="text-align:right">
-            <template v-if="p.oper === 'up'">↓ {{ rate(p.in_rate) }} · ↑ {{ rate(p.out_rate) }}</template>
-            <template v-else>{{ p.admin === 'down' ? 'deaktiviert' : 'down' }}</template>
+          <div class="pacts">
+            <div class="small muted nowrap" style="text-align:right">
+              <template v-if="p.oper === 'up'">↓ {{ rate(p.in_rate) }} · ↑ {{ rate(p.out_rate) }}</template>
+              <template v-else>{{ p.admin === 'down' ? 'deaktiviert' : 'down' }}</template>
+            </div>
+            <span class="badge nowrap" :class="p.err_delta ? 'warn' : ''" style="min-width:56px;justify-content:center">
+              {{ p.err_delta ? p.err_delta + ' Err' : (p.speed ? speed(p.speed) : '–') }}
+            </span>
+            <button v-if="can('operator')" class="icon-btn sm" :title="links.ports[p.name] ? 'Zuordnung ändern' : 'Angeschlossenes Gerät zuordnen'" @click="openLink(p)">{{ links.ports[p.name] ? '✎' : '＋' }}</button>
           </div>
-          <span class="badge nowrap" :class="p.err_delta ? 'warn' : ''" style="min-width:56px;justify-content:center">
-            {{ p.err_delta ? p.err_delta + ' Err' : (p.speed ? speed(p.speed) : '–') }}
-          </span>
-          <button v-if="can('operator')" class="icon-btn sm" :title="links.ports[p.name] ? 'Zuordnung ändern' : 'Angeschlossenes Gerät zuordnen'" @click="openLink(p)">{{ links.ports[p.name] ? '✎' : '＋' }}</button>
         </div>
       </div>
     </div>
@@ -787,4 +789,14 @@ const hasUps = computed(() => metrics.value.some(m => m.ups_charge != null))
 .err, .legend.err { background: #ef4444; color: #fff; }
 .legend { display: inline-block; width: 12px; height: 12px; border-radius: 3px; margin-left: 6px; vertical-align: middle; }
 .dim { color: var(--text-dim); }
+
+.pacts { display: flex; align-items: center; gap: 8px; }
+/* Handy: Portname bekommt die volle Breite, Durchsatz/Speed/Button in eine eigene Zeile
+   (sonst wird die Namensspalte so schmal, dass sie Zeichen für Zeichen umbricht) */
+@media (max-width: 680px) {
+  .portrow { flex-wrap: wrap; align-items: flex-start; }
+  .portrow .grow { flex: 1 1 auto; }
+  .pacts { flex: 1 1 100%; margin-top: 4px; justify-content: flex-start; }
+  .pacts .small { text-align: left !important; }
+}
 </style>

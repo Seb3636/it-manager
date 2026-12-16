@@ -110,7 +110,7 @@ onMounted(() => { loadFeeds(); loadItems(true) })
           </td>
           <td class="f-count"><span class="badge">{{ f.items }}</span></td>
           <td class="f-status muted small">
-            <div v-if="f.last_fetch">vor {{ ago(f.last_fetch) }}</div>
+            <div v-if="f.last_fetch">{{ ago(f.last_fetch) }}</div>
             <div :style="f.last_status && !f.last_status.startsWith('ok') ? 'color:var(--warn)' : ''">{{ f.last_status || 'noch nicht abgerufen' }}</div>
           </td>
           <td class="f-actions">
@@ -174,8 +174,7 @@ onMounted(() => { loadFeeds(); loadItems(true) })
 .f-title { width: 100%; }
 .f-title .url { display: inline-block; max-width: 420px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
 .f-count, .f-status { white-space: nowrap; }
-.f-actions { white-space: nowrap; text-align: right; }
-.f-actions .icon-btn { margin-left: 2px; }
+.f-actions { display: flex; gap: 4px; justify-content: flex-end; white-space: nowrap; }
 
 .items { display: flex; flex-direction: column; }
 .item { padding: 12px 0; border-top: 1px solid var(--border); }
@@ -183,6 +182,8 @@ onMounted(() => { loadFeeds(); loadItems(true) })
 .item-title { font-size: 15px; font-weight: 600; color: var(--text); text-decoration: none; }
 .item-title:hover { color: var(--accent); text-decoration: underline; }
 .item-meta { margin: 4px 0; }
+/* langer Feed-Name darf die Zeile nicht sprengen → kürzen */
+.item-meta .badge { max-width: 100%; display: inline-block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .item-sum { margin: 6px 0 0; color: var(--muted); font-size: 13px; line-height: 1.5;
   display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 .tag { font-size: 11px; padding: 1px 7px; border-radius: 10px; background: var(--surface-2); color: var(--muted); }
@@ -200,7 +201,7 @@ onMounted(() => { loadFeeds(); loadItems(true) })
   .feeds tr:first-child { border-top: 0; }
   .feeds td { border: 0; padding: 2px 0; }
   .f-title .url { max-width: 100%; }
-  .f-actions { text-align: left; margin-top: 8px; }
+  .f-actions { justify-content: flex-start; margin-top: 8px; }
 
   /* lange Titel/Links umbrechen statt überlaufen */
   .item-title { overflow-wrap: anywhere; }

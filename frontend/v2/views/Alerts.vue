@@ -68,12 +68,25 @@ const warn = computed(() => open.value.filter(e => e.severity === 'warning').len
             <template v-if="e.resolved"> · behoben {{ ago(e.resolved) }}</template>
           </div>
         </div>
-        <span class="badge" :class="e.resolved ? 'ok' : e.severity === 'critical' ? 'crit' : e.severity === 'warning' ? 'warn' : 'info'">
-          {{ e.resolved ? 'behoben' : SEV[e.severity] || e.severity }}
-        </span>
-        <button v-if="!e.resolved && !e.acknowledged" class="btn sm ghost" @click="ack(e)">Bestätigen</button>
-        <button v-if="can('operator')" class="icon-btn" title="Alarm löschen" style="color:var(--crit)" @click="remove(e)">✕</button>
+        <div class="acts">
+          <span class="badge" :class="e.resolved ? 'ok' : e.severity === 'critical' ? 'crit' : e.severity === 'warning' ? 'warn' : 'info'">
+            {{ e.resolved ? 'behoben' : SEV[e.severity] || e.severity }}
+          </span>
+          <button v-if="!e.resolved && !e.acknowledged" class="btn sm ghost" @click="ack(e)">Bestätigen</button>
+          <button v-if="can('operator')" class="icon-btn" title="Alarm löschen" style="color:var(--crit)" @click="remove(e)">✕</button>
+        </div>
       </div>
     </div>
   </div>
 </template>
+
+<style scoped>
+.acts { display: flex; align-items: center; gap: 8px; }
+/* Handy: Meldung bekommt die volle Breite, Schwere + Buttons rutschen in eine eigene Zeile
+   (sonst wird die Textspalte so schmal, dass sie Zeichen für Zeichen umbricht) */
+@media (max-width: 680px) {
+  .list-row { flex-wrap: wrap; align-items: flex-start; }
+  .list-row .grow { flex: 1 1 auto; }
+  .acts { flex: 1 1 100%; margin-top: 6px; }
+}
+</style>
