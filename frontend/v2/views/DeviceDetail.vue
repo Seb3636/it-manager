@@ -731,9 +731,10 @@ const hasUps = computed(() => metrics.value.some(m => m.ups_charge != null))
         <div v-for="p in shownPorts" :key="p.index" class="list-row portrow" style="padding:9px 2px">
           <span class="dot" :class="p.oper === 'up' ? 'ok' : p.admin === 'down' ? '' : 'crit'"></span>
           <div class="grow" style="min-width:0">
-            <div class="ellipsis"><strong>{{ p.name }}</strong>
-              <span v-if="watched.has(p.index)" class="badge info" style="margin-left:6px">überwacht</span>
-              <span v-if="p.poe" class="badge" style="margin-left:4px">PoE</span>
+            <div class="name-line">
+              <strong class="pname">{{ p.name }}</strong>
+              <span v-if="watched.has(p.index)" class="badge info">überwacht</span>
+              <span v-if="p.poe" class="badge">PoE</span>
             </div>
             <div v-if="p.alias || p.descr" class="meta muted ellipsis">{{ p.alias || p.descr }}</div>
             <div v-if="links.ports[p.name]" class="meta ellipsis">⇢ <PortTarget :t="links.ports[p.name].target" :label="links.ports[p.name].label" /></div>
@@ -790,13 +791,16 @@ const hasUps = computed(() => metrics.value.some(m => m.ups_charge != null))
 .legend { display: inline-block; width: 12px; height: 12px; border-radius: 3px; margin-left: 6px; vertical-align: middle; }
 .dim { color: var(--text-dim); }
 
+/* Portname als saubere Titelzeile: kürzt bei Bedarf statt zeichenweise umzubrechen, Badges daneben */
+.name-line { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.pname { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.name-line .badge { flex: none; }
 .pacts { display: flex; align-items: center; gap: 8px; }
-/* Handy: Portname bekommt die volle Breite, Durchsatz/Speed/Button in eine eigene Zeile
-   (sonst wird die Namensspalte so schmal, dass sie Zeichen für Zeichen umbricht) */
+/* Handy: Portname bekommt die volle Breite, Durchsatz/Speed/Button in eine eigene Zeile */
 @media (max-width: 680px) {
   .portrow { flex-wrap: wrap; align-items: flex-start; }
   .portrow .grow { flex: 1 1 auto; }
-  .pacts { flex: 1 1 100%; margin-top: 4px; justify-content: flex-start; }
+  .pacts { flex: 1 1 100%; margin-top: 6px; justify-content: flex-start; }
   .pacts .small { text-align: left !important; }
 }
 </style>
