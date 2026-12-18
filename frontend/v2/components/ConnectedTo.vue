@@ -33,24 +33,26 @@ async function remove(l) {
       <button v-if="can('operator')" class="btn sm" @click="adding = true">＋ zuordnen</button>
     </div>
     <div v-if="links.length" class="list">
-      <div v-for="l in links" :key="l.id" class="list-row" style="padding:9px 2px;align-items:flex-start">
-        <span class="dot" :class="l.device.status" style="margin-top:5px"></span>
+      <div v-for="l in links" :key="l.id" class="list-row conn-row" style="padding:9px 2px;align-items:flex-start">
+        <span class="dot" :class="l.device.status" style="margin-top:6px"></span>
         <div class="grow" style="min-width:0">
-          <div class="ellipsis">{{ kindIcon(l.device.kind) }}
+          <div class="name-line">{{ kindIcon(l.device.kind) }}
             <router-link :to="`${l.device.link}?port=${encodeURIComponent(l.port)}`">{{ l.device.name }}</router-link>
-            <span class="muted"> · Port</span> <strong>{{ l.port }}</strong>
-            <span v-if="l.nic || l.local_port" class="muted small"> ← {{ l.nic || l.local_port }}</span>
           </div>
-          <div class="meta">
+          <div class="port-line small">
+            <span class="muted">Port</span> <strong>{{ l.port }}</strong>
+            <span v-if="l.nic || l.local_port" class="muted"> ← {{ l.nic || l.local_port }}</span>
+          </div>
+          <div class="meta link-line">
             <template v-if="l.port_info">
               <span class="badge" :class="l.port_info.oper === 'up' ? 'ok' : l.port_info.admin === 'down' ? '' : 'crit'">{{ l.port_info.oper === 'up' ? 'Link' : 'kein Link' }}</span>
-              <span v-if="l.port_info.speed && l.port_info.oper === 'up'" class="small"> {{ speed(l.port_info.speed) }}</span>
-              <span v-if="l.port_info.pvid" class="small"> · VLAN {{ l.port_info.pvid }}</span>
-              <span v-if="l.port_info.tagged?.length" class="muted small"> + {{ l.port_info.tagged.join(', ') }}</span>
-              <span v-if="l.port_info.zone" class="small"> · {{ l.port_info.zone }}</span>
-              <span v-if="l.port_info.poe === 'liefert'" class="small"> · ⚡ PoE</span>
+              <span v-if="l.port_info.speed && l.port_info.oper === 'up'" class="small">{{ speed(l.port_info.speed) }}</span>
+              <span v-if="l.port_info.pvid" class="small">· VLAN {{ l.port_info.pvid }}</span>
+              <span v-if="l.port_info.tagged?.length" class="muted small">+ {{ l.port_info.tagged.join(', ') }}</span>
+              <span v-if="l.port_info.zone" class="small">· {{ l.port_info.zone }}</span>
+              <span v-if="l.port_info.poe === 'liefert'" class="small">· ⚡ PoE</span>
             </template>
-            <span v-if="l.label" class="muted small"> · {{ l.label }}</span>
+            <span v-if="l.label" class="muted small">· {{ l.label }}</span>
           </div>
         </div>
         <button v-if="can('operator')" class="icon-btn sm" title="Zuordnung entfernen" @click="remove(l)">✕</button>
@@ -63,3 +65,10 @@ async function remove(l) {
       @close="adding = false" @saved="adding = false; load()" />
   </div>
 </template>
+
+<style scoped>
+/* klar untereinander: Gerätename · Port-Zuordnung · Link-Status – auch auf dem Handy aufgeräumt */
+.name-line { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.port-line { margin-top: 2px; }
+.link-line { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin-top: 5px; }
+</style>
