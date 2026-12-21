@@ -153,6 +153,37 @@ def _busy_runs() -> int:
                    + (db.scalar(select(func.count()).select_from(BackupRun).where(BackupRun.status == "running")) or 0))
 
 
+# Läuft im Updater-Container als root (REPO_DIR, BRANCH, BACKUP kommen aus der Umgebung); Log/Status in data/updates.
+# - safe.directory: das Repo gehört dem Host-Benutzer, git verweigert sonst („dubious ownership“).
+# - Danach gehen .git und die versionierten Dateien an den Besitzer zurück, damit git auf dem Host weiter ohne sudo geht.
+UPDATER_SCRIPT = r"""
+cd "$REPO_DIR" || exit 1
+(
+  set -e
+  command -v git >/dev/null 2>&1 || apk add --no-cache git >/dev/null 2>&1
+  git config --global --add safe.directory "$REPO_DIR"
+  echo '--- git fetch ---'
+  git fetch origin --prune
+  git reset --hard "origin/$BRANCH"
+  echo '--- build ---'
+  docker compose build --build-arg ITM_COMMIT="$(git rev-parse HEAD)" \
+    --build-arg ITM_BUILD_TIME="$(date -u +%Y-%m-%dT%H:%M:%SZ)" it-manager
+  echo '--- up ---'
+  docker compose up -d it-manager
+  echo '--- fertig ---'
+) >> data/updates/update.log 2>&1
+rc=$?
+owner=$(stat -c %u:%g .)
+chown -R "$owner" .git
+git ls-files -z | xargs -0 chown -h "$owner"
+git ls-tree -rdz --name-only HEAD | xargs -0 chown "$owner"
+[ $rc -eq 0 ] && state=done || state=failed
+printf '{"state":"%s","rc":%s,"commit":"%s","backup":"%s","finished":"%s"}' \
+  "$state" "$rc" "$(git rev-parse HEAD 2>/dev/null || echo unknown)" "$BACKUP" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+  > data/updates/update_state.json
+"""
+
+
 def start_update(force: bool = False) -> dict:
     st = _read_state()
     if st.get("state") in ("backup", "running"):
@@ -185,34 +216,16 @@ def start_update(force: bool = False) -> dict:
         f.write(f"[{datetime.now():%H:%M:%S}] Backup fertig: {bkp['name']} ({bkp['size']} Bytes)\n")
     _write_state(state="running", backup=bkp["name"])
 
-    # 2) Updater-Container (detached, überlebt den Neustart). Schreibt Log/State in data/updates.
-    inner = (
-        "set -e; "
-        "command -v git >/dev/null 2>&1 || apk add --no-cache git >/dev/null 2>&1; "
-        "echo '--- git fetch ---'; git fetch --all --prune; "
-        f"git reset --hard origin/{BRANCH}; "
-        "echo '--- build ---'; "
-        "docker compose build --build-arg ITM_COMMIT=$(git rev-parse HEAD) "
-        f"--build-arg ITM_BUILD_TIME=$(date -u +%Y-%m-%dT%H:%M:%SZ) it-manager; "
-        "echo '--- up ---'; docker compose up -d it-manager; "
-        "echo '--- fertig ---'"
-    )
-    wrapper = (
-        'cd /srv/repo; '
-        f'( {inner} ) >> /srv/repo/data/updates/update.log 2>&1; rc=$?; '
-        'if [ $rc -eq 0 ]; then stt=done; else stt=failed; fi; '
-        'cur=$(git -C /srv/repo rev-parse HEAD 2>/dev/null || echo unknown); '
-        'printf \'{"state":"%s","rc":%s,"commit":"%s","backup":"%s","finished":"%s"}\' '
-        f'"$stt" "$rc" "$cur" "{bkp["name"]}" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '
-        '> /srv/repo/data/updates/update_state.json'
-    )
+    # 2) Updater-Container (detached, überlebt den Neustart). Das Repo wird unter SEINEM Host-Pfad gemountet:
+    #    Compose löst ./data relativ zum Arbeitsverzeichnis auf und reicht den Pfad an den Docker-Dienst des Hosts
+    #    weiter. Unter einem anderen Pfad bekäme der neue Container ein leeres /data statt der echten Daten.
     client.containers.run(
-        UPDATER_IMAGE, command=["sh", "-lc", wrapper], detach=True, remove=True,
-        name=f"it-manager-updater-{int(time.time())}", working_dir="/srv/repo",
-        environment={"COMPOSE_PROJECT_NAME": project},
+        UPDATER_IMAGE, command=["sh", "-c", UPDATER_SCRIPT], detach=True, remove=True,
+        name=f"it-manager-updater-{int(time.time())}", working_dir=workdir,
+        environment={"COMPOSE_PROJECT_NAME": project, "REPO_DIR": workdir, "BRANCH": BRANCH, "BACKUP": bkp["name"]},
         volumes={
             "/var/run/docker.sock": {"bind": "/var/run/docker.sock", "mode": "rw"},
-            workdir: {"bind": "/srv/repo", "mode": "rw"},
+            workdir: {"bind": workdir, "mode": "rw"},
         },
     )
     log.info("Updater-Container gestartet (Projekt=%s, Repo=%s)", project, workdir)

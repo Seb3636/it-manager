@@ -78,6 +78,8 @@ tools/decrypt_backup.py Notfall-Entschlüsselung von Backups ohne IT-Manager
 2. `docker compose build it-manager` (baut Vite-UI, kompiliert Windows-Agent via mono, Runtime-Image).
 3. Deploy-Guard erneut → `docker compose up -d it-manager`.
 4. Auf `healthy` warten (`docker inspect -f '{{.State.Health.Status}}' it-manager`).
+- **Selbst-Update** (`services/update.py`): der Updater-Container muss das Repo unter dem **Host-Pfad** mounten, sonst zeigt
+  `./data` ins Leere und der neue Container startet mit leerer Datenbank.
 - Schema-Migrationen: keine — `db.migrate()` ergänzt Spalten/Tabellen automatisch beim Start.
 
 ## Harte Regeln / Konventionen
