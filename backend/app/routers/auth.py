@@ -287,7 +287,7 @@ async def oidc_callback(request: Request, code: str = "", state: str = "", db: S
     sec = decrypt_json(get_setting("oidc_secret"))
     st = read_token(request.cookies.get("itm_oidc", ""), "oidc")
     nxt = _safe_next((st or {}).get("next"))
-    login_url = "/classic/login" if nxt.startswith("/classic") else "/login"
+    login_url = next((f"{ui}/login" for ui in ("/classic", "/app") if nxt == ui or nxt.startswith(f"{ui}/")), "/login")
     if not st or st["state"] != state or not code:
         return RedirectResponse(f"{login_url}?error=oidc_state")
     disc = await _discovery(cfg["issuer"])

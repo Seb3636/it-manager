@@ -31,9 +31,10 @@ backend/agent/
   itm-agent.py          Linux-Agent (Python-stdlib); VERSION-Konstant; self-update
   win/*.cs              Windows-Dienst-Agent (C#), wird im Docker-Build mit Mono (mcs) kompiliert
   itm-agent.ps1         alter Windows-PowerShell-Agent (von aktueller Flotte NICHT genutzt)
-frontend/               Vue 3 + Vite, Multi-Page-Build (zwei SPAs)
+frontend/               Vue 3 + Vite, Multi-Page-Build (drei SPAs)
   index.html, src/      klassische UI (v1)
   v2/index.html, v2/    moderne Kachel-UI (v2)
+  app/index.html, app/  Handy-App (PWA) unter /app
 data/                   DB, ACME-Konten/Zertifikate, .secret_key, branding  ← NIE committen, sichern!
 Dockerfile              Build: ui (vite) + winagent (mono mcs) + runtime (python, chromium)
 compose.yaml            it-manager (8095:8000) + guacd (Remote-Desktop, internes Netz)
@@ -52,6 +53,9 @@ tools/decrypt_backup.py Notfall-Entschlüsselung von Backups ohne IT-Manager
   (`/dashboard?key=itm_…`, `meta.kiosk`): Key wird lokal gespeichert + aus der URL entfernt, Daten über
   `GET /api/widget/dashboard` und Live-WS `/api/ws?key=…` (beides read-only, alle Kunden). Token in „API &
   Widgets" (`ApiToken`, [[it-manager-project]]).
+- **Handy-App `/app`** (`frontend/app/`): schlanke PWA für unterwegs (Lage, Geräte, Tickets), eigenes Manifest
+  (`/app.webmanifest`) und eigener Push-Bereich (`/sw.js?app=1`, Scope `/app`). Nutzt `v2/api.js` und `v2/store.js` mit;
+  `app/data.js` hält den gemeinsamen Datenstand aus `/api/dashboard`. Alles Weitere verlinkt auf v2. Keine Emojis.
 - v2 lädt `/api` über `frontend/v2/api.js` (setzt `/api` voran); Prefix-Fallen siehe Memory [[v2-api-path-gotchas]].
 
 ## Agenten & Self-Update

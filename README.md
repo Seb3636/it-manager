@@ -19,6 +19,7 @@ Für den Betrieb hinter einem Reverse Proxy mit HTTPS: `ITM_COOKIE_SECURE=true` 
 | Bereich | Inhalt |
 |---|---|
 | **Monitoring** | Agentless per SSH (alle 30 s) oder eigener Agent (alle 10 s, per Klick via SSH installiert, Python-stdlib). CPU, RAM, Disks, Netz, Load, Temperatur, Docker-Container, fehlgeschlagene systemd-Units, ausstehende Updates, Reboot-Bedarf. Verlauf 14 Tage. Live-Updates per WebSocket. |
+| **Handy-App** | Installierbare Web-App unter `/app` (Android und iOS): Lage aller Geräte auf einen Blick, Alarme bestätigen, Hosts mit Verlauf, Container, Updates und Neustart, Tickets mit Foto anlegen und erledigen, Push. Gleicher Login wie die Weboberfläche; Installation und Push brauchen HTTPS. |
 | **Management** | Web-Terminal (xterm.js), Befehle/Skripte auf mehreren Hosts parallel, Docker-Container (Start/Stop/Restart/Logs), Compose-Projekte (Update = pull + up -d), systemd-Dienste, Journal, apt/dnf-Updates, Neustart. |
 | **Automatisierung** | Skript-Bibliothek (bash/sh/python3/perl, optional sudo) mit Vorlagen, Cron-Zeitpläne pro Host oder Tag, Ausführungsverlauf mit Ausgabe pro Host. |
 | **Zertifikate** | ACME DNS-01 via [lego](https://go-acme.github.io/lego/) (Cloudflare, Hetzner, INWX, IONOS, Netcup, Technitium, … >180 Provider), Let's Encrypt/ZeroSSL/Google, Wildcards, automatische Erneuerung (03:17 und 15:17). |
