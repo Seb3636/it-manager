@@ -193,10 +193,31 @@ if STATIC_DIR.exists():
                              "icons": icons},
                             media_type="application/manifest+json")
 
+    @app.get("/app.webmanifest", include_in_schema=False)
+    def app_manifest():
+        """Manifest der Handy-App (/app) – eigene id/scope, damit sie neben der großen Oberfläche installierbar ist."""
+        b = branding.public_branding()
+        return JSONResponse({"id": "/app", "name": b["name"], "short_name": b["name"][:12], "lang": "de",
+                             "start_url": "/app", "scope": "/app", "display": "standalone",
+                             "theme_color": "#0a0e17", "background_color": "#0a0e17",
+                             "icons": [{"src": f"/app-icon-{s}.png", "sizes": f"{s}x{s}", "type": "image/png"}
+                                       for s in (192, 512)]},
+                            media_type="application/manifest+json")
+
+    @app.get("/app-icon-{size}.png", include_in_schema=False)
+    def app_icon(size: int):
+        if size not in (192, 512):
+            return JSONResponse({"detail": "Not Found"}, status_code=404)
+        return _icon_png(size)
+
     @app.get("/apple-touch-icon.png", include_in_schema=False)
     @app.get("/apple-touch-icon-precomposed.png", include_in_schema=False)
     def apple_touch_icon():
-        """180×180 PNG für das iOS-Homescreen-Lesezeichen – spiegelt das Favicon (Branding bzw. Default)."""
+        """180×180 PNG für das iOS-Homescreen-Lesezeichen."""
+        return _icon_png(180)
+
+    def _icon_png(S: int) -> Response:
+        """Quadratisches App-Icon – spiegelt das Favicon (Branding bzw. Default)."""
         import io
 
         from PIL import Image, ImageDraw
@@ -208,7 +229,6 @@ if STATIC_DIR.exists():
             rgb = (int(accent[0:2], 16), int(accent[2:4], 16), int(accent[4:6], 16))
         except ValueError:
             rgb = (59, 130, 246)
-        S = 180
         img = None
         fav = (meta.get("files") or {}).get("favicon")
         if fav and (_b.BRANDING_DIR / fav).is_file():
@@ -222,7 +242,7 @@ if STATIC_DIR.exists():
         if img is None:                            # Default-Icon in Akzentfarbe (wie das SVG-Favicon)
             img = Image.new("RGBA", (S, S), (0, 0, 0, 0))
             d = ImageDraw.Draw(img)
-            d.rounded_rectangle([0, 0, S - 1, S - 1], radius=39, fill=rgb + (255,))
+            d.rounded_rectangle([0, 0, S - 1, S - 1], radius=round(S * 39 / 180), fill=rgb + (255,))
             f = S / 32
             for x in (8, 14.5, 21):                # drei Balken, y 10..22 (wie der Favicon-Pfad)
                 d.rectangle([x * f, 10 * f, (x + 3) * f, 22 * f], fill=(255, 255, 255, 255))
@@ -245,6 +265,8 @@ if STATIC_DIR.exists():
         # (both share the API & login cookie, completely separate interfaces)
         if (path == "classic" or path.startswith("classic/")) and (STATIC_DIR / "index.html").is_file():
             return HTMLResponse(render_index(), headers=no_cache)
+        if (path == "app" or path.startswith("app/")) and (STATIC_DIR / "app" / "index.html").is_file():
+            return HTMLResponse(render_index("app"), headers=no_cache)
         if (STATIC_DIR / "v2" / "index.html").is_file():
             return HTMLResponse(render_index("v2"), headers=no_cache)
         return HTMLResponse(render_index(), headers=no_cache)
@@ -256,6 +278,8 @@ if STATIC_DIR.exists():
         page = re.sub(r"<title>.*?</title>", f"<title>{html.escape(b['name'])}</title>", page, flags=re.S)
         if b["urls"].get("favicon"):
             page = re.sub(r'<link rel="icon" href="[^"]*" />', f'<link rel="icon" href="{b["urls"]["favicon"]}" />', page)
+        if sub == "app":  # bringt Manifest und theme-color selbst mit
+            return page
         return page.replace("</head>", f'<meta name="theme-color" content="{html.escape(b["accent"])}" />'
                                        '<link rel="manifest" href="/manifest.webmanifest" />'
                                        '<meta name="mobile-web-app-capable" content="yes" /><meta name="apple-mobile-web-app-capable" content="yes" /></head>')

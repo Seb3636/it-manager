@@ -79,6 +79,7 @@ async function logout() { await post('/auth/logout'); store.user = null; router.
         </div>
       </div>
       <p class="muted" style="font-size:13px;margin-top:14px">Das Design gilt für beide Oberflächen.</p>
+      <p class="muted" style="font-size:13px;margin:10px 0 0">Unterwegs: <a href="/app" style="color:var(--accent)">Handy-App öffnen</a> und dort unter „Mehr“ installieren.</p>
     </div>
 
     <!-- Two-factor authentication -->

@@ -10,10 +10,11 @@ export default defineConfig({
   build: {
     chunkSizeWarningLimit: 1200,
     rollupOptions: {
-      // two separate SPAs out of one build: the classic UI (/) and the modern tile UI (/v2)
+      // drei SPAs aus einem Build: klassisch (/classic), modern (/) und Handy-App (/app)
       input: {
         main: resolve(__dirname, 'index.html'),
         v2: resolve(__dirname, 'v2/index.html'),
+        app: resolve(__dirname, 'app/index.html'),
       },
     },
   },
