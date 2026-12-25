@@ -3,7 +3,7 @@ import { reactive } from 'vue'
 import { get, post } from '../v2/api'
 
 const PAGE = 50
-const EMPTY = { feeds: [], keywords: null, items: null, tab: null, feed: '', q: '', more: false, loading: false, failed: false, loadedAt: 0, readAt: null }
+const EMPTY = { feeds: [], keywords: null, items: null, marker: '', hit: null, feed: '', q: '', more: false, loading: false, failed: false, loadedAt: 0, readAt: null }
 export const feeds = reactive({ ...EMPTY, unread: { all: 0, hits: 0 } })
 
 let seq = 0
@@ -18,8 +18,9 @@ export async function loadItems(reset = true) {
   const n = ++seq
   feeds.loading = true
   const p = new URLSearchParams({ limit: PAGE, offset: reset ? 0 : feeds.items.length })
-  if (feeds.tab === 'hits') p.set('hits', 'true')
-  else if (feeds.tab !== 'all') p.set('marker', feeds.tab)
+  if (feeds.marker) p.set('marker', feeds.marker)
+  if (feeds.hit === 'hits') p.set('hits', 'true')
+  else if (feeds.hit) p.set('keyword_id', feeds.hit)
   if (feeds.feed) p.set('feed_id', feeds.feed)
   if (feeds.q.trim()) p.set('q', feeds.q.trim())
   try {
@@ -38,7 +39,9 @@ export async function openFeeds() {
   if (feeds.items && Date.now() - feeds.loadedAt < 5 * 60e3) return
   const [f, k] = await Promise.all([get('/rss/feeds', { silent: true }).catch(() => []), get('/rss/keywords', { silent: true }).catch(() => [])])
   Object.assign(feeds, { feeds: f, keywords: k })
-  feeds.tab ||= k.length ? 'hits' : 'all'
+  // hit: '' = alle Meldungen, 'hits' = nur Treffer, sonst ID eines Begriffs; null = noch nicht gewählt
+  if (feeds.hit === null) feeds.hit = k.length ? 'hits' : ''
+  else if (typeof feeds.hit === 'number' && !k.some(x => x.id === feeds.hit)) feeds.hit = 'hits'
   await loadItems()
 }
 

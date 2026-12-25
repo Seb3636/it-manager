@@ -6,14 +6,16 @@ import Ico from '../components/Ico.vue'
 import Seg from '../components/Seg.vue'
 
 onMounted(openFeeds)
-const tab = computed({ get: () => feeds.tab, set: t => { feeds.tab = t; feeds.items = null; loadItems() } })
+const pick = key => computed({ get: () => feeds[key], set: v => { feeds[key] = v; feeds.items = null; loadItems() } })
+const marker = pick('marker'), hit = pick('hit'), feed = pick('feed')
+const short = k => k.slice(0, 2).join(', ') + (k.length > 2 ? ` +${k.length - 2}` : '')
 let typing
 function search() { clearTimeout(typing); typing = setTimeout(loadItems, 350) }
 onUnmounted(() => clearTimeout(typing))
 
 const headline = computed(() => {
-  const hits = feeds.tab === 'hits', n = hits ? feeds.unread.hits : feeds.unread.all
-  if (!feeds.items || !['hits', 'all'].includes(feeds.tab)) return 'Feeds'
+  const hits = feeds.hit === 'hits', n = hits ? feeds.unread.hits : feeds.unread.all
+  if (!feeds.items || feeds.marker || feeds.feed || feeds.q.trim() || (feeds.hit && !hits)) return 'Feeds'
   if (!n) return hits ? 'Keine neuen Treffer' : 'Alles gelesen'
   return hits ? `${n} ungelesene${n === 1 ? 'r' : ''} Treffer` : `${n} ungelesene Meldung${n === 1 ? '' : 'en'}`
 })
@@ -30,19 +32,21 @@ const days = computed(() => {
 })
 const empty = computed(() => {
   if (feeds.q.trim()) return `Keine Meldung passt zu „${feeds.q.trim()}“.`
-  if (feeds.tab === 'hits') return feeds.keywords?.length ? 'Noch keine Meldung passt zu deinen Schlüsselbegriffen.' : 'Es sind noch keine Schlüsselbegriffe eingerichtet.'
+  if (feeds.items && (feeds.marker || feeds.feed || (feeds.hit && feeds.hit !== 'hits'))) return 'Zu diesen Filtern gibt es keine Meldungen.'
+  if (feeds.hit === 'hits') return feeds.keywords?.length ? 'Noch keine Meldung passt zu deinen Schlüsselbegriffen.' : 'Es sind noch keine Schlüsselbegriffe eingerichtet.'
   return feeds.feeds.length ? 'Hier gibt es noch keine Meldungen.' : 'Es ist noch kein Feed eingerichtet.'
 })
-const setup = computed(() => !feeds.q.trim() && (feeds.tab === 'hits' ? !feeds.keywords?.length : !feeds.feeds.length))
+const setup = computed(() => !feeds.q.trim() && (feeds.hit === 'hits' ? !feeds.keywords?.length : !feeds.feeds.length))
 </script>
 
 <template>
   <main class="page">
     <h1>{{ headline }}</h1>
     <label class="search panel"><Ico name="search" :size="20" /><input v-model="feeds.q" type="search" enterkeyhint="search" autocomplete="off" aria-label="Meldungen durchsuchen" placeholder="Meldungen durchsuchen" @input="search" /></label>
-    <Seg v-if="feeds.tab" v-model="tab" label="Art der Meldung" :options="[['hits', 'Treffer'], ['new', 'Neu'], ['update', 'Update'], ['all', 'Alle']]" />
-    <div v-if="feeds.feeds.length > 1 || feeds.unread.all" class="tools">
-      <label v-if="feeds.feeds.length > 1" class="pick"><select v-model="feeds.feed" aria-label="Feed" @change="loadItems()"><option value="">Alle Feeds</option><option v-for="f in feeds.feeds" :key="f.id" :value="f.id">{{ f.title }}</option></select><Ico name="down" :size="18" /></label>
+    <Seg v-model="marker" label="Art der Meldung" :options="[['', 'Alle'], ['new', 'Neu'], ['update', 'Update']]" />
+    <div v-if="feeds.keywords?.length || feeds.feeds.length > 1 || feeds.unread.all" class="tools">
+      <label v-if="feeds.keywords?.length" class="pick"><select v-model="hit" aria-label="Schlüsselbegriff"><option value="">Alle Meldungen</option><option value="hits">Nur Treffer</option><option v-for="k in feeds.keywords" :key="k.id" :value="k.id">{{ k.term }} ({{ k.hits }})</option></select><Ico name="down" :size="18" /></label>
+      <label v-if="feeds.feeds.length > 1" class="pick"><select v-model="feed" aria-label="Feed"><option value="">Alle Feeds</option><option v-for="f in feeds.feeds" :key="f.id" :value="f.id">{{ f.title }}</option></select><Ico name="down" :size="18" /></label>
       <button v-if="feeds.unread.all && feeds.readAt" class="all" @click="markAll().catch(() => {})">Alles gelesen</button>
     </div>
     <p v-if="feeds.failed" class="empty">Meldungen konnten nicht geladen werden. <button class="btn" @click="openFeeds">Erneut laden</button></p>
@@ -56,7 +60,7 @@ const setup = computed(() => !feeds.q.trim() && (feeds.tab === 'hits' ? !feeds.k
             <router-link :to="`/feeds/${item.id}`" class="item" :class="{ read: item.read }">
               <span class="line sub"><i v-if="!item.read" role="img" aria-label="Ungelesen"></i><Einstufung :p="p" /><span class="time num">{{ time }}</span></span>
               <strong>{{ p.text }}</strong>
-              <span class="line sub"><span class="feed">{{ item.feed }}</span><span v-if="item.keywords.length" class="hit">{{ item.keywords.join(', ') }}</span></span>
+              <span class="line sub"><span class="feed">{{ item.feed }}</span><span v-if="item.keywords.length" class="hit">{{ short(item.keywords) }}</span></span>
             </router-link>
           </li>
         </ul>
@@ -81,5 +85,5 @@ const setup = computed(() => !feeds.q.trim() && (feeds.tab === 'hits' ? !feeds.k
 .line i { width: 8px; height: 8px; border-radius: 50%; background: var(--link); flex: none; }
 .time, .hit { margin-left: auto; }
 .feed { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.hit { color: var(--link); font-weight: 600; text-align: right; max-width: 60%; flex: none; }
+.hit { color: var(--link); font-weight: 600; text-align: right; max-width: 60%; flex: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 </style>

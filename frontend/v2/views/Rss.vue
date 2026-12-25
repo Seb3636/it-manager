@@ -18,6 +18,7 @@ const suggestions = ref([])
 const newTerm = ref('')
 const newNotify = ref('all')
 const addingTerm = ref(false)
+const showTerms = ref(false)                                        // Verwaltung zugeklappt, damit viele Begriffe die Einträge nicht verdrängen
 const MARKERS = [['', 'Alle'], ['new', 'Neu'], ['update', 'Update']]
 const NOTIFY = { all: 'Alles melden', new: 'Nur [NEU] melden', update: 'Nur [UPDATE] melden', off: 'Nur markieren' }
 const newUrl = ref('')
@@ -180,11 +181,13 @@ onMounted(() => { loadFeeds(); loadKeywords(); loadItems(true) })
 
   <!-- Schlüsselbegriffe -->
   <div class="card" style="margin-bottom:18px">
-    <div class="row wrap" style="justify-content:space-between;align-items:center;margin-bottom:4px">
+    <div class="row">
       <strong>Schlüsselbegriffe</strong>
-      <span class="muted small">{{ keywords.length }} Begriff(e)</span>
+      <span class="muted small">{{ keywords.length || 'keine' }}</span>
+      <button class="btn sm ghost right" :aria-expanded="showTerms" @click="showTerms = !showTerms">{{ showTerms ? 'Zuklappen' : can('operator') ? 'Verwalten' : 'Anzeigen' }}</button>
     </div>
-    <div class="muted small" style="margin-bottom:12px">
+    <template v-if="showTerms">
+    <div class="muted small" style="margin:4px 0 12px">
       Neue Einträge mit einem dieser Begriffe in Titel, Text oder Kategorie werden markiert und gemeldet. Mehrere Wörter müssen alle
       vorkommen; ein * am Ende findet auch längere Wörter (Forti* findet FortiGate). Wer die Meldung bekommt, steht unter
       <router-link to="/notifications">Benachrichtigungen</router-link>.
@@ -203,6 +206,7 @@ onMounted(() => { loadFeeds(); loadKeywords(); loadItems(true) })
     </div>
 
     <div v-if="!keywords.length" class="muted small">Noch keine Begriffe.</div>
+    <div v-else class="kws">
     <div v-for="k in keywords" :key="k.id" class="row kw">
       <a href="#" class="kw-term" title="Treffer anzeigen" @click.prevent="hitFilter = k.id; loadItems(true)">{{ k.term }}</a>
       <span class="badge">{{ k.hits }}</span>
@@ -212,6 +216,8 @@ onMounted(() => { loadFeeds(); loadKeywords(); loadItems(true) })
       <span v-else class="muted small">{{ NOTIFY[k.notify] }}</span>
       <button v-if="can('operator')" class="icon-btn sm" title="Löschen" style="color:var(--crit)" @click="removeKeyword(k)">✕</button>
     </div>
+    </div>
+    </template>
   </div>
 
   <!-- Einträge -->
@@ -247,7 +253,7 @@ onMounted(() => { loadFeeds(); loadKeywords(); loadItems(true) })
           <span class="badge">{{ it.feed }}</span>
           <span v-if="it.published">{{ fmt(it.published) }}</span>
           <span v-if="it.author">· {{ it.author }}</span>
-          <span v-for="k in it.keywords" :key="'k' + k" class="badge info">{{ k }}</span>
+          <span v-if="it.keywords.length" class="hit" :title="it.keywords.join(', ')">{{ it.keywords.slice(0, 2).join(', ') }}{{ it.keywords.length > 2 ? ` +${it.keywords.length - 2}` : '' }}</span>
           <span v-for="c in it.categories.slice(0, 4)" :key="c" class="tag">{{ c }}</span>
         </div>
         <p v-if="it.summary" class="item-sum">{{ it.summary }}</p>
@@ -270,7 +276,9 @@ onMounted(() => { loadFeeds(); loadKeywords(); loadItems(true) })
 .itemfilter .qsearch { max-width: 260px; min-width: 160px; }
 
 .sugg { cursor: pointer; }
-.kw { padding: 7px 0; border-top: 1px solid var(--border); }
+.kws { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 400px), 1fr)); gap: 0 28px; max-height: 340px; overflow-y: auto; }
+.kw { padding: 5px 0; border-top: 1px solid var(--border); }
+.hit { color: var(--accent); }
 .kw-term { flex: 1; min-width: 0; font-weight: 600; color: var(--text); text-decoration: none; overflow-wrap: anywhere; }
 .kw-term:hover { color: var(--accent); }
 .kw-notify { width: auto; padding: 6px 10px; font-size: 13px; }
