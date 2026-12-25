@@ -224,7 +224,8 @@ def _link(path: str | None) -> str | None:
 
 async def route_event(kind: str, severity: str, title: str, message: str, *, key: str | None = None,
                       host_ids: list[int] | None = None, cert_id: int | None = None, event_id: int | None = None,
-                      resolved: bool = False, only_route: int | None = None, reminder: bool = False):
+                      resolved: bool = False, only_route: int | None = None, reminder: bool = False,
+                      path: str | None = None):
     from .alerts import LABELS
     if kind == "user_report" and resolved:  # Ticket geschlossen -> keine "Behoben"-Mail auslösen
         return
@@ -246,8 +247,8 @@ async def route_event(kind: str, severity: str, title: str, message: str, *, key
                and (not resolved or r.send_resolved)]
     if not targets:
         return
-    path = (f"/hosts/{hosts[0].id}" if len(hosts) == 1 else f"/certificates/{cert.id}" if cert
-            else f"/network/{device.id}" if device else "/alerts")
+    path = path or (f"/hosts/{hosts[0].id}" if len(hosts) == 1 else f"/certificates/{cert.id}" if cert
+                    else f"/network/{device.id}" if device else "/alerts")
     facts = [("Kunde", customer_names), ("Typ", LABELS.get(kind, kind)), ("Host", ", ".join(h.name for h in hosts)),
              ("Adresse", ", ".join(h.address for h in hosts)), ("Zertifikat", cert.name if cert else ""),
              ("Gerät", f"{device.name} ({device.address})" if device else ""),

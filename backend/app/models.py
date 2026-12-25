@@ -760,3 +760,19 @@ class RssItem(Base):
     categories: Mapped[list] = mapped_column(JSON, default=list)
     published: Mapped[datetime | None] = mapped_column(TS(), index=True)
     fetched_at: Mapped[datetime] = mapped_column(TS(), default=utcnow)
+
+
+class RssKeyword(Base):
+    """A term the feeds are watched for (e.g. a system in use). Global like the feeds."""
+    __tablename__ = "rss_keywords"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    term: Mapped[str] = mapped_column(String(120))
+    notify: Mapped[str] = mapped_column(String(8), default="all")  # all | new ([NEU]) | update ([UPDATE]) | off (mark only)
+    created: Mapped[datetime] = mapped_column(TS(), default=utcnow)
+
+
+class RssHit(Base):
+    """Entry matches keyword (filled when an entry arrives and when a keyword is added)."""
+    __tablename__ = "rss_hits"
+    item_id: Mapped[int] = mapped_column(ForeignKey("rss_items.id", ondelete="CASCADE"), primary_key=True)
+    keyword_id: Mapped[int] = mapped_column(ForeignKey("rss_keywords.id", ondelete="CASCADE"), primary_key=True, index=True)
