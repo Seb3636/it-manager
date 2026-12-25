@@ -86,6 +86,10 @@ button { font-family: inherit; }
 }
 .side-brand { display: flex; align-items: center; gap: 10px; padding: 0 8px; margin-bottom: 20px; font-weight: 700; font-size: 15px; letter-spacing: -.01em; }
 .side-brand .mark { width: 32px; height: 32px; border-radius: 10px; flex: none; display: grid; place-items: center; background: var(--accent); color: #fff; font-weight: 800; font-size: 13px; }
+.side-brand.has-logo { flex-wrap: wrap; }   /* breites Logo: Name rutscht darunter */
+.side-brand .logo { max-width: 100%; object-fit: contain; object-position: left center; }
+.side-brand .logo-slim { display: none; width: 48px; height: 36px; object-fit: contain; }
+.side-brand .name { min-width: 0; max-width: 100%; }
 .side-nav { display: flex; flex-direction: column; gap: 2px; flex: 1; min-height: 0; overflow-y: auto; }
 .side-link {
   display: flex; align-items: center; gap: 12px; min-height: 42px; padding: 0 12px; border-radius: 11px; border: 0; background: none;
@@ -105,7 +109,8 @@ button { font-family: inherit; }
 
 @media (min-width: 821px) and (max-width: 1716px) {
   .app-shell.slim { grid-template-columns: 76px minmax(0, 1fr); }
-  .slim .side-brand > :last-child, .slim .side-link .txt { display: none; }
+  .slim .side-brand .name, .slim .side-brand .logo, .slim .side-link .txt { display: none; }
+  .slim .side-brand .logo-slim { display: block; }
   .slim .side-brand { justify-content: center; padding: 0; }
   .slim .side-link { position: relative; justify-content: center; padding: 0; }
   .slim .side-badge { position: absolute; top: 2px; right: 4px; min-width: 17px; height: 17px; line-height: 17px; padding: 0 4px; font-size: 10.5px; background: var(--accent); color: #fff; }

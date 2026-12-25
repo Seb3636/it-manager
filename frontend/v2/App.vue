@@ -1,7 +1,7 @@
 <script setup>
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { branding } from '../src/branding'
+import { branding, logoFor } from '../src/branding'
 import {
   can, captureMonitorKey, connectWs, disconnectWs, dismiss, loadCustomers, on, restricted,
   setCustomer, store, toggleTheme,
@@ -16,6 +16,8 @@ const router = useRouter()
 const route = useRoute()
 
 const areas = computed(visibleAreas)
+// Eigenes Logo aus „Erscheinungsbild"; ohne Logo Kürzel und Name. Die schmale Leiste zeigt lieber das quadratische Favicon.
+const logo = computed(() => logoFor(store.theme))
 const here = computed(() => locate(areas.value, route.path))
 const tabs = computed(() => (here.value?.exact && here.value.area.tabs.length > 1 ? here.value.area.tabs : []))
 // Unterseiten der Einstellungen und Listen-Werkzeuge (Agent-Registrierung, Scan) haben keinen eigenen Reiter, aber einen Weg zurück
@@ -97,9 +99,13 @@ async function logout() { await post('/auth/logout'); store.user = null }
 
   <div v-else-if="store.user" class="app-shell" :class="{ slim: detail }">
     <aside class="side">
-      <router-link to="/" class="side-brand">
-        <span class="mark">{{ (branding.short_name || 'IT').slice(0, 2) }}</span>
-        <span class="ellipsis">{{ branding.name }}</span>
+      <router-link to="/" class="side-brand" :class="{ 'has-logo': logo }" :title="branding.name">
+        <template v-if="logo">
+          <img class="logo" :src="logo" :alt="branding.name" :style="{ height: `${branding.logo_height || 28}px` }" />
+          <img class="logo-slim" :src="branding.urls?.favicon || logo" :alt="branding.name" />
+        </template>
+        <span v-else class="mark">{{ (branding.short_name || 'IT').slice(0, 2) }}</span>
+        <span v-if="!logo || branding.show_name !== false" class="name ellipsis">{{ branding.name }}</span>
       </router-link>
       <nav class="side-nav" aria-label="Bereiche">
         <router-link v-for="a in areas" :key="a.key" :to="a.tabs[0].to" class="side-link" :class="{ active: here?.area.key === a.key }" :title="detail ? a.label : undefined"
