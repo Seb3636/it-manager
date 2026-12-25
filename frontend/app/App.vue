@@ -4,15 +4,16 @@ import { useRoute, useRouter } from 'vue-router'
 import { get } from '../v2/api'
 import { can, connectWs, disconnectWs, dismiss, loadCustomers, store } from '../v2/store'
 import { data, loadAll, loadTickets, reset } from './data'
+import { feeds, loadUnread, resetFeeds } from './feeds'
 import { answer, ask, closeRun, run, runActive } from './ui'
 import Ico from './components/Ico.vue'
 import Sheet from './components/Sheet.vue'
 
 const route = useRoute()
 const router = useRouter()
-const TABS = [['lage', '/', 'Lage'], ['geraete', '/hosts', 'Geräte'], ['tickets', '/tickets', 'Tickets'], ['mehr', '/more', 'Mehr']]
+const TABS = [['lage', '/', 'Lage'], ['geraete', '/hosts', 'Geräte'], ['tickets', '/tickets', 'Tickets'], ['feeds', '/feeds', 'Feeds'], ['mehr', '/more', 'Mehr']]
 
-function refresh() { if (store.user) { loadAll(); loadTickets() } }
+function refresh() { if (store.user) { loadAll(); loadTickets(); loadUnread() } }
 // Handy aus der Tasche geholt: sofort frische Daten statt des Stands von vor einer Stunde
 function onVisible() { if (document.visibilityState === 'visible' && store.user) { connectWs(); refresh() } }
 let timer
@@ -30,7 +31,7 @@ const guard = () => {
 }
 watch(() => store.user, (u, old) => {
   if (u && !old) { connectWs(); loadCustomers(); refresh() }
-  if (!u && old) { disconnectWs(); reset(); closeRun(); guard() }
+  if (!u && old) { disconnectWs(); reset(); resetFeeds(); closeRun(); guard() }
 })
 watch(() => [store.authChecked, route.path], guard)
 watch(() => store.customer, () => { reset(); refresh() })
@@ -48,6 +49,7 @@ const RUN = { running: 'Läuft', queued: 'Wartet', success: 'Fertig', partial: '
         <router-link v-if="k !== 'tickets' || can('operator')" :to="to" :class="{ on: route.meta.tab === k }" :aria-current="route.meta.tab === k ? 'page' : undefined">
           <Ico :name="k" /><span>{{ label }}</span>
           <span v-if="k === 'tickets' && data.openTickets" class="count">{{ data.openTickets > 99 ? '99+' : data.openTickets }}</span>
+          <span v-if="k === 'feeds' && feeds.unread.hits" class="count calm">{{ feeds.unread.hits > 99 ? '99+' : feeds.unread.hits }}</span>
         </router-link>
       </template>
     </nav>

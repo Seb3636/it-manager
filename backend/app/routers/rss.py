@@ -1,14 +1,15 @@
 """RSS/Atom feeds – global (not tenant-bound) subscription list + archived entries."""
 import asyncio
 import re
+from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
-from sqlalchemy import delete, func, or_, select
+from sqlalchemy import delete, func, insert, or_, select
 from sqlalchemy.orm import Session
 
 from ..db import get_db
-from ..models import Host, NetworkDevice, RssFeed, RssHit, RssItem, RssKeyword
+from ..models import Host, NetworkDevice, RssFeed, RssHit, RssItem, RssKeyword, RssRead, User, utcnow
 from ..security import audit, require
 from ..services import rss, tenancy
 
@@ -157,11 +158,41 @@ def del_keyword(kid: int, db: Session = Depends(get_db), user=Depends(require("o
     return {"ok": True}
 
 
+def _read_until(db: Session, user: User) -> datetime:
+    """Entries fetched up to this date count as read. First use: only the last day is new, not the whole archive."""
+    if user.rss_read_until is None:
+        user.rss_read_until = utcnow() - timedelta(days=1)
+        db.commit()
+    return user.rss_read_until
+
+
+def _unread(db: Session, user: User):
+    return (RssItem.fetched_at > _read_until(db, user),
+            RssItem.id.not_in(select(RssRead.item_id).where(RssRead.user_id == user.id)))
+
+
+def _rows(db: Session, user: User, stmt) -> list[dict]:
+    rows = db.execute(stmt).all()
+    ids = [it.id for it, _ in rows]
+    terms: dict[int, list[str]] = {}
+    for iid, term in db.execute(select(RssHit.item_id, RssKeyword.term).join(RssKeyword, RssKeyword.id == RssHit.keyword_id)
+                                .where(RssHit.item_id.in_(ids)).order_by(RssKeyword.term)):
+        terms.setdefault(iid, []).append(term)
+    unread = set(db.scalars(select(RssItem.id).where(RssItem.id.in_(ids), *_unread(db, user))))
+    return [{"id": it.id, "feed_id": it.feed_id, "feed": ftitle or "", "title": it.title, "link": it.link,
+             "summary": it.summary, "author": it.author, "categories": it.categories or [],
+             "marker": rss.marker(it.title), "keywords": terms.get(it.id, []), "read": it.id not in unread,
+             "published": it.published, "fetched_at": it.fetched_at} for it, ftitle in rows]
+
+
+_ITEMS = select(RssItem, RssFeed.title).join(RssFeed, RssItem.feed_id == RssFeed.id)
+
+
 @router.get("/rss/items")
 def list_items(feed_id: int | None = None, q: str | None = None, marker: str | None = None, hits: bool = False,
                keyword_id: int | None = None, limit: int = 50, offset: int = 0,
                db: Session = Depends(get_db), user=Depends(require("viewer"))):
-    stmt = select(RssItem, RssFeed.title).join(RssFeed, RssItem.feed_id == RssFeed.id)
+    stmt = _ITEMS
     if feed_id:
         stmt = stmt.where(RssItem.feed_id == feed_id)
     if marker in ("new", "update"):
@@ -172,14 +203,45 @@ def list_items(feed_id: int | None = None, q: str | None = None, marker: str | N
     if q:
         like = f"%{q}%"
         stmt = stmt.where(or_(RssItem.title.like(like), RssItem.summary.like(like)))
-    stmt = (stmt.order_by(func.coalesce(RssItem.published, RssItem.fetched_at).desc())
+    stmt = (stmt.order_by(func.coalesce(RssItem.published, RssItem.fetched_at).desc(), RssItem.id.desc())
             .limit(min(max(limit, 1), 200)).offset(max(offset, 0)))
-    rows = db.execute(stmt).all()
-    terms: dict[int, list[str]] = {}
-    for iid, term in db.execute(select(RssHit.item_id, RssKeyword.term).join(RssKeyword, RssKeyword.id == RssHit.keyword_id)
-                                .where(RssHit.item_id.in_([it.id for it, _ in rows])).order_by(RssKeyword.term)):
-        terms.setdefault(iid, []).append(term)
-    return [{"id": it.id, "feed_id": it.feed_id, "feed": ftitle or "", "title": it.title, "link": it.link,
-             "summary": it.summary, "author": it.author, "categories": it.categories or [],
-             "marker": rss.marker(it.title), "keywords": terms.get(it.id, []),
-             "published": it.published, "fetched_at": it.fetched_at} for it, ftitle in rows]
+    return _rows(db, user, stmt)
+
+
+@router.get("/rss/items/{iid}")
+def get_item(iid: int, db: Session = Depends(get_db), user=Depends(require("viewer"))):
+    rows = _rows(db, user, _ITEMS.where(RssItem.id == iid))
+    if not rows:
+        raise HTTPException(404, "Meldung nicht gefunden")
+    return rows[0]
+
+
+@router.post("/rss/items/{iid}/read")
+def read_item(iid: int, db: Session = Depends(get_db), user=Depends(require("viewer"))):
+    if not db.get(RssItem, iid):
+        raise HTTPException(404, "Meldung nicht gefunden")
+    db.execute(insert(RssRead).prefix_with("OR IGNORE").values(user_id=user.id, item_id=iid))
+    db.commit()
+    return {"ok": True}
+
+
+@router.get("/rss/unread")
+def unread(db: Session = Depends(get_db), user=Depends(require("viewer"))):
+    """Unread entries of the signed-in user; `at` goes back to read-all, so entries arriving in between stay unread."""
+    at = utcnow()
+    count = select(func.count()).select_from(RssItem).where(*_unread(db, user))
+    return {"all": db.scalar(count), "hits": db.scalar(count.where(RssItem.id.in_(select(RssHit.item_id)))), "at": at}
+
+
+class ReadAll(BaseModel):
+    until: datetime
+
+
+@router.post("/rss/read-all")
+def read_all(data: ReadAll, db: Session = Depends(get_db), user=Depends(require("viewer"))):
+    until = data.until if data.until.tzinfo else data.until.replace(tzinfo=timezone.utc)
+    user.rss_read_until = max(_read_until(db, user), min(until, utcnow()))
+    db.execute(delete(RssRead).where(RssRead.user_id == user.id, RssRead.item_id.in_(
+        select(RssItem.id).where(RssItem.fetched_at <= user.rss_read_until))))
+    db.commit()
+    return {"ok": True}

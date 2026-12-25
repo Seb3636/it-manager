@@ -28,6 +28,15 @@ const offset = ref(0)
 const PAGE = 50
 const hasMore = ref(false)
 const loading = ref(false)
+const unread = ref({ all: 0 })                                      // Gelesen-Status liegt am Konto (auch in der Handy-App)
+
+async function markRead(it) {
+  if (it.read) return
+  await post(`/rss/items/${it.id}/read`, {}, { silent: true }).then(() => { it.read = true; unread.value.all-- }).catch(() => {})
+}
+async function markAll() {
+  await post('/rss/read-all', { until: unread.value.at }).then(() => loadItems(true)).catch(() => {})
+}
 
 async function loadFeeds() { feeds.value = await get('/rss/feeds').catch(() => []) }
 
@@ -68,6 +77,7 @@ async function loadItems(reset = true) {
   if (marker.value) p.set('marker', marker.value)
   if (hitFilter.value === 'hits') p.set('hits', 'true')
   else if (hitFilter.value) p.set('keyword_id', hitFilter.value)
+  if (reset) unread.value = await get('/rss/unread', { silent: true }).catch(() => ({ all: 0 }))
   const rows = await get(`/rss/items?${p}`).catch(() => [])
   items.value = reset ? rows : items.value.concat(rows)
   hasMore.value = rows.length === PAGE
@@ -207,7 +217,10 @@ onMounted(() => { loadFeeds(); loadKeywords(); loadItems(true) })
   <!-- Einträge -->
   <div class="card">
     <div class="row wrap itemfilter" style="gap:8px;align-items:center;margin-bottom:12px">
-      <strong style="margin-right:auto">Einträge</strong>
+      <strong>Einträge</strong>
+      <span class="muted small">{{ unread.all ? `${unread.all} ungelesen` : '' }}</span>
+      <button v-if="unread.all" class="btn sm ghost" @click="markAll">Alles gelesen</button>
+      <span style="margin-right:auto"></span>
       <div class="pill-picker">
         <button v-for="[v, l] in MARKERS" :key="v" :class="{ active: marker === v }" @click="marker = v; loadItems(true)">{{ l }}</button>
       </div>
@@ -227,7 +240,8 @@ onMounted(() => { loadFeeds(); loadKeywords(); loadItems(true) })
     <div class="items">
       <article v-for="it in items" :key="it.id" class="item">
         <div class="row wrap" style="gap:8px;align-items:baseline">
-          <a :href="it.link" target="_blank" rel="noopener" class="item-title">{{ it.title || '(ohne Titel)' }}</a>
+          <span v-if="!it.read" class="unread" role="img" aria-label="Ungelesen" title="Ungelesen"></span>
+          <a :href="it.link" target="_blank" rel="noopener" class="item-title" @click="markRead(it)" @auxclick="markRead(it)">{{ it.title || '(ohne Titel)' }}</a>
         </div>
         <div class="row wrap item-meta muted small" style="gap:8px">
           <span class="badge">{{ it.feed }}</span>
@@ -251,8 +265,9 @@ onMounted(() => { loadFeeds(); loadKeywords(); loadItems(true) })
 .addrow .url-in { flex: 2 1 320px; }
 .addrow .title-in { flex: 1 1 160px; }
 .addrow .notify-in { flex: 0 0 auto; width: auto; }
-.itemfilter .fsel { width: auto; }
-.itemfilter .qsearch { max-width: 260px; }
+.itemfilter .fsel { width: auto; max-width: 220px; }
+.unread { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); flex: none; align-self: center; }
+.itemfilter .qsearch { max-width: 260px; min-width: 160px; }
 
 .sugg { cursor: pointer; }
 .kw { padding: 7px 0; border-top: 1px solid var(--border); }
@@ -285,8 +300,8 @@ onMounted(() => { loadFeeds(); loadKeywords(); loadItems(true) })
 @media (max-width: 680px) {
   /* Eingabefelder voll breit, Button eigene Zeile */
   .addrow .url-in, .addrow .title-in, .addrow .notify-in, .addrow .add-btn { flex: 1 1 100%; width: 100%; max-width: none; }
-  .itemfilter .qsearch { max-width: none; flex: 1 1 100%; }
-  .itemfilter .fsel { flex: 1 1 100%; width: 100%; }
+  .itemfilter .qsearch { max-width: none; min-width: 0; flex: 1 1 100%; }
+  .itemfilter .fsel { flex: 1 1 100%; width: 100%; max-width: none; }
 
   /* Feeds-Tabelle → gestapelte Blöcke (kein horizontales Scrollen) */
   .feeds, .feeds tbody, .feeds tr, .feeds td { display: block; width: auto; max-width: 100%; }

@@ -1,15 +1,26 @@
 <script setup>
-import { computed, onUnmounted, ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { post, upload } from '../../v2/api'
 import { restricted, store, toast } from '../../v2/store'
 import { data, loadTickets } from '../data'
+import { loadItem, parts } from '../feeds'
 import Ico from '../components/Ico.vue'
 import Seg from '../components/Seg.vue'
 
 const router = useRouter()
 const f = ref({ short: '', details: '', host_id: '', customer_id: store.customer || '', priority: 'normal', name: '', contact: '' })
 const shots = ref([])
+// aus einer RSS-Meldung angelegt: Titel, Zusammenfassung und Link übernehmen
+const feed = Number(useRoute().query.feed)
+onMounted(async () => {
+  if (!feed) return
+  try {
+    const m = await loadItem(feed)
+    f.value.short ||= parts(m).text.slice(0, 160)
+    f.value.details ||= [m.summary, m.link].filter(Boolean).join('\n\n')
+  } catch { toast('Die Meldung konnte nicht übernommen werden', 'error') }
+})
 const busy = ref(false)
 const hosts = computed(() => data.hosts.filter(h => !f.value.customer_id || h.customer_id === Number(f.value.customer_id)).sort((a, b) => a.name.localeCompare(b.name, 'de', { numeric: true })))
 const needCustomer = computed(() => restricted() && !f.value.host_id && !f.value.customer_id)

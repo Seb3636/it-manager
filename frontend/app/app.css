@@ -61,12 +61,16 @@ h2 { font-size: 18px; line-height: 1.25; font-weight: 700; }
 @keyframes rot { to { transform: rotate(360deg); } }
 .wait { display: grid; place-items: center; padding: 60px 0; }
 .empty { padding: 22px 0; color: var(--dim); border-top: 1px solid var(--line); }
+.search { display: flex; align-items: center; gap: 10px; padding: 0 14px; color: var(--dim); border-radius: 12px; }
+.search:focus-within { outline: 2px solid var(--link); }
+.search input { flex: 1; min-width: 0; height: 48px; border: 0; background: none; outline: none; color: var(--text); font-size: 16px; }
 
 /* Tab-Leiste */
 .tabs { position: fixed; inset: auto 0 0; z-index: 10; display: flex; justify-content: center; padding: 4px 8px calc(6px + env(safe-area-inset-bottom)); background: var(--s1); border-top: 1px solid var(--line); }
 .tabs a { position: relative; flex: 1; max-width: 150px; height: 58px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; font-size: 12px; font-weight: 500; color: var(--muted); }
 .tabs a.on { color: var(--link); font-weight: 700; }
 .tabs .count { position: absolute; top: 4px; left: 54%; min-width: 18px; height: 18px; padding: 0 4px; border-radius: 9px; background: var(--crit); color: var(--on); font-size: 12px; font-weight: 700; line-height: 18px; text-align: center; }
+.tabs .calm { background: var(--link); color: var(--bg); }
 
 /* Sheet, Hinweise */
 .sheet { width: 100%; max-width: 640px; max-height: 88dvh; margin: auto auto 0; padding: 0; border: 0; border-radius: 20px 20px 0 0; background: var(--s1); color: var(--text); overflow: auto; }

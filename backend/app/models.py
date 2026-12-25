@@ -56,6 +56,7 @@ class User(Base):
     pw_changed: Mapped[datetime | None] = mapped_column(TS())  # sessions issued before are invalid
     customers: Mapped[list] = mapped_column(JSON, default=list)  # customer ids this user may see; empty = all
     pages: Mapped[list] = mapped_column(JSON, default=list)  # if set, user is confined to these areas (e.g. ["webscan"]); empty = full app
+    rss_read_until: Mapped[datetime | None] = mapped_column(TS())  # RSS entries fetched up to here count as read
 
 
 class Credential(Base):
@@ -776,3 +777,10 @@ class RssHit(Base):
     __tablename__ = "rss_hits"
     item_id: Mapped[int] = mapped_column(ForeignKey("rss_items.id", ondelete="CASCADE"), primary_key=True)
     keyword_id: Mapped[int] = mapped_column(ForeignKey("rss_keywords.id", ondelete="CASCADE"), primary_key=True, index=True)
+
+
+class RssRead(Base):
+    """Entry read by a user after User.rss_read_until ("mark all read" moves that date and empties this list)."""
+    __tablename__ = "rss_reads"
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    item_id: Mapped[int] = mapped_column(ForeignKey("rss_items.id", ondelete="CASCADE"), primary_key=True, index=True)
