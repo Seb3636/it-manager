@@ -14,6 +14,7 @@ import os
 import sqlite3
 import tarfile
 import tempfile
+import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -57,7 +58,23 @@ def _write_state(**kw):
     st = _read_state()
     st.update(kw)
     st["updated"] = datetime.now(timezone.utc).isoformat()
-    STATE_FILE.write_text(json.dumps(st))
+    # atomar ersetzen: die Web-UI liest alle paar Sekunden und darf nie eine halb geschriebene Datei sehen
+    tmp = STATE_FILE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(st))
+    os.replace(tmp, STATE_FILE)
+
+
+def _log(msg: str):
+    with LOG_FILE.open("a") as f:
+        f.write(f"[{datetime.now():%H:%M:%S}] {msg}\n")
+
+
+def _age(iso: str | None) -> float:
+    """Sekunden seit einem ISO-Zeitstempel (unlesbar/fehlt -> sehr alt)."""
+    try:
+        return (datetime.now(timezone.utc) - datetime.fromisoformat(iso)).total_seconds()
+    except (TypeError, ValueError):
+        return float("inf")
 
 
 # ------------------------------------------------------------------ Check gegen GitHub
@@ -69,15 +86,24 @@ async def check(force: bool = False) -> dict:
                             headers={"User-Agent": USER_AGENT, "Accept": "application/vnd.github+json"})
             r.raise_for_status()
             d = r.json()
+            # Abweichender Commit heißt nicht automatisch „neuer“: GitHub liefert den Branch-Stand bis zu einer Minute
+            # verzögert, direkt nach einem Update kann der installierte Stand also schon weiter sein.
+            available = cur != "unknown" and d["sha"] != cur
+            if available:
+                cmp = await c.get(f"https://api.github.com/repos/{REPO}/compare/{cur}...{d['sha']}",
+                                  headers={"User-Agent": USER_AGENT, "Accept": "application/vnd.github+json"})
+                if cmp.status_code == 200:  # sonst (lokaler, nicht gepushter Commit o. Ä.) beim einfachen Vergleich bleiben
+                    available = cmp.json().get("ahead_by", 1) > 0
         info = {"sha": d["sha"], "short": d["sha"][:10],
                 "message": (d["commit"]["message"] or "").splitlines()[0][:200],
                 "date": d["commit"]["committer"]["date"]}
     except Exception as e:  # noqa: BLE001
         log.warning("Update-Check fehlgeschlagen: %s", e)
-        set_setting("update_last_check", {"at": datetime.now(timezone.utc).isoformat(), "error": str(e)[:200]})
+        # letztes gutes Ergebnis behalten – sonst verschwindet ein bekanntes Update bei jedem Netzaussetzer
+        prev = get_setting("update_last_check") or {}
+        set_setting("update_last_check", {**prev, "at": datetime.now(timezone.utc).isoformat(), "error": str(e)[:200]})
         return {"ok": False, "error": str(e)[:200]}
 
-    available = cur != "unknown" and info["sha"] != cur
     set_setting("update_last_check", {"at": datetime.now(timezone.utc).isoformat(),
                                       "latest": info, "current": cur, "available": available})
     if available:
@@ -178,14 +204,68 @@ chown -R "$owner" .git
 git ls-files -z | xargs -0 chown -h "$owner"
 git ls-tree -rdz --name-only HEAD | xargs -0 chown "$owner"
 [ $rc -eq 0 ] && state=done || state=failed
-printf '{"state":"%s","rc":%s,"commit":"%s","backup":"%s","finished":"%s"}' \
-  "$state" "$rc" "$(git rev-parse HEAD 2>/dev/null || echo unknown)" "$BACKUP" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-  > data/updates/update_state.json
+printf '{"state":"%s","rc":%s,"commit":"%s","backup":"%s","started":"%s","finished":"%s"}' \
+  "$state" "$rc" "$(git rev-parse HEAD 2>/dev/null || echo unknown)" "$BACKUP" "$STARTED" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+  > data/updates/update_state.new
+chown "$(stat -c %u:%g data/updates)" data/updates/update_state.new
+mv -f data/updates/update_state.new data/updates/update_state.json
 """
 
 
-def start_update(force: bool = False) -> dict:
+UPDATER_PREFIX = "it-manager-updater-"
+_start_lock = threading.Lock()
+_preparing = False  # Backup/Updater-Start läuft gerade in DIESEM Prozess
+
+
+def _updater_alive() -> bool:
+    import docker
+    client = docker.from_env()
+    try:
+        return bool(client.containers.list(filters={"name": UPDATER_PREFIX}))
+    finally:
+        client.close()
+
+
+def _reconcile() -> dict:
+    """Status lesen und hängengebliebene Vorgänge auflösen (Prozess-Neustart im Backup, Updater abgeschossen).
+
+    Ohne das bliebe „läuft …“ für immer stehen und jedes weitere Update würde abgelehnt."""
     st = _read_state()
+    if st.get("state") not in ("backup", "running") or _preparing or _age(st.get("updated")) < 60:
+        return st
+    if st["state"] == "running":
+        try:
+            if _updater_alive():
+                return st
+        except Exception as e:  # noqa: BLE001
+            log.warning("Updater-Status nicht prüfbar: %s", e)
+            return st
+        if _read_state().get("state") != "running":  # Updater ist genau dazwischen fertig geworden
+            return _read_state()
+    _write_state(state="failed", error="Der Vorgang wurde unterbrochen (Neustart oder Updater-Container beendet).",
+                 finished=datetime.now(timezone.utc).isoformat())
+    return _read_state()
+
+
+def start_update(force: bool = False) -> dict:
+    """Prüft die Voraussetzungen und startet Backup + Updater im Hintergrund.
+
+    Das Backup kann Minuten dauern; würde die Anfrage so lange offen bleiben, bricht ein Reverse Proxy sie ab
+    und die Web-UI bekommt vom laufenden Update nichts mit."""
+    global _preparing
+    with _start_lock:
+        ctx = _precheck(force)
+        started = datetime.now(timezone.utc).isoformat()
+        _write_state(state="backup", started=started, backup=None, rc=None, commit=None, finished=None, error=None)
+        LOG_FILE.write_text("")
+        _log("Backup wird erstellt …")
+        _preparing = True
+    threading.Thread(target=_run_update, args=(*ctx, started), name="self-update", daemon=True).start()
+    return {"ok": True, "state": "backup"}
+
+
+def _precheck(force: bool) -> tuple[str, str]:
+    st = _reconcile()
     if st.get("state") in ("backup", "running"):
         raise RuntimeError("Es läuft bereits ein Update.")
     if not force:
@@ -207,43 +287,61 @@ def start_update(force: bool = False) -> dict:
     if not workdir:
         raise RuntimeError("Repo-Pfad nicht ermittelbar (Compose-Label fehlt, ITM_REPO_DIR nicht gesetzt).")
 
-    # 1) Backup zuerst (in-App), Log/State frisch
-    _write_state(state="backup", started=datetime.now(timezone.utc).isoformat(),
-                 backup=None, rc=None, commit=None, finished=None)
-    LOG_FILE.write_text(f"[{datetime.now():%H:%M:%S}] Backup wird erstellt …\n")
-    bkp = make_backup()
-    with LOG_FILE.open("a") as f:
-        f.write(f"[{datetime.now():%H:%M:%S}] Backup fertig: {bkp['name']} ({bkp['size']} Bytes)\n")
-    _write_state(state="running", backup=bkp["name"])
+    return project, workdir
 
-    # 2) Updater-Container (detached, überlebt den Neustart). Das Repo wird unter SEINEM Host-Pfad gemountet:
-    #    Compose löst ./data relativ zum Arbeitsverzeichnis auf und reicht den Pfad an den Docker-Dienst des Hosts
-    #    weiter. Unter einem anderen Pfad bekäme der neue Container ein leeres /data statt der echten Daten.
-    client.containers.run(
-        UPDATER_IMAGE, command=["sh", "-c", UPDATER_SCRIPT], detach=True, remove=True,
-        name=f"it-manager-updater-{int(time.time())}", working_dir=workdir,
-        environment={"COMPOSE_PROJECT_NAME": project, "REPO_DIR": workdir, "BRANCH": BRANCH, "BACKUP": bkp["name"]},
-        volumes={
-            "/var/run/docker.sock": {"bind": "/var/run/docker.sock", "mode": "rw"},
-            workdir: {"bind": workdir, "mode": "rw"},
-        },
-    )
-    log.info("Updater-Container gestartet (Projekt=%s, Repo=%s)", project, workdir)
-    return {"ok": True, "backup": bkp, "state": "running"}
+
+def _run_update(project: str, workdir: str, started: str):
+    global _preparing
+    try:
+        import docker
+
+        # 1) Backup zuerst (in-App)
+        bkp = make_backup()
+        _log(f"Backup fertig: {bkp['name']} ({bkp['size']} Bytes)")
+        _write_state(state="running", backup=bkp["name"])
+
+        # 2) Updater-Container (detached, überlebt den Neustart). Das Repo wird unter SEINEM Host-Pfad gemountet:
+        #    Compose löst ./data relativ zum Arbeitsverzeichnis auf und reicht den Pfad an den Docker-Dienst des Hosts
+        #    weiter. Unter einem anderen Pfad bekäme der neue Container ein leeres /data statt der echten Daten.
+        docker.from_env().containers.run(
+            UPDATER_IMAGE, command=["sh", "-c", UPDATER_SCRIPT], detach=True, remove=True,
+            name=f"{UPDATER_PREFIX}{int(time.time())}", working_dir=workdir,
+            environment={"COMPOSE_PROJECT_NAME": project, "REPO_DIR": workdir, "BRANCH": BRANCH,
+                         "BACKUP": bkp["name"], "STARTED": started},
+            volumes={
+                "/var/run/docker.sock": {"bind": "/var/run/docker.sock", "mode": "rw"},
+                workdir: {"bind": workdir, "mode": "rw"},
+            },
+        )
+        log.info("Updater-Container gestartet (Projekt=%s, Repo=%s)", project, workdir)
+    except Exception as e:  # noqa: BLE001
+        log.exception("Update-Start fehlgeschlagen")
+        _write_state(state="failed", error=f"Update-Start fehlgeschlagen: {e}"[:300],
+                     finished=datetime.now(timezone.utc).isoformat())
+        try:
+            _log(f"FEHLER: {e}")
+        except OSError:
+            pass
+    finally:
+        _preparing = False
 
 
 # ------------------------------------------------------------------ Status für die Web-UI
 def status() -> dict:
     lc = get_setting("update_last_check") or {}
-    st = _read_state()
+    st = _reconcile()
+    cur = current()
+    # Ergebnis einer Prüfung gilt nur für die Version, mit der sie lief: direkt nach einem Update steht dort noch
+    # „verfügbar“ von vorher. Die nächste Prüfung läuft kurz nach dem Start (scheduler) bzw. beim Öffnen der Seite.
+    fresh = lc.get("current") == cur["commit"]
     log_txt = ""
     try:
         log_txt = LOG_FILE.read_text()[-8000:]
     except Exception:  # noqa: BLE001
         pass
     return {
-        "current": current(), "repo": REPO, "branch": BRANCH,
-        "last_check": lc, "latest": lc.get("latest"), "available": bool(lc.get("available")),
-        "update": {k: st.get(k) for k in ("state", "backup", "rc", "commit", "started", "finished")},
+        "current": cur, "repo": REPO, "branch": BRANCH,
+        "last_check": lc, "latest": lc.get("latest"), "available": fresh and bool(lc.get("available")), "check_stale": not fresh,
+        "update": {k: st.get(k) for k in ("state", "backup", "rc", "commit", "started", "finished", "error")},
         "log": log_txt, "backups": list_backups(),
     }

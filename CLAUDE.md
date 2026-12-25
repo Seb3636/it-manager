@@ -80,6 +80,8 @@ tools/decrypt_backup.py Notfall-Entschlüsselung von Backups ohne IT-Manager
 4. Auf `healthy` warten (`docker inspect -f '{{.State.Health.Status}}' it-manager`).
 - **Selbst-Update** (`services/update.py`): der Updater-Container muss das Repo unter dem **Host-Pfad** mounten, sonst zeigt
   `./data` ins Leere und der neue Container startet mit leerer Datenbank.
+  Start läuft im Hintergrund; `frontend/v2/update.js` fragt den Stand ab und meldet das Ergebnis. Änderungen am Updater wirken
+  erst beim übernächsten Update, weil immer die noch laufende Version das Update ausführt.
 - Schema-Migrationen: keine — `db.migrate()` ergänzt Spalten/Tabellen automatisch beim Start.
 
 ## Harte Regeln / Konventionen

@@ -7,6 +7,7 @@ import {
   setCustomer, store, toggleTheme,
 } from './store'
 import { get, post } from './api'
+import { loadUpdateStatus, resetUpdate, upd, updRunning } from './update'
 import Search from './components/Search.vue'
 import Icon from './components/Icon.vue'
 
@@ -70,11 +71,13 @@ async function loadTickets() {
 }
 on('report', loadTickets)
 
-const updateAvail = ref(null)
-async function loadUpdate() {
-  if (!store.user || !can('admin')) { updateAvail.value = null; return }
-  try { const s = await get('/update/status', { silent: true }); updateAvail.value = s.available ? s.latest : null } catch {}
+const updateAvail = computed(() => (upd.st?.available ? upd.st.latest : null))
+const showUpdate = computed(() => store.user && can('admin') && !store.serverDown && !route.meta.bare && !route.meta.public)
+function loadUpdate() {
+  if (store.user && can('admin')) loadUpdateStatus()
+  else resetUpdate()
 }
+const reloadPage = () => location.reload()
 
 async function checkAuth() {
   try { store.user = await get('/auth/me', { silent: true }) } catch { store.user = null }
@@ -90,7 +93,7 @@ onMounted(async () => {
 
 watch(() => store.user, u => {
   if (u) { connectWs(); loadCustomers(); loadTickets(); loadUpdate() }
-  else { disconnectWs(); openTickets.value = 0; if (store.authChecked && !route.meta.public && !kiosk.value) router.push('/login') }
+  else { disconnectWs(); resetUpdate(); openTickets.value = 0; if (store.authChecked && !route.meta.public && !kiosk.value) router.push('/login') }
 })
 // reloading when the customer filter changes keeps the rail badge in sync with the inbox
 watch(() => store.customer, loadTickets)
@@ -159,7 +162,13 @@ async function logout() { await post('/auth/logout'); store.user = null }
   </div>
 
   <div v-if="store.serverDown" class="server-down"><span class="spin" style="width:16px;height:16px;border-width:2px"></span> Verbindung zum Server … wird wiederhergestellt</div>
-  <router-link v-if="updateAvail && !store.serverDown" to="/settings/update" class="update-banner">
+  <a v-if="showUpdate && upd.needReload" href="#" class="update-banner" @click.prevent="reloadPage">
+    Update abgeschlossen – Seite neu laden
+  </a>
+  <router-link v-else-if="showUpdate && updRunning" to="/settings/update" class="update-banner">
+    <span class="spin" style="width:16px;height:16px;border-width:2px"></span> Update läuft …
+  </router-link>
+  <router-link v-else-if="showUpdate && updateAvail" to="/settings/update" class="update-banner">
     ⬆ Update verfügbar ({{ updateAvail.short }}) – jetzt installieren
   </router-link>
   <div class="toasts">

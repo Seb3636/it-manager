@@ -27,7 +27,7 @@ async def do_start(force: bool = Query(False), user=Depends(require("admin"))):
         raise HTTPException(409, str(e)) from e
     except Exception as e:  # noqa: BLE001
         raise HTTPException(500, f"Update-Start fehlgeschlagen: {e}") from e
-    audit(user, "update_started", (res.get("backup") or {}).get("name"))
+    audit(user, "update_started")
     return res
 
 
