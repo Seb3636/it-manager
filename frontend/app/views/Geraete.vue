@@ -53,9 +53,6 @@ const vals = i => i.key === 'network' || i.x.status !== 'online' ? [] : [['CPU',
 </template>
 
 <style scoped>
-.search { display: flex; align-items: center; gap: 10px; padding: 0 14px; color: var(--dim); border-radius: 12px; }
-.search:focus-within { outline: 2px solid var(--link); }
-.search input { flex: 1; min-width: 0; height: 48px; border: 0; background: none; outline: none; color: var(--text); font-size: 16px; }
 .vals { display: flex; gap: 14px; }
 .hot { color: var(--warn); font-weight: 700; }
 </style>

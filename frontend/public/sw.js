@@ -1,7 +1,7 @@
 // IT-Manager service worker: shows Web-Push notifications and opens the related page on click.
 // Registered twice: /sw.js (scope /, big UIs) and /sw.js?app=1 (scope /app, phone app – opens its own pages).
 const APP = new URL(self.location.href).searchParams.has('app')
-const appPath = p => /^\/(hosts|network)\/\d+$|^\/tickets$/.test(p) ? '/app' + p : '/app'
+const appPath = p => p === '/rss' ? '/app/feeds' : /^\/(hosts|network)\/\d+$|^\/tickets$/.test(p) ? '/app' + p : '/app'
 
 self.addEventListener('install', () => self.skipWaiting())
 self.addEventListener('activate', e => e.waitUntil(self.clients.claim()))

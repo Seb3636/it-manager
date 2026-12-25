@@ -17,7 +17,7 @@ import httpx
 from sqlalchemy import delete, func, insert, select
 
 from ..db import session
-from ..models import RssFeed, RssHit, RssItem, RssKeyword, utcnow
+from ..models import RssFeed, RssHit, RssItem, RssKeyword, RssRead, utcnow
 
 log = logging.getLogger("itm.rss")
 
@@ -213,7 +213,9 @@ def _store(feed_id: int, feed_title, items, etag, modified) -> tuple[int, list[d
             row.author = (it.get("author") or "")[:300] or None
             row.categories = it.get("categories") or []
             row.published = it.get("published")
+            row.fetched_at = utcnow()
             db.flush()
+            db.execute(delete(RssRead).where(RssRead.item_id == row.id))    # revised advisory: unread again for everyone
             db.execute(delete(RssHit).where(RssHit.item_id == row.id))
             text = _text(row.title, row.summary, row.categories)
             hits = [k for k, hit in keywords if hit(text)]

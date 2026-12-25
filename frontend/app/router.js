@@ -8,6 +8,8 @@ const routes = [
   { path: '/network/:id(\\d+)', component: () => import('./views/Netzgeraet.vue'), meta: { tab: 'geraete' } },
   { path: '/tickets', component: () => import('./views/Tickets.vue'), meta: { tab: 'tickets' } },
   { path: '/tickets/new', component: () => import('./views/NeuesTicket.vue'), meta: { tab: 'tickets', full: true } },
+  { path: '/feeds', component: () => import('./views/Feeds.vue'), meta: { tab: 'feeds' } },
+  { path: '/feeds/:id(\\d+)', component: () => import('./views/Meldung.vue'), meta: { tab: 'feeds', full: true } },
   { path: '/more', component: () => import('./views/Mehr.vue'), meta: { tab: 'mehr' } },
   { path: '/:rest(.*)*', redirect: '/' },
 ]
