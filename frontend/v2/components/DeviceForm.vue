@@ -4,6 +4,7 @@ import { get, post, put } from '../api'
 import { can, store, toast } from '../store'
 import { DEVICE_ICONS } from '../../src/utils'
 import Modal from './Modal.vue'
+import PveClusterFields from '../../src/components/PveClusterFields.vue'
 
 // preset: new device with a vendor type preselected (sophos | proxmox | unifi | fritzbox | ups_snmp)
 const props = defineProps({ device: Object, preset: String })
@@ -32,6 +33,8 @@ const form = ref({
   integration: d?.integration || '', sophos_url: d?.integration === 'sophos' ? d.integration_config?.url || '' : '', sophos_user: d?.integration_config?.username || '',
   api_password: '', sophos_verify_tls: !!d?.integration_config?.verify_tls, sophos_from_target: null,
   pve_url: d?.integration === 'proxmox' ? d.integration_config?.url : '', pve_token_id: d?.integration_config?.token_id || '',
+  pve_cluster: d?.integration === 'proxmox' && !!d.integration_config?.cluster,
+  pve_nodes: d?.integration === 'proxmox' ? (d.integration_config?.cluster_nodes || []).map(n => ({ ...n })) : [],
   pve_token_secret: '', pve_verify_tls: d?.integration === 'proxmox' && !!d.integration_config?.verify_tls, pve_from_target: null,
   unifi_url: d?.integration === 'unifi' ? d.integration_config?.url : '', unifi_api_key: '',
   unifi_site: d?.integration_config?.site || '', unifi_verify_tls: d?.integration === 'unifi' && !!d.integration_config?.verify_tls,
@@ -172,6 +175,7 @@ function addTag(e) { const v = e.target.value.trim(); if (v && !form.value.tags.
         <label class="field"><span>Token-Secret{{ has('pve_token_secret') ? ' (leer = unverändert)' : '' }}</span><input v-model="form.pve_token_secret" type="password" autocomplete="new-password" /></label>
         <label class="row" style="gap:6px;grid-column:1/-1"><input v-model="form.pve_verify_tls" type="checkbox" style="width:auto" /> TLS-Zertifikat prüfen</label>
       </div>
+      <PveClusterFields :form="form" :hosts="allHosts" />
       <div class="muted small" style="margin-top:6px">Lesend genügt Rolle <strong>PVEAuditor</strong> auf „/“; für VM-Aktionen zusätzlich <strong>VM.PowerMgmt</strong>, für Updates <strong>Sys.Modify</strong>.</div>
     </fieldset>
 

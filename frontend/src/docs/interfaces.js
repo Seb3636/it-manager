@@ -440,6 +440,7 @@ export const SECTIONS = [
       ['Rechte lesen', 'PVEAuditor auf / genügt'],
       ['Rechte schreiben', 'VM.PowerMgmt (Start/Stop …), Sys.Modify (Zertifikat-Upload)'],
       ['Timeout', '25 s'],
+      ['Cluster', 'ein Eintrag mit Liste von Ersatz-Nodes: antwortet der erste nicht, wird der nächste gefragt; weitere Einträge desselben Clusters lösen keine Proxmox-Alarme aus'],
     ],
     tables: [
       { title: 'Abgefragte Endpunkte', cols: Q, rows: [

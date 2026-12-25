@@ -393,6 +393,24 @@ def _port_label(p: dict) -> str:
     return p["name"] + (f" ({p['alias']})" if p.get("alias") else "")
 
 
+def _device_in_scope(rule, d) -> bool:
+    """Explicit devices, or tags; rules limited to hosts only do not apply to devices."""
+    if rule.device_ids:
+        return d.id in rule.device_ids
+    if rule.tags:
+        return bool(set(rule.tags) & set(d.tags or []))
+    return not rule.host_ids
+
+
+def _close_quietly(db, rule, prefix: str):
+    """Resolve open events without a "Behoben" notification (another entry reports the same problem)."""
+    for ev in db.scalars(select(AlertEvent).where(AlertEvent.rule_id == rule.id, AlertEvent.resolved.is_(None),
+                                                  AlertEvent.key.like(f"{prefix}:%"))).all():
+        ev.resolved = datetime.now(timezone.utc)
+        db.commit()
+        hub.publish("alert", {"id": ev.id, "message": ev.message, "state": "resolved", "customer_id": tenancy.of_key(ev.key)})
+
+
 async def evaluate_device(device_id: int):
     from ..models import NetworkDevice
     with session() as db:
@@ -404,15 +422,13 @@ async def evaluate_device(device_id: int):
         watched = set(d.watched_ports or [])
         pg = s.get("ping") or {}
         is_ping = (d.method or "snmp") == "ping"
+        from .network import cluster_leader
+        leader = cluster_leader(d, db)
         for rule in rules:
-            # scope: explicit devices, or tags; rules limited to hosts only do not apply to devices
-            if rule.device_ids:
-                if d.id not in rule.device_ids:
-                    continue
-            elif rule.tags:
-                if not set(rule.tags) & set(d.tags or []):
-                    continue
-            elif rule.host_ids:
+            if not _device_in_scope(rule, d):
+                continue
+            if leader and rule.kind.startswith("px_") and _device_in_scope(rule, leader):
+                _close_quietly(db, rule, f"sw{d.id}")  # the cluster entry reports this for all nodes
                 continue
             results: list[tuple[str, str | None]] = []
             if rule.kind == "switch_offline":
@@ -605,7 +621,14 @@ def _proxmox_checks(rule, d, s) -> list[tuple[str, str | None]]:
                 kind = "VM" if g["type"] == "qemu" else "Container"
                 out.append((f"vm:{g['vmid']}", f"{kind} {g['vmid']} {g['name']} auf {g['node']} ist {g['status']}" if not g["running"] else None))
     elif rule.kind == "px_storage":
-        for st in api.get("storages", []):
+        storages = [st for st in api.get("storages", []) if st.get("percent") is not None]
+        if (d.integration_config or {}).get("cluster"):  # shared storage is listed once per node – report it once
+            shared: dict[str, dict] = {}
+            for st in storages:
+                if st.get("shared") and st["percent"] >= shared.get(st["name"], st)["percent"]:
+                    shared[st["name"]] = {**st, "node": "Cluster"}
+            storages = [st for st in storages if not st.get("shared")] + list(shared.values())
+        for st in storages:
             if st.get("percent") is not None:
                 out.append((f"st:{st['node']}:{st['name']}", f"Storage {st['name']} auf {st['node']} zu {st['percent']}% belegt "
                             f"(Schwelle {t:g}%)" if st["percent"] >= t else None))

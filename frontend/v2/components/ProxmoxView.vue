@@ -77,6 +77,11 @@ function healthClass(h) { return !h || h === 'UNKNOWN' ? '' : (h === 'PASSED' ||
   <!-- API-Fehler -->
   <div v-if="sum.api_error" class="card err" style="margin-bottom:16px"><strong>Proxmox-API:</strong> {{ sum.api_error }}</div>
 
+  <div v-if="sum.reported_by" class="card small" style="margin-bottom:16px">Meldungen dieses Clusters kommen gesammelt über
+    <router-link :to="`/network/${sum.reported_by.id}`" class="link">{{ sum.reported_by.name }}</router-link>.</div>
+  <div v-if="sum.failed_nodes?.length && !sum.api_error" class="card small" style="margin-bottom:16px"><strong>Ersatz-Node aktiv:</strong> Daten kommen von <span class="mono">{{ sum.via }}</span>.
+    <div v-for="f in sum.failed_nodes" :key="f.url" class="muted"><span class="mono">{{ f.url }}</span>: {{ f.error }}</div></div>
+
   <!-- Update-Banner -->
   <div v-if="sum.pve_update" class="card banner" style="margin-bottom:16px">
     <div style="font-size:26px">⬆</div>

@@ -696,6 +696,8 @@ class HostProxmoxIn(BaseModel):
     pve_token_secret: str | None = None
     pve_verify_tls: bool = False
     pve_from_target: int | None = None
+    pve_cluster: bool | None = None  # None = keep
+    pve_nodes: list[dict] | None = None
 
 
 def _pve_device(db, hid: int):
@@ -722,6 +724,7 @@ async def set_host_proxmox(hid: int, data: HostProxmoxIn, db: Session = Depends(
                     integration="proxmox", pve_url=(data.pve_url or f"https://{h.address}:8006").strip(),
                     pve_token_id=data.pve_token_id, pve_token_secret=data.pve_token_secret,
                     pve_verify_tls=data.pve_verify_tls, pve_from_target=data.pve_from_target,
+                    pve_cluster=data.pve_cluster, pve_nodes=data.pve_nodes,
                     probe_host_id=hid if via_agent else None)
     if d.id and not data.pve_token_id and not data.pve_from_target:
         body.pve_token_id = (d.integration_config or {}).get("token_id")

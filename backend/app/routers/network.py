@@ -1,5 +1,6 @@
 import asyncio
 from datetime import datetime, timedelta, timezone
+from urllib.parse import urlparse
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
@@ -130,6 +131,8 @@ class DeviceIn(BaseModel):
     pve_token_secret: str | None = None
     pve_verify_tls: bool = False
     pve_from_target: int | None = None
+    pve_cluster: bool | None = None  # one entry for the whole cluster; None = keep
+    pve_nodes: list[dict] | None = None  # fallback nodes [{url, host_id}]; None = keep
     # UniFi Network (integration API key)
     unifi_url: str | None = None
     unifi_api_key: str | None = None
@@ -147,6 +150,35 @@ class DeviceIn(BaseModel):
     unifi_ctrl_id: int | None = None  # method "unifi": controller device …
     unifi_mac: str | None = None  # … and the UniFi device's MAC
     offline_delay: int | None = None  # minutes before the offline alert; None = default (ping 5, otherwise immediately)
+
+
+def _cluster_config(old: dict, data: DeviceIn) -> dict:
+    """Cluster switch and fallback nodes for integration_config."""
+    if not (old.get("cluster") if data.pve_cluster is None else data.pve_cluster):
+        return {}
+    if data.pve_nodes is None:
+        return {"cluster": True, "cluster_nodes": old.get("cluster_nodes") or []}
+    nodes, seen = [], {data.pve_url.rstrip("/").lower()}
+    for n in data.pve_nodes[:32]:
+        url, host_id = str(n.get("url") or "").strip().rstrip("/"), n.get("host_id") or None
+        if host_id:
+            with session() as db:
+                h = db.get(Host, host_id)
+            if not h:
+                raise HTTPException(400, "Cluster-Node: Host nicht gefunden")
+            url = url or f"https://{h.address}:8006"
+        if not url:
+            continue
+        try:
+            ok = url.startswith("https://") and urlparse(url).hostname and (urlparse(url).port or True)
+        except ValueError:
+            ok = False
+        if not ok:
+            raise HTTPException(400, f"Cluster-Node „{url}“: URL z.B. https://192.168.1.11:8006")
+        if url.lower() not in seen:
+            seen.add(url.lower())
+            nodes.append({"url": url, "host_id": host_id})
+    return {"cluster": True, "cluster_nodes": nodes}
 
 
 def _apply(d: NetworkDevice, data: DeviceIn):
@@ -199,6 +231,7 @@ def _apply(d: NetworkDevice, data: DeviceIn):
     d.offline_delay = None if data.offline_delay is None else max(0, min(int(data.offline_delay), 1440))
     if data.integration not in (None, "", *network.INTEGRATIONS):
         raise HTTPException(400, "Unbekannte Integration")
+    old_pve = (d.integration_config or {}) if d.integration == "proxmox" else {}
     d.integration = data.integration or None
     if data.integration == "sophos" and data.sophos_from_target:
         # take URL/user/password from the existing Sophos deploy target
@@ -229,7 +262,7 @@ def _apply(d: NetworkDevice, data: DeviceIn):
         if not data.pve_token_id or "!" not in data.pve_token_id:
             raise HTTPException(400, "Token-ID im Format benutzer@realm!tokenname, z.B. monitoring@pve!itm")
         d.integration_config = {"url": data.pve_url.rstrip("/"), "token_id": data.pve_token_id.strip(),
-                                "verify_tls": data.pve_verify_tls}
+                                "verify_tls": data.pve_verify_tls, **_cluster_config(old_pve, data)}
     elif data.integration == "unifi":
         if not data.unifi_url or not data.unifi_url.startswith(("https://", "http://")):
             raise HTTPException(400, "UniFi-URL z.B. https://192.168.1.1 (UniFi OS) oder https://controller:8443")
@@ -273,9 +306,39 @@ async def create_device(data: DeviceIn, request: Request, db: Session = Depends(
     return network.device_summary(d)
 
 
+async def _test_cluster(data: DeviceIn, device_id: int | None) -> dict:
+    """Ask every node of the list: does it answer, and is it the same cluster?"""
+    d = NetworkDevice(secrets=None)
+    if device_id:
+        with session() as db:
+            d.secrets = _get(db, NetworkDevice, device_id).secrets
+    _apply(d, data)
+
+    async def one(v):
+        host = urlparse(v.integration_config["url"]).hostname
+        try:
+            api = network.proxmox_api(await network._probe_view(v) if v.probe_host_id else v)
+            async with api.client() as c:
+                st = await asyncio.wait_for(api.get(c, "/cluster/status"), 20)
+        except Exception as e:  # noqa: BLE001
+            return host, None, str(e) or e.__class__.__name__
+        return host, next((x.get("name") for x in st or [] if x.get("type") == "cluster"), None), None
+    res = await asyncio.gather(*(one(v) for v in network.cluster_views(d)))
+    names = {name for _, name, err in res if not err}
+    bad = [f"{host}: {err}" for host, _, err in res if err]
+    bad += [f"{host}: gehört zu keinem Cluster" for host, name, err in res if not err and not name]
+    if len(names - {None}) > 1:
+        bad.append("Die Nodes gehören zu verschiedenen Clustern: " + ", ".join(sorted(names - {None})))
+    if bad:
+        raise HTTPException(400, "Proxmox-Cluster: " + " · ".join(bad))
+    return {"name": names.pop(), "descr": f"{len(res)} von {len(res)} Nodes erreichbar: " + ", ".join(h for h, _, _ in res)}
+
+
 @router.post("/test")
 async def test_device(data: DeviceIn, device_id: int | None = None, _=Depends(require("admin"))):
     """Test before saving (stored secrets are used when fields are left empty)."""
+    if data.integration == "proxmox" and data.pve_cluster:
+        return await _test_cluster(data, device_id)
     if data.probe_host_id:  # through a probe: run one complete poll
         d = NetworkDevice(secrets=None)
         if device_id:
@@ -378,9 +441,10 @@ async def test_device(data: DeviceIn, device_id: int | None = None, _=Depends(re
 def get_device(did: int, db: Session = Depends(get_db), _=Depends(current_user)):
     d = _get(db, NetworkDevice, did)
     snap = {k: v for k, v in (d.snapshot or {}).items() if k != "counters"}
+    leader = network.cluster_leader(d, db)
     return {**network.device_summary(d), "port": d.port, "description": d.description, "interval": d.interval,
             "credential_id": d.credential_id, "v3_user": d.v3_user, "v3_auth": d.v3_auth, "v3_priv": d.v3_priv,
-            "integration_config": d.integration_config or {}, "watched_names": d.watched_names or [],
+            "integration_config": d.integration_config or {}, "watched_names": (leader or d).watched_names or [],
             "secret_keys": sorted(decrypt_json(d.secrets).keys()), "watched_ports": d.watched_ports or [],
             "last_poll": d.last_poll, "snapshot": snap}
 
@@ -470,7 +534,10 @@ class GuestActionIn(BaseModel):
 @router.post("/devices/{did}/proxmox/action")
 async def proxmox_action(did: int, data: GuestActionIn, db: Session = Depends(get_db), user=Depends(require("operator"))):
     d = _get(db, NetworkDevice, did)
-    api = network.proxmox_api(d)
+    try:
+        api = await network.proxmox_live_api(d)
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(400, f"Proxmox: {e}")
     if not api:
         raise HTTPException(400, "Keine Proxmox-Integration")
     guests = (((d.snapshot or {}).get("proxmox") or {}).get("api") or {}).get("guests", [])
@@ -636,11 +703,13 @@ class WatchNamesIn(BaseModel):
 @router.put("/devices/{did}/watch-names")
 async def set_watch_names(did: int, data: WatchNamesIn, db: Session = Depends(get_db), user=Depends(require("operator"))):
     d = _get(db, NetworkDevice, did)
-    d.watched_names = sorted(set(data.names))
+    for x in network.cluster_group(d, db):  # same list for all entries of a Proxmox cluster
+        x.watched_names = sorted(set(data.names))
     db.commit()
     audit(user, "netdev_watch", d.name, ", ".join(d.watched_names))
     from ..services.alerts import evaluate_device
-    await evaluate_device(did)
+    leader = network.cluster_leader(d, db)
+    await evaluate_device(leader.id if leader else did)
     return {"watched_names": d.watched_names}
 
 

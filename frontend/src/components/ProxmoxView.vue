@@ -108,6 +108,10 @@ const cpuHist = computed(() => history.value.filter(m => m.cpu != null))
   </div>
 
   <div v-if="sum.api_error" class="card mb" style="border-color:var(--crit)"><strong>Proxmox-API:</strong> {{ sum.api_error }}</div>
+  <div v-if="sum.reported_by" class="card small" style="margin-bottom:12px">Meldungen dieses Clusters kommen gesammelt über
+    <router-link :to="`/network/${sum.reported_by.id}`" class="link">{{ sum.reported_by.name }}</router-link>.</div>
+  <div v-if="sum.failed_nodes?.length && !sum.api_error" class="card small" style="margin-bottom:12px"><strong>Ersatz-Node aktiv:</strong> Daten kommen von <span class="mono">{{ sum.via }}</span>.
+    <div v-for="f in sum.failed_nodes" :key="f.url" class="muted"><span class="mono">{{ f.url }}</span>: {{ f.error }}</div></div>
   <div v-if="sum.pve_update" class="card mb banner">
     <div style="font-size:26px">⬆</div>
     <div style="flex:1"><strong>Update verfügbar: pve-manager {{ sum.pve_update }}</strong> (installiert {{ sum.version }}) · insgesamt {{ sum.updates }} Paket-Updates
