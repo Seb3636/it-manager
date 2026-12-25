@@ -33,10 +33,12 @@ const scriptName = id => scripts.value.find(s => s.id === id)?.name || '–'
 const STATUS = { success: ['ok', 'Erfolgreich'], failed: ['crit', 'Fehlgeschlagen'], partial: ['warn', 'Teilweise'], running: ['info', 'Läuft'] }
 // häufige Zeitpläne in Klartext, alles andere als Cron-Ausdruck
 function cronText(c) {
-  if (c === '*/15 * * * *') return 'alle 15 min'
-  const m = /^(\d+) (\d+) (\*|\d+) \* \*$/.exec(c || '')
+  const known = CRON_EXAMPLES.find(([x]) => x === c)
+  if (known) return known[1]
+  const m = /^(\d+) (\d+) (\*|\d+) \* (\*|[0-7]|1-5)$/.exec(c || '')
   if (!m) return c
   const at = `${m[2].padStart(2, '0')}:${m[1].padStart(2, '0')}`
+  if (m[4] !== '*') return m[3] !== '*' ? c : `${m[4] === '1-5' ? 'Mo bis Fr' : ['So', 'Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa'][m[4] % 7]} ${at}`
   return m[3] === '*' ? `täglich ${at}` : `am ${m[3]}. um ${at}`
 }
 function trigger(j) {
