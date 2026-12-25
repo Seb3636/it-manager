@@ -54,6 +54,7 @@ const GROUPS = [
   ['Zertifikate', ['cert_expiry', 'cert_error']],
   ['Automatisierung & Backups', ['job_failed', 'backup_failed']],
   ['Veeam', ['veeam_failed', 'veeam_overdue']],
+  ['RSS-Feeds', ['rss_keyword']],
 ]
 function openEdit(r) {
   edit.value = r ? JSON.parse(JSON.stringify(r)) : { name: '', recipients: [], kinds: [], host_ids: [], tags: [], cert_ids: [],

@@ -50,6 +50,7 @@ LABELS = {
     "backup_failed": "Backup fehlgeschlagen",
     "web_vuln": "Sicherheitslücke auf Website",
     "breach_found": "Datenleck (E-Mail/Domain betroffen)",
+    "rss_keyword": "RSS-Schlüsselbegriff gefunden",
     "check": "Eigener Check nicht OK",
     "trigger": "Trigger auf einem Client ausgelöst",
 }
@@ -373,13 +374,13 @@ async def evaluate_certs():
 
 
 async def notify_event(kind: str, title: str, message: str, severity="warning", *,
-                       host_ids: list[int] | None = None, cert_id: int | None = None):
+                       host_ids: list[int] | None = None, cert_id: int | None = None, path: str | None = None):
     """One-shot notification (no state) for rules of the given kind, e.g. job_failed."""
     with session() as db:
         rules = db.scalars(select(AlertRule).where(AlertRule.enabled, AlertRule.kind == kind)).all()
         if not rules:
             return
-    await route_event(kind, severity, title, message, host_ids=host_ids, cert_id=cert_id)
+    await route_event(kind, severity, title, message, host_ids=host_ids, cert_id=cert_id, path=path)
 
 
 SWITCH_KINDS = {"switch_offline", "port_down", "port_errors", "ping_latency", "packet_loss",

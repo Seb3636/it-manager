@@ -54,7 +54,7 @@ NEW_RULES = [("Netzwerkgerät nicht erreichbar", "switch_offline", 0), ("Überwa
              ("UniFi-Gerät offline", "ui_device", 0), ("UniFi-Firmware-Update verfügbar", "ui_firmware", 0),
              ("FRITZ!Box: Internet getrennt", "fb_wan", 0), ("FRITZ!OS-Update verfügbar", "fb_update", 0),
              ("Backup fehlgeschlagen", "backup_failed", 0), ("Eigener Check nicht OK", "check", 0),
-             ("Update verfügbar", "update_available", 0)]
+             ("Update verfügbar", "update_available", 0), ("RSS-Schlüsselbegriff gefunden", "rss_keyword", 0)]
 
 
 def unify_notifications():

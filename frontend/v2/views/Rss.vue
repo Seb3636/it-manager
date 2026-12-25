@@ -2,6 +2,7 @@
 // Globaler RSS-Feed-Bereich (nicht Tenant-gebunden): abonnierte Feeds verwalten + archivierte
 // Einträge durchsuchen. Einträge werden serverseitig dauerhaft gespeichert (Aufbewahrung >½ Jahr).
 import { onMounted, ref } from 'vue'
+import { useRoute } from 'vue-router'
 import { get, post, del, patch } from '../api'
 import { can, toast } from '../store'
 import { ago } from '../../src/utils'
@@ -10,6 +11,15 @@ const feeds = ref([])
 const items = ref([])
 const feedFilter = ref('')
 const q = ref('')
+const marker = ref('')                                              // '' | new | update
+const hitFilter = ref(useRoute().query.treffer ? 'hits' : '')       // '' | hits | Begriff-ID (Link aus Benachrichtigungen)
+const keywords = ref([])
+const suggestions = ref([])
+const newTerm = ref('')
+const newNotify = ref('all')
+const addingTerm = ref(false)
+const MARKERS = [['', 'Alle'], ['new', 'Neu'], ['update', 'Update']]
+const NOTIFY = { all: 'Alles melden', new: 'Nur [NEU] melden', update: 'Nur [UPDATE] melden', off: 'Nur markieren' }
 const newUrl = ref('')
 const newTitle = ref('')
 const adding = ref(false)
@@ -21,12 +31,43 @@ const loading = ref(false)
 
 async function loadFeeds() { feeds.value = await get('/rss/feeds').catch(() => []) }
 
+async function loadKeywords() {
+  keywords.value = await get('/rss/keywords').catch(() => [])
+  if (can('operator')) suggestions.value = await get('/rss/keywords/suggestions', { silent: true }).catch(() => [])
+}
+
+async function addKeyword(term) {
+  if (!term.trim() || addingTerm.value) return
+  addingTerm.value = true
+  try {
+    const r = await post('/rss/keywords', { term, notify: newNotify.value })
+    if (term === newTerm.value) newTerm.value = ''
+    toast(`„${term.trim()}“: ${r.hits} Treffer im Archiv`, 'success')
+    await loadKeywords(); await loadItems(true)
+  } catch (e) { /* api zeigt Fehler */ } finally { addingTerm.value = false }
+}
+
+async function setNotify(k, notify) {
+  await patch(`/rss/keywords/${k.id}`, { notify }).catch(() => {})
+  await loadKeywords()
+}
+
+async function removeKeyword(k) {
+  if (!confirm(`Schlüsselbegriff „${k.term}“ löschen?`)) return
+  await del(`/rss/keywords/${k.id}`).catch(() => {})
+  if (hitFilter.value === k.id) hitFilter.value = ''
+  await loadKeywords(); await loadItems(true)
+}
+
 async function loadItems(reset = true) {
   if (reset) offset.value = 0
   loading.value = true
   const p = new URLSearchParams({ limit: PAGE, offset: offset.value })
   if (feedFilter.value) p.set('feed_id', feedFilter.value)
   if (q.value) p.set('q', q.value)
+  if (marker.value) p.set('marker', marker.value)
+  if (hitFilter.value === 'hits') p.set('hits', 'true')
+  else if (hitFilter.value) p.set('keyword_id', hitFilter.value)
   const rows = await get(`/rss/items?${p}`).catch(() => [])
   items.value = reset ? rows : items.value.concat(rows)
   hasMore.value = rows.length === PAGE
@@ -46,7 +87,7 @@ async function addFeed() {
     newUrl.value = ''; newTitle.value = ''
     toast('Feed hinzugefügt – wird im Hintergrund abgerufen', 'success')
     await loadFeeds()
-    setTimeout(() => { loadFeeds(); loadItems(true) }, 2500)   // erster Abruf braucht einen Moment
+    setTimeout(() => { loadFeeds(); loadKeywords(); loadItems(true) }, 2500)   // erster Abruf braucht einen Moment
   } catch (e) { /* api zeigt Fehler */ } finally { adding.value = false }
 }
 
@@ -55,7 +96,7 @@ async function refreshFeed(f) {
   try {
     const r = await post(`/rss/feeds/${f.id}/refresh`, {})
     toast(`${f.title}: ${r.new} neue Einträge`, 'success')
-    await loadFeeds(); await loadItems(true)
+    await loadFeeds(); await loadKeywords(); await loadItems(true)
   } catch (e) { /* */ } finally { busy.value = { ...busy.value, [f.id]: false } }
 }
 
@@ -68,12 +109,12 @@ async function removeFeed(f) {
   if (!confirm(`Feed „${f.title}" und alle archivierten Einträge löschen?`)) return
   await del(`/rss/feeds/${f.id}`).catch(() => {})
   if (String(feedFilter.value) === String(f.id)) feedFilter.value = ''
-  await loadFeeds(); await loadItems(true)
+  await loadFeeds(); await loadKeywords(); await loadItems(true)
 }
 
 function fmt(d) { if (!d) return ''; const x = new Date(d); return isNaN(x) ? '' : x.toLocaleString('de-DE', { dateStyle: 'medium', timeStyle: 'short' }) }
 
-onMounted(() => { loadFeeds(); loadItems(true) })
+onMounted(() => { loadFeeds(); loadKeywords(); loadItems(true) })
 </script>
 
 <template>
@@ -127,10 +168,54 @@ onMounted(() => { loadFeeds(); loadItems(true) })
     </table>
   </div>
 
+  <!-- Schlüsselbegriffe -->
+  <div class="card" style="margin-bottom:18px">
+    <div class="row wrap" style="justify-content:space-between;align-items:center;margin-bottom:4px">
+      <strong>Schlüsselbegriffe</strong>
+      <span class="muted small">{{ keywords.length }} Begriff(e)</span>
+    </div>
+    <div class="muted small" style="margin-bottom:12px">
+      Neue Einträge mit einem dieser Begriffe in Titel, Text oder Kategorie werden markiert und gemeldet. Mehrere Wörter müssen alle
+      vorkommen; ein * am Ende findet auch längere Wörter (Forti* findet FortiGate). Wer die Meldung bekommt, steht unter
+      <router-link to="/notifications">Benachrichtigungen</router-link>.
+    </div>
+
+    <div v-if="can('operator')" class="row wrap addrow" style="gap:8px;margin-bottom:12px">
+      <input v-model="newTerm" class="search url-in" maxlength="120" placeholder="Begriff, z. B. Proxmox oder Microsoft Exchange" @keyup.enter="addKeyword(newTerm)" />
+      <select v-model="newNotify" class="notify-in" aria-label="Meldeart">
+        <option v-for="(l, v) in NOTIFY" :key="v" :value="v">{{ l }}</option>
+      </select>
+      <button class="btn sm add-btn" :disabled="addingTerm || !newTerm.trim()" @click="addKeyword(newTerm)">＋ Hinzufügen</button>
+    </div>
+    <div v-if="suggestions.length" class="row wrap" style="gap:6px;margin-bottom:12px">
+      <span class="muted small">Bei dir im Einsatz:</span>
+      <button v-for="s in suggestions" :key="s" class="badge sugg" :disabled="addingTerm" @click="addKeyword(s)">＋ {{ s }}</button>
+    </div>
+
+    <div v-if="!keywords.length" class="muted small">Noch keine Begriffe.</div>
+    <div v-for="k in keywords" :key="k.id" class="row kw">
+      <a href="#" class="kw-term" title="Treffer anzeigen" @click.prevent="hitFilter = k.id; loadItems(true)">{{ k.term }}</a>
+      <span class="badge">{{ k.hits }}</span>
+      <select v-if="can('operator')" class="kw-notify" :value="k.notify" :aria-label="`Meldeart für ${k.term}`" @change="setNotify(k, $event.target.value)">
+        <option v-for="(l, v) in NOTIFY" :key="v" :value="v">{{ l }}</option>
+      </select>
+      <span v-else class="muted small">{{ NOTIFY[k.notify] }}</span>
+      <button v-if="can('operator')" class="icon-btn sm" title="Löschen" style="color:var(--crit)" @click="removeKeyword(k)">✕</button>
+    </div>
+  </div>
+
   <!-- Einträge -->
   <div class="card">
     <div class="row wrap itemfilter" style="gap:8px;align-items:center;margin-bottom:12px">
       <strong style="margin-right:auto">Einträge</strong>
+      <div class="pill-picker">
+        <button v-for="[v, l] in MARKERS" :key="v" :class="{ active: marker === v }" @click="marker = v; loadItems(true)">{{ l }}</button>
+      </div>
+      <select v-model="hitFilter" class="fsel" aria-label="Schlüsselbegriff" @change="loadItems(true)">
+        <option value="">Mit und ohne Treffer</option>
+        <option value="hits">Nur Treffer</option>
+        <option v-for="k in keywords" :key="k.id" :value="k.id">Begriff: {{ k.term }}</option>
+      </select>
       <select v-model="feedFilter" class="fsel" @change="loadItems(true)">
         <option value="">Alle Feeds</option>
         <option v-for="f in feeds" :key="f.id" :value="f.id">{{ f.title }}</option>
@@ -148,6 +233,7 @@ onMounted(() => { loadFeeds(); loadItems(true) })
           <span class="badge">{{ it.feed }}</span>
           <span v-if="it.published">{{ fmt(it.published) }}</span>
           <span v-if="it.author">· {{ it.author }}</span>
+          <span v-for="k in it.keywords" :key="'k' + k" class="badge info">{{ k }}</span>
           <span v-for="c in it.categories.slice(0, 4)" :key="c" class="tag">{{ c }}</span>
         </div>
         <p v-if="it.summary" class="item-sum">{{ it.summary }}</p>
@@ -164,8 +250,15 @@ onMounted(() => { loadFeeds(); loadItems(true) })
 /* Desktop-Breiten der Eingabefelder */
 .addrow .url-in { flex: 2 1 320px; }
 .addrow .title-in { flex: 1 1 160px; }
+.addrow .notify-in { flex: 0 0 auto; width: auto; }
 .itemfilter .fsel { width: auto; }
 .itemfilter .qsearch { max-width: 260px; }
+
+.sugg { cursor: pointer; }
+.kw { padding: 7px 0; border-top: 1px solid var(--border); }
+.kw-term { flex: 1; min-width: 0; font-weight: 600; color: var(--text); text-decoration: none; overflow-wrap: anywhere; }
+.kw-term:hover { color: var(--accent); }
+.kw-notify { width: auto; padding: 6px 10px; font-size: 13px; }
 
 .feeds { width: 100%; border-collapse: collapse; }
 .feeds td { padding: 8px 6px; border-top: 1px solid var(--border); vertical-align: top; }
@@ -191,7 +284,7 @@ onMounted(() => { loadFeeds(); loadItems(true) })
 /* ---- Handy: nichts breiter als der Bildschirm (iPhone 17 ≈ 402px) ---- */
 @media (max-width: 680px) {
   /* Eingabefelder voll breit, Button eigene Zeile */
-  .addrow .url-in, .addrow .title-in, .addrow .add-btn { flex: 1 1 100%; width: 100%; max-width: none; }
+  .addrow .url-in, .addrow .title-in, .addrow .notify-in, .addrow .add-btn { flex: 1 1 100%; width: 100%; max-width: none; }
   .itemfilter .qsearch { max-width: none; flex: 1 1 100%; }
   .itemfilter .fsel { flex: 1 1 100%; width: 100%; }
 

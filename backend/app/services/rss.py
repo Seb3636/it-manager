@@ -14,15 +14,16 @@ from datetime import timedelta
 from email.utils import parsedate_to_datetime
 
 import httpx
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, insert, select
 
 from ..db import session
-from ..models import RssFeed, RssItem, utcnow
+from ..models import RssFeed, RssHit, RssItem, RssKeyword, utcnow
 
 log = logging.getLogger("itm.rss")
 
 RETENTION_DAYS = int(os.getenv("ITM_RSS_RETENTION_DAYS", "400"))   # mind. ein halbes Jahr, großzügig
 INTERVAL_MIN = int(os.getenv("ITM_RSS_INTERVAL_MIN", "30"))
+MAX_REPORT = 20          # entries listed in one notification
 USER_AGENT = "IT-Manager-RSS/1.0 (+https://github.com/Seb3636/it-manager)"
 
 _task: asyncio.Task | None = None
@@ -140,32 +141,141 @@ def _set_status(feed_id: int, status: str):
             db.commit()
 
 
-def _store(feed_id: int, feed_title, items, etag, modified) -> int:
-    added = 0
+def marker(title: str | None) -> str | None:
+    """Leading [NEU] / [UPDATE] of a title (CERT-Bund style) -> "new" | "update"."""
+    m = re.match(r"\s*\[(neu|update)\]", title or "", re.I)
+    return {"neu": "new", "update": "update"}[m.group(1).lower()] if m else None
+
+
+def _pattern(word: str) -> re.Pattern:
+    """Whole word, case-insensitive; a trailing * also matches longer words (forti* -> FortiGate)."""
+    prefix = word.endswith("*")
+    return re.compile(r"(?<!\w)" + re.escape(word.rstrip("*")) + ("" if prefix else r"(?!\w)"), re.I)
+
+
+def matcher(term: str):
+    """Test function for a keyword: all of its words must occur in the text, in any order."""
+    pats = [_pattern(w) for w in term.split() if w.strip("*")]
+    return lambda text: bool(pats) and all(p.search(text) for p in pats)
+
+
+def _text(title, summary, categories) -> str:
+    return " \n".join([title or "", summary or "", *(categories or [])])
+
+
+def scan_keyword(keyword_id: int) -> int:
+    """Mark archived entries matching a keyword (after adding it). Never notifies."""
+    with session() as db:
+        kw = db.get(RssKeyword, keyword_id)
+        if not kw:
+            return 0
+        hit = matcher(kw.term)
+        rows = db.execute(select(RssItem.id, RssItem.title, RssItem.summary, RssItem.categories))
+        ids = [i for i, *t in rows if hit(_text(*t))]
+        if ids:
+            db.execute(insert(RssHit).prefix_with("OR IGNORE"), [{"item_id": i, "keyword_id": keyword_id} for i in ids])
+        db.commit()
+        return len(ids)
+
+
+def _store(feed_id: int, feed_title, items, etag, modified) -> tuple[int, list[dict]]:
+    """Returns (number of new entries, keyword hits to report)."""
+    added = updated = 0
+    report = []
     with session() as db:
         feed = db.get(RssFeed, feed_id)
         if not feed:
-            return 0
+            return 0, []
         if feed_title and not feed.title:
             feed.title = feed_title[:512]
-        existing = {g for (g,) in db.execute(select(RssItem.guid).where(RssItem.feed_id == feed_id))}
+        # the first fetch fills the archive with old entries – mark them, but do not notify
+        first = db.scalar(select(RssItem.id).where(RssItem.feed_id == feed_id).limit(1)) is None
+        guids = {(it.get("guid") or "")[:1024] for it in items}
+        existing = {i.guid: i for i in db.scalars(select(RssItem).where(RssItem.feed_id == feed_id, RssItem.guid.in_(guids)))}
+        keywords = [(k, matcher(k.term)) for k in db.scalars(select(RssKeyword).order_by(RssKeyword.id))]
         for it in items:
             g = (it.get("guid") or "")[:1024]
-            if not g or g in existing:
+            if not g:
                 continue
-            existing.add(g)
-            db.add(RssItem(feed_id=feed_id, guid=g, title=it.get("title"), link=(it.get("link") or None),
-                           summary=it.get("summary"), author=(it.get("author") or "")[:300] or None,
-                           categories=it.get("categories") or [], published=it.get("published")))
-            added += 1
+            old, mark = existing.get(g), marker(it.get("title"))
+            if old is None:
+                row = RssItem(feed_id=feed_id, guid=g)
+                db.add(row)
+                existing[g] = row
+                added += 1
+            elif mark == "update" and (marker(old.title) != "update" or (
+                    it.get("published") and (not old.published or it["published"] > old.published))):
+                row = old             # advisories keep their link when revised: [NEU] turns into [UPDATE]
+                updated += 1
+            else:
+                continue
+            row.title, row.link, row.summary = it.get("title"), it.get("link") or None, it.get("summary")
+            row.author = (it.get("author") or "")[:300] or None
+            row.categories = it.get("categories") or []
+            row.published = it.get("published")
+            db.flush()
+            db.execute(delete(RssHit).where(RssHit.item_id == row.id))
+            text = _text(row.title, row.summary, row.categories)
+            hits = [k for k, hit in keywords if hit(text)]
+            if hits:
+                db.execute(insert(RssHit).prefix_with("OR IGNORE"), [{"item_id": row.id, "keyword_id": k.id} for k in hits])
+            wanted = [k.term for k in hits if k.notify == "all" or (k.notify == mark and mark)]
+            if wanted and not first:
+                report.append({"title": row.title or "(ohne Titel)", "link": row.link, "terms": wanted, "feed": feed.title or feed.url,
+                               "critical": "kritisch" in [c.lower() for c in row.categories] or "[kritisch]" in (row.title or "").lower()})
         feed.last_fetch = utcnow()
-        feed.last_status = f"ok · {added} neu"
+        feed.last_status = f"ok · {added} neu" + (f", {updated} aktualisiert" if updated else "")
         if etag:
             feed.etag = etag[:300]
         if modified:
             feed.modified = modified[:300]
         db.commit()
-    return added
+    return added, report
+
+
+async def _notify(hits: list[dict]):
+    """One message per fetch, however many entries match."""
+    if not hits:
+        return
+    from .alerts import notify_event
+    terms = sorted({t for h in hits for t in h["terms"]}, key=str.lower)
+    title = (f"RSS-Treffer: {hits[0]['title']}" if len(hits) == 1
+             else f"{len(hits)} RSS-Treffer: {', '.join(terms[:5])}{' …' if len(terms) > 5 else ''}")
+    lines = [f"{h['title']}\nBegriff: {', '.join(h['terms'])} · {h['feed']}" + (f"\n{h['link']}" if h["link"] else "")
+             for h in hits[:MAX_REPORT]]
+    if len(hits) > MAX_REPORT:
+        lines.append(f"… und {len(hits) - MAX_REPORT} weitere")
+    await notify_event("rss_keyword", title[:250], "\n\n".join(lines),
+                       "critical" if any(h["critical"] for h in hits) else "warning", path="/rss?treffer=1")
+
+
+# systems in use -> suggested keyword; tested against OS names, integrations and device descriptions
+_SYSTEMS = [
+    (r"windows server", "Windows Server"), (r"windows 1[01]", "Microsoft Windows"), (r"debian", "Debian"), (r"ubuntu", "Ubuntu"),
+    (r"red hat|rhel", "Red Hat"), (r"rocky", "Rocky Linux"), (r"almalinux", "AlmaLinux"), (r"suse", "SUSE"), (r"fedora", "Fedora"),
+    (r"proxmox", "Proxmox"), (r"sophos", "Sophos"), (r"unifi|ubiquiti", "Ubiquiti"), (r"fritz", "FRITZ!Box"),
+    (r"synology", "Synology"), (r"qnap", "QNAP"), (r"fortinet|fortigate", "Forti*"), (r"mikrotik", "MikroTik"), (r"cisco", "Cisco"),
+    (r"d-link", "D-Link"), (r"netgear", "Netgear"), (r"tp-link", "TP-Link"), (r"aruba", "Aruba"), (r"zyxel", "Zyxel"),
+    (r"lancom", "LANCOM"), (r"hyper-v", "Hyper-V"), (r"veeam", "Veeam"), (r"docker", "Docker"),
+]
+
+
+def suggestions(hosts, devices, existing: list[str]) -> list[str]:
+    """Keywords for the systems found on the managed hosts and network devices."""
+    seen = []
+    for h in hosts:
+        s = h.snapshot or {}
+        seen += [s.get("os"), "hyper-v" if (h.hyperv or {}).get("installed") else None,
+                 "veeam" if (h.veeam or {}).get("installed") else None,
+                 "docker" if (s.get("docker") or {}).get("containers") else None]
+    for d in devices:
+        s = d.snapshot or {}
+        vendor = s.get("vendor")
+        seen += [d.integration, d.method, vendor.get("name") if isinstance(vendor, dict) else vendor,
+                 (s.get("system") or {}).get("descr")]
+    text = "\n".join(str(x) for x in seen if x)
+    have = {t.lower() for t in existing}
+    return [term for rx, term in _SYSTEMS if term.lower() not in have and re.search(rx, text, re.I)]
 
 
 async def refresh_feed(feed_id: int) -> int:
@@ -200,7 +310,12 @@ async def refresh_feed(feed_id: int) -> int:
         _set_status(feed_id, f"Parse-Fehler: {e}")
         log.warning("RSS parse %s: %s", url, e)
         return 0
-    return _store(feed_id, feed_title, items, r.headers.get("etag"), r.headers.get("last-modified"))
+    added, hits = _store(feed_id, feed_title, items, r.headers.get("etag"), r.headers.get("last-modified"))
+    try:
+        await _notify(hits)
+    except Exception:  # noqa: BLE001 – a failing channel must not stop the other feeds
+        log.exception("RSS-Benachrichtigung fehlgeschlagen")
+    return added
 
 
 def prune() -> int:
