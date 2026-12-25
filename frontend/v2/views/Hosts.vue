@@ -49,7 +49,7 @@ const shown = computed(() => hosts.value.filter(h => {
   if (filter.value === 'updates' && !h.updates && !h.reboot_required) return false
   const t = q.value.trim().toLowerCase()
   return !t || `${h.name} ${h.subtitle || ''} ${h.address || ''} ${(h.tags || []).join(' ')}`.toLowerCase().includes(t)
-}))
+}).sort((a, b) => a.name.localeCompare(b.name, 'de', { numeric: true })))
 
 const OS = { windows: 'Windows', linux: 'Linux', darwin: 'macOS' }
 const groups = computed(() => [['server', 'Server'], ['client', 'Clients']]
