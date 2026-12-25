@@ -1,4 +1,3 @@
-from apscheduler.triggers.cron import CronTrigger
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from sqlalchemy import select
@@ -8,6 +7,7 @@ from .. import scheduler as sched
 from ..db import get_db
 from ..models import Job, JobRun, Script
 from ..security import audit, current_user, require
+from ..services.cron import cron_trigger
 from ..services.runner import execute, resolve_hosts, run_dict, run_job
 
 router = APIRouter(prefix="/api", tags=["automation"])
@@ -137,7 +137,7 @@ def _check_job(data: "JobIn"):
 
 def _check_cron(expr: str):
     try:
-        CronTrigger.from_crontab(expr)
+        cron_trigger(expr)
     except ValueError as e:
         raise HTTPException(400, f"Ungültiger Cron-Ausdruck: {e}")
 

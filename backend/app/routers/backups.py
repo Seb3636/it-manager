@@ -1,7 +1,6 @@
 import os
 import tempfile
 
-from apscheduler.triggers.cron import CronTrigger
 from fastapi import APIRouter, Depends, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
@@ -15,6 +14,7 @@ from ..db import get_db
 from ..models import BackupJob, BackupRun, BackupTarget, Host
 from ..security import audit, current_user, require
 from ..services import backup, tenancy
+from ..services.cron import cron_trigger
 from ..services.backup_targets import TYPES, TargetError, backend, describe
 
 router = APIRouter(prefix="/api/backup", tags=["backup"])
@@ -151,7 +151,7 @@ def _apply_job(j: BackupJob, data: JobIn):
         raise HTTPException(400, "Host und mindestens ein Verzeichnis angeben")
     if data.cron:
         try:
-            CronTrigger.from_crontab(data.cron)
+            cron_trigger(data.cron)
         except ValueError as e:
             raise HTTPException(400, f"Ungültiger Cron-Ausdruck: {e}")
     if data.target_id:

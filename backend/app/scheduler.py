@@ -1,13 +1,13 @@
 import logging
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
-from apscheduler.triggers.cron import CronTrigger
 from sqlalchemy import select
 
 from .db import session
 from .models import Job
 from .services import lego, monitor
 from .services.alerts import evaluate_certs
+from .services.cron import cron_trigger
 
 log = logging.getLogger("itm.scheduler")
 scheduler = AsyncIOScheduler(timezone="Europe/Berlin", job_defaults={"coalesce": True, "max_instances": 1,
@@ -24,7 +24,7 @@ def sync_job(job: Job):
         scheduler.remove_job(key)
     if job.enabled and (job.trigger or "cron") == "cron":
         from .services.runner import run_job
-        scheduler.add_job(run_job, CronTrigger.from_crontab(job.cron, timezone="Europe/Berlin"),
+        scheduler.add_job(run_job, cron_trigger(job.cron),
                           args=[job.id], id=key, name=job.name)
 
 
@@ -101,7 +101,7 @@ def sync_backup_job(job):
     if scheduler.get_job(_bkey(job.id)):
         scheduler.remove_job(_bkey(job.id))
     if job.enabled and job.cron:
-        scheduler.add_job(run_backup, CronTrigger.from_crontab(job.cron, timezone="Europe/Berlin"),
+        scheduler.add_job(run_backup, cron_trigger(job.cron),
                           args=[job.id], id=_bkey(job.id), name=f"Backup {job.name}")
 
 
