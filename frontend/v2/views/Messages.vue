@@ -85,7 +85,6 @@ async function removeBatch(b) {
 
 <template>
   <div style="margin-bottom:14px">
-    <h2 style="margin:0;font-size:20px">Mitteilungen</h2>
     <div class="muted small" style="margin-top:2px">Eine Meldung an angemeldete Benutzer schicken – sie erscheint als kleines Fenster, das quittiert werden muss.</div>
   </div>
 

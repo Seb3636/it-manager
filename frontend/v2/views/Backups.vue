@@ -189,7 +189,7 @@ const st = j => j.running ? ['warn', 'läuft'] : j.last_status === 'success' ? [
   <!-- JOBS -->
   <template v-else-if="tab === 'jobs'">
     <div v-if="!targets.length && can('admin')" class="card" style="border-color:var(--warn);margin-bottom:14px">Zuerst ein <a href="#" @click.prevent="setTab('targets')">Backup-Ziel anlegen</a> (lokal, SFTP, SMB, WebDAV/Nextcloud oder S3).</div>
-    <div v-if="!jobs.length" class="empty"><div class="big">⛁</div>Noch keine Backup-Jobs</div>
+    <div v-if="!jobs.length" class="empty">Noch keine Backup-Jobs</div>
     <div v-else class="grid cards">
       <div v-for="j in jobs" :key="j.id" class="ecard" :style="{ opacity: j.enabled ? 1 : .6 }">
         <div class="head">
@@ -207,12 +207,12 @@ const st = j => j.running ? ['warn', 'läuft'] : j.last_status === 'success' ? [
           <div class="list-row" style="padding:6px 2px"><div class="grow dim">Letzter Lauf</div><span class="small">{{ j.last_run ? ago(j.last_run) : 'noch nie' }}{{ j.last_size ? ` · ${bytes(j.last_size)}` : '' }}</span></div>
         </div>
         <div class="row wrap" style="gap:6px">
-          <span v-if="j.encrypt" class="badge ok">🔒</span>
+          <span v-if="j.encrypt" class="badge ok">verschlüsselt</span>
           <button v-if="can('operator')" class="btn sm" :disabled="j.running || busy === `run${j.id}`" @click="runNow(j)">▶ Jetzt</button>
           <template v-if="can('admin')">
             <button class="btn sm ghost" @click="openJob(j)">Bearbeiten</button>
             <button class="btn sm ghost" @click="toggleJob(j)">{{ j.enabled ? 'Pausieren' : 'Aktivieren' }}</button>
-            <button class="icon-btn sm" style="color:var(--crit)" @click="removeJob(j)">🗑</button>
+            <button class="icon-btn sm" style="color:var(--crit)" @click="removeJob(j)">✕</button>
           </template>
         </div>
       </div>
@@ -221,7 +221,7 @@ const st = j => j.running ? ['warn', 'läuft'] : j.last_status === 'success' ? [
 
   <!-- TARGETS -->
   <template v-else-if="tab === 'targets'">
-    <div v-if="!targets.length" class="empty"><div class="big">⛁</div>Noch keine Backup-Ziele</div>
+    <div v-if="!targets.length" class="empty">Noch keine Backup-Ziele</div>
     <div v-else class="card">
       <div class="list">
         <div v-for="t in targets" :key="t.id" class="list-row" style="padding:10px 2px">
@@ -231,7 +231,7 @@ const st = j => j.running ? ['warn', 'läuft'] : j.last_status === 'success' ? [
           </div>
           <div class="row nowrap" style="gap:4px">
             <button class="btn sm ghost" @click="browseTarget(t.id)">Dateien</button>
-            <template v-if="can('admin')"><button class="icon-btn sm" title="Bearbeiten" @click="openTarget(t)">✎</button><button class="icon-btn sm" title="Löschen" style="color:var(--crit)" @click="removeTarget(t)">🗑</button></template>
+            <template v-if="can('admin')"><button class="icon-btn sm" title="Bearbeiten" @click="openTarget(t)">✎</button><button class="icon-btn sm" title="Löschen" style="color:var(--crit)" @click="removeTarget(t)">✕</button></template>
           </div>
         </div>
       </div>
@@ -241,14 +241,14 @@ const st = j => j.running ? ['warn', 'läuft'] : j.last_status === 'success' ? [
 
   <!-- RUNS -->
   <template v-else-if="tab === 'runs'">
-    <div v-if="!runs.length" class="empty"><div class="big">☰</div>Noch keine Läufe</div>
+    <div v-if="!runs.length" class="empty">Noch keine Läufe</div>
     <div v-else class="card"><div class="list">
       <template v-for="r in runs" :key="r.id">
         <div class="list-row link" style="padding:9px 2px" @click="openLog = openLog === r.id ? null : r.id">
           <span class="dot" :class="r.status === 'success' ? 'ok' : r.status === 'failed' ? 'crit' : 'warn'"></span>
           <div class="grow" style="min-width:0">
             <div class="ellipsis"><strong>{{ r.job_name }}</strong> <span class="muted small">{{ r.target_name }}</span></div>
-            <div class="meta muted ellipsis mono">{{ dt(r.started) }}<template v-if="r.filename"> · {{ r.filename }}</template><template v-if="r.encrypted"> 🔒</template></div>
+            <div class="meta muted ellipsis mono">{{ dt(r.started) }}<template v-if="r.filename"> · {{ r.filename }}</template><template v-if="r.encrypted"> · verschlüsselt</template></div>
           </div>
           <span class="small muted nowrap">{{ r.size ? bytes(r.size) : '–' }}</span>
         </div>
@@ -260,7 +260,7 @@ const st = j => j.running ? ['warn', 'läuft'] : j.last_status === 'success' ? [
   <!-- LOGS -->
   <template v-else-if="tab === 'logs'">
     <div class="muted small" style="margin-bottom:12px;max-width:90ch">Überwacht Logdateien externer Backups (z. B. mailcow-Backup per Cron): liest das Protokoll per <code>tail</code> über Agent/SSH, bewertet den letzten Lauf und alarmiert optional bei Problemen.</div>
-    <div v-if="!logs.length" class="empty"><div class="big">▤</div>Noch keine überwachten Protokolle</div>
+    <div v-if="!logs.length" class="empty">Noch keine überwachten Protokolle</div>
     <div v-else class="grid cards">
       <div v-for="b in logs" :key="b.id" class="ecard" :style="{ opacity: b.enabled ? 1 : .6 }">
         <div class="head">
@@ -276,7 +276,7 @@ const st = j => j.running ? ['warn', 'läuft'] : j.last_status === 'success' ? [
         <div class="row wrap" style="gap:6px">
           <button class="btn sm ghost" :disabled="logBusy === `chk${b.id}`" @click="checkLog(b)"><span v-if="logBusy === `chk${b.id}`" class="spin" style="width:12px;height:12px;border-width:2px"></span><span v-else>Jetzt prüfen</span></button>
           <button class="btn sm ghost" @click="viewLog(b)">{{ logView?.id === b.id ? 'ausblenden' : 'Protokoll' }}</button>
-          <template v-if="can('admin')"><button class="btn sm ghost" @click="openLogEdit(b)">Bearbeiten</button><button class="icon-btn sm" style="color:var(--crit)" @click="removeLog(b)">🗑</button></template>
+          <template v-if="can('admin')"><button class="btn sm ghost" @click="openLogEdit(b)">Bearbeiten</button><button class="icon-btn sm" style="color:var(--crit)" @click="removeLog(b)">✕</button></template>
         </div>
         <pre v-if="logView?.id === b.id" class="code-block" style="white-space:pre-wrap;max-height:40vh;margin-top:8px">{{ logView.content || 'Kein Inhalt / Datei noch nicht vorhanden.' }}</pre>
       </div>

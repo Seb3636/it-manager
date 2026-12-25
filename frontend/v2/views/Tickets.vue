@@ -99,20 +99,16 @@ async function done(r) {
 </script>
 
 <template>
-  <div style="margin-bottom:14px">
-    <h2 style="margin:0;font-size:20px">Tickets</h2>
-    <div class="muted small" style="margin-top:2px">Probleme, die Benutzer über die „Hilfe"-Verknüpfung gemeldet haben – oder von Hand erfasste Anliegen (z. B. telefonisch).</div>
-  </div>
-
-  <div class="row" style="align-items:center;gap:10px;margin-bottom:14px">
-    <span class="badge" :class="openCount ? 'warn' : 'ok'">{{ openCount }} offen</span>
-    <span class="grow"></span>
-    <button v-if="can('operator')" class="btn sm primary" @click="openCreate">+ Neues Ticket</button>
-    <label class="row small muted" style="gap:6px;cursor:pointer"><input v-model="showDone" type="checkbox" style="width:auto" /> erledigte anzeigen</label>
+  <div class="toolbar">
+    <div class="pill-picker">
+      <button :class="{ active: !showDone }" @click="showDone = false">Offen {{ openCount }}</button>
+      <button :class="{ active: showDone }" @click="showDone = true">Alle {{ rows.length }}</button>
+    </div>
+    <button v-if="can('operator')" class="btn sm primary right" @click="openCreate">+ Ticket</button>
   </div>
 
   <div v-if="loading" class="card"><div class="row" style="justify-content:center;padding:30px"><span class="spin"></span></div></div>
-  <div v-else-if="!shown.length" class="card"><p class="muted" style="margin:0;padding:8px 2px">{{ showDone ? 'Noch keine Tickets.' : 'Keine offenen Tickets. 🎉' }}</p></div>
+  <div v-else-if="!shown.length" class="card"><p class="muted" style="margin:0;padding:8px 2px">{{ showDone ? 'Noch keine Tickets.' : 'Keine offenen Tickets.' }}</p></div>
 
   <div v-else class="list card">
     <template v-for="r in shown" :key="r.id">
@@ -127,9 +123,9 @@ async function done(r) {
           </div>
         </div>
         <div class="rep-meta">
-          <span v-if="r.attachments && r.attachments.length" class="small muted nowrap" title="Screenshots angehängt">📎 {{ r.attachments.length }}</span>
+          <span v-if="r.attachments && r.attachments.length" class="small muted nowrap" title="Screenshots angehängt">{{ r.attachments.length }} {{ r.attachments.length === 1 ? 'Bild' : 'Bilder' }}</span>
           <span v-if="multiCustomer && r.customer_id" class="badge info nowrap">{{ customerName(r.customer_id) }}</span>
-          <span class="badge" :class="PRIO[r.priority]">{{ r.priority_label }}</span>
+          <span v-if="r.priority === 'high' && r.status === 'open'" class="badge crit">{{ r.priority_label }}</span>
           <span class="small muted nowrap" :title="dt(r.created)">{{ ago(r.created) }}</span>
           <span v-if="r.status === 'done'" class="badge ok">erledigt</span>
         </div>

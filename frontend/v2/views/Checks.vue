@@ -3,6 +3,7 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { del, get, post, put } from '../api'
 import { can, on, toast } from '../store'
 import { ago, fmtValue } from '../../src/utils'
+import Menu from '../components/Menu.vue'
 import Modal from '../components/Modal.vue'
 
 const checks = ref([])
@@ -167,60 +168,45 @@ const fmt = fmtValue
 </script>
 
 <template>
-  <div class="row" style="margin-bottom:14px">
-    <div><h2 style="margin:0;font-size:20px">Checks</h2>
-      <div class="muted small" style="margin-top:2px">Eigene Prüfungen für Hosts oder Tag-Gruppen. Trigger melden Ereignisse (Windows-Ereignis, Journal, Logdatei) direkt vom Client.</div></div>
-    <button v-if="can('admin')" class="btn primary right" @click="open()">+ Check</button>
-  </div>
-
-  <div class="grid tiles" style="margin-bottom:18px">
-    <div class="tile" :style="{ '--tint': 'var(--info)' }"><div class="tile-top"><div class="ico">✓</div></div><div class="value">{{ stats.total }}</div><div class="label">Checks</div></div>
-    <div class="tile" :style="{ '--tint': stats.problems ? 'var(--crit)' : 'var(--ok)' }"><div class="tile-top"><div class="ico">⚠</div></div><div class="value">{{ stats.problems }}</div><div class="label">aktuelle Probleme</div></div>
-    <div class="tile" :style="{ '--tint': stats.hosts ? 'var(--warn)' : 'var(--ok)' }"><div class="tile-top"><div class="ico">▤</div></div><div class="value">{{ stats.hosts }}</div><div class="label">betroffene Hosts</div></div>
+  <div class="toolbar">
+    <span class="dim">{{ stats.problems ? `${stats.problems} ${stats.problems === 1 ? 'Problem' : 'Probleme'} auf ${stats.hosts} ${stats.hosts === 1 ? 'Host' : 'Hosts'}` : loading ? '' : 'Keine Probleme' }}</span>
+    <button v-if="can('admin')" class="btn sm primary right" @click="open()">+ Check</button>
   </div>
 
   <template v-if="problems.length">
-    <div class="section-title">Aktuelle Probleme</div>
-    <div class="card" style="margin-bottom:20px">
-      <div class="list">
-        <div v-for="p in problems" :key="p.check_id + '-' + p.host_id" class="list-row">
-          <span class="dot" :class="p.status === 'crit' ? 'crit' : 'warn'"></span>
-          <div class="grow">
-            <div class="ellipsis"><strong>{{ p.check }}</strong> <span class="muted">· {{ p.host }}</span></div>
-            <div class="meta muted ellipsis">{{ p.output || '' }}</div>
-          </div>
-          <span class="muted small nowrap">seit {{ ago(p.since) }}</span>
+    <h2 class="rows-title">Aktuelle Probleme</h2>
+    <div class="rows" style="--cols:10px minmax(0, 1fr) auto;margin-bottom:26px">
+      <div v-for="p in problems" :key="p.check_id + '-' + p.host_id" class="trow">
+        <span class="dot" :class="p.status === 'crit' ? 'crit' : 'warn'"></span>
+        <div>
+          <div class="t ellipsis">{{ p.check }} auf {{ p.host }}</div>
+          <div class="s ellipsis">{{ p.output || '' }}</div>
         </div>
+        <span class="s nowrap">seit {{ ago(p.since).replace('vor ', '') }}</span>
       </div>
     </div>
   </template>
 
-  <div class="section-title">Alle Checks</div>
-  <div v-if="loading" class="grid cards"><div v-for="i in 4" :key="i" class="skeleton" style="height:110px"></div></div>
-  <div v-else-if="!checks.length" class="empty"><div class="big">✓</div>Keine Checks konfiguriert. Mit „+ Check“ und einer Vorlage geht’s am schnellsten.</div>
-  <div v-else class="grid cards">
-    <div v-for="c in checks" :key="c.id" class="ecard" :class="{ link: can('admin') }" :style="{ opacity: c.enabled ? 1 : .55 }" @click="can('admin') && open(c)">
-      <div class="head">
-        <div class="avatar">{{ c.pinned ? '★' : '✓' }}</div>
-        <div class="grow" style="min-width:0">
-          <div class="name ellipsis">{{ c.name }}</div>
-          <div class="meta ellipsis">{{ c.type_label }} · {{ c.host_count }} Host{{ c.host_count === 1 ? '' : 's' }}</div>
-        </div>
-        <span class="badge" :class="agg(c)[0]">{{ agg(c)[1] }}</span>
+  <h2 v-if="checks.length" class="rows-title">Alle Checks <span class="muted">{{ stats.total }}</span></h2>
+  <div v-if="loading" class="skeleton" style="height:260px"></div>
+  <div v-else-if="!checks.length" class="empty">Noch keine Checks. Mit „+ Check“ und einer Vorlage geht es am schnellsten.</div>
+  <div v-else class="rows" style="--cols:minmax(180px, 1.5fr) minmax(130px, 1fr) minmax(130px, .8fr) auto;--cols-sm:minmax(0, 1fr) auto">
+    <div v-for="c in checks" :key="c.id" class="trow" :class="{ link: can('admin'), off: !c.enabled }" @click="can('admin') && open(c)">
+      <div>
+        <div class="t ellipsis">{{ c.name }}</div>
+        <div v-if="c.description" class="s ellipsis">{{ c.description }}</div>
       </div>
-      <div v-if="c.description" class="meta muted ellipsis">{{ c.description }}</div>
-      <div class="row wrap" style="gap:6px">
-        <span v-if="c.counts?.ok" class="badge ok">{{ c.counts.ok }} OK</span>
-        <span v-if="c.counts?.warn" class="badge warn">{{ c.counts.warn }} Warnung</span>
-        <span v-if="c.counts?.crit" class="badge crit">{{ c.counts.crit }} kritisch</span>
-        <span v-if="c.sudo" class="badge">sudo</span>
-        <span v-if="!c.enabled" class="badge">deaktiviert</span>
-        <span class="grow"></span>
-        <button v-if="can('operator') && c.enabled && c.type !== 'trigger'" class="btn sm ghost" :disabled="running[c.id]" @click.stop="runCheck(c)">
+      <span class="dim ellipsis opt">{{ c.type_label }}, {{ c.host_count }} {{ c.host_count === 1 ? 'Host' : 'Hosts' }}</span>
+      <span class="ellipsis opt" :class="agg(c)[0] === 'crit' ? 'is-crit' : agg(c)[0] === 'warn' ? 'is-warn' : 'dim'">{{ c.enabled ? agg(c)[1] : 'deaktiviert' }}</span>
+      <div class="end" style="flex-wrap:nowrap" @click.stop>
+        <button v-if="can('operator') && c.enabled && c.type !== 'trigger'" class="btn sm ghost" :disabled="running[c.id]" @click="runCheck(c)">
           <span v-if="running[c.id]" class="spin" style="width:13px;height:13px;border-width:2px"></span><span v-else>Jetzt prüfen</span>
         </button>
-        <button v-if="can('admin')" class="btn sm ghost" @click.stop="toggle(c)">{{ c.enabled ? 'Aus' : 'An' }}</button>
-        <button v-if="can('admin')" class="icon-btn sm" title="Löschen" style="color:var(--crit)" @click.stop="remove(c)">🗑</button>
+        <Menu v-if="can('admin')">
+          <button @click="open(c)">Bearbeiten</button>
+          <button @click="toggle(c)">{{ c.enabled ? 'Deaktivieren' : 'Aktivieren' }}</button>
+          <button style="color:var(--crit)" @click="remove(c)">Löschen</button>
+        </Menu>
       </div>
     </div>
   </div>

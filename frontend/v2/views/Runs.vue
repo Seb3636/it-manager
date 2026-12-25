@@ -49,7 +49,7 @@ function dur(r) {
 
   <div class="card">
     <div v-if="loading" class="list"><div v-for="i in 6" :key="i" class="skeleton" style="height:48px;margin:6px 0"></div></div>
-    <div v-else-if="!shown.length" class="empty"><div class="big">☰</div>Keine Ausführungen</div>
+    <div v-else-if="!shown.length" class="empty">Keine Ausführungen</div>
     <div v-else class="list">
       <div v-for="r in shown" :key="r.id" class="list-row link" @click="$router.push('/runs/' + r.id)">
         <span class="dot" :class="(STATUS[r.status] || [''])[0]"></span>

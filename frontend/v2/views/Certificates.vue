@@ -2,7 +2,7 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { get } from '../api'
-import { on } from '../store'
+import { customerName, on, store } from '../store'
 import { dt } from '../../src/utils'
 
 const router = useRouter()
@@ -37,38 +37,32 @@ function expiry(c) {
   if (c.days_left < 30) return { cls: 'warn', text: `${c.days_left} Tage` }
   return { cls: 'ok', text: `${c.days_left} Tage` }
 }
+const multiCustomer = computed(() => store.customers.length > 1 && !store.customer)
+const cols = computed(() => ['minmax(200px, 1.8fr)', multiCustomer.value && 'minmax(110px, 1fr)', 'minmax(130px, .8fr)', 'minmax(140px, .9fr)'].filter(Boolean).join(' '))
+const failed = c => (c.deployments || []).filter(d => d.last_status === 'error')
 </script>
 
 <template>
-  <div class="row wrap" style="margin-bottom:18px">
+  <div class="toolbar">
     <div class="search"><input v-model="q" placeholder="Zertifikate durchsuchen …" /></div>
   </div>
 
-  <div v-if="loading" class="grid cards"><div v-for="i in 4" :key="i" class="skeleton" style="height:180px"></div></div>
-  <div v-else-if="!shown.length" class="empty"><div class="big">⛨</div>Keine Zertifikate</div>
+  <div v-if="loading" class="skeleton" style="height:320px"></div>
+  <div v-else-if="!shown.length" class="empty">Keine Zertifikate</div>
 
-  <div v-else class="grid cards">
-    <div v-for="c in shown" :key="c.id" class="ecard link" @click="router.push(`/certificates/${c.id}`)">
-      <div class="head">
-        <div class="avatar">⛨</div>
-        <div class="grow" style="min-width:0">
-          <div class="name ellipsis">{{ c.name }}</div>
-          <div class="meta ellipsis mono">{{ (c.domains || []).join(', ') }}</div>
-        </div>
-        <span class="badge" :class="expiry(c).cls">{{ expiry(c).text }}</span>
+  <div v-else class="rows" :style="{ '--cols': cols, '--cols-sm': 'minmax(0, 1fr) auto' }">
+    <div v-for="c in shown" :key="c.id" class="trow link" :title="c.issuer || ''" @click="router.push(`/certificates/${c.id}`)">
+      <div>
+        <router-link :to="`/certificates/${c.id}`" class="t ellipsis" style="display:block" @click.stop>{{ c.name }}</router-link>
+        <div class="s ellipsis">{{ (c.domains || []).join(', ') }}</div>
       </div>
-      <div class="row wrap" style="gap:6px">
-        <span class="badge" :title="c.issuer || ''">{{ c.not_after ? 'bis ' + dt(c.not_after) : c.status }}</span>
-        <span v-if="c.auto_renew" class="badge ok">Auto-Erneuerung</span>
-        <span v-if="c.deployments?.length" class="badge info">{{ c.deployments.length }} Verteilziel{{ c.deployments.length > 1 ? 'e' : '' }}</span>
-        <span v-if="c.last_error" class="badge crit" :title="c.last_error">Fehler</span>
-      </div>
-      <div v-if="c.deployments?.length" class="list" style="margin-top:2px">
-        <div v-for="d in c.deployments" :key="d.id" class="list-row" style="padding:7px 2px">
-          <span class="dot" :class="d.last_status === 'ok' ? 'ok' : d.last_status === 'error' ? 'crit' : ''"></span>
-          <div class="grow ellipsis small">{{ d.target_name }}</div>
-          <span class="meta muted">{{ d.last_status === 'ok' ? 'verteilt' : d.last_status === 'error' ? 'Fehler' : '–' }}</span>
-        </div>
+      <span v-if="multiCustomer" class="dim ellipsis opt">{{ customerName(c.customer_id) || '' }}</span>
+      <span class="dim opt">{{ c.deployments?.length ? `${c.deployments.length} ${c.deployments.length === 1 ? 'Verteilziel' : 'Verteilziele'}` : '' }}</span>
+      <div class="end">
+        <span v-if="failed(c).length" class="badge crit" :title="failed(c).map(d => d.target_name).join(', ')">Verteilung fehlgeschlagen</span>
+        <span v-else-if="c.last_error && c.status !== 'error'" class="badge crit" :title="c.last_error">Erneuerung fehlgeschlagen</span>
+        <span v-if="!c.auto_renew" class="badge">manuell</span>
+        <span class="badge" :class="expiry(c).cls === 'ok' ? '' : expiry(c).cls" :title="c.not_after ? 'gültig bis ' + dt(c.not_after) : ''">{{ c.days_left > 0 && expiry(c).text.endsWith('Tage') ? 'noch ' : '' }}{{ expiry(c).text }}</span>
       </div>
     </div>
   </div>

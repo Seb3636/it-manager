@@ -74,6 +74,9 @@ export function on(event, fn) {
   return () => store.listeners[event]?.delete(fn)
 }
 
+/** same channel for changes made in this tab, e.g. 'ack' so the sidebar count follows at once */
+export const emit = (event, data) => store.listeners[event]?.forEach(fn => fn(data))
+
 export async function loadCustomers() {
   try {
     const r = await fetch('/api/customers', { credentials: 'same-origin' })

@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { branding } from '../src/branding'
 import {
@@ -8,61 +8,29 @@ import {
 } from './store'
 import { get, post } from './api'
 import { loadUpdateStatus, resetUpdate, upd, updRunning } from './update'
+import { locate, visibleAreas } from './nav'
 import Search from './components/Search.vue'
 import Icon from './components/Icon.vue'
 
 const router = useRouter()
 const route = useRoute()
 
-const NAV = [
-  { to: '/', ico: 'grid', label: 'Übersicht' },
-  { to: '/customers', ico: 'building', label: 'Kunden' },
-  { to: '/documents', ico: 'file', label: 'Dokumente' },
-  { sep: true },
-  { to: '/hosts', ico: 'monitor', label: 'Hosts' },
-  { to: '/network', ico: 'network', label: 'Netzwerkgeräte' },
-  { to: '/docker', ico: 'docker', label: 'Docker', role: 'operator' },
-  { to: '/webproxy', ico: 'globe', label: 'Virtueller Browser', role: 'operator', module: 'network' },
-  { to: '/certificates', ico: 'certificate', label: 'Zertifikate' },
-  { sep: true },
-  { to: '/alerts', ico: 'alert', label: 'Alarme' },
-  { to: '/tickets', ico: 'ticket', label: 'Tickets', role: 'operator' },
-  { to: '/checks', ico: 'checks', label: 'Checks' },
-  { to: '/webscan', ico: 'shield', label: 'Web-Sicherheit', role: 'operator' },
-  { to: '/breachwatch', ico: 'unlock', label: 'Datenleck-Überwachung', role: 'operator' },
-  { to: '/notifications', ico: 'mail', label: 'Benachrichtigungen' },
-  { to: '/messages', ico: 'message', label: 'Mitteilungen', role: 'operator' },
-  { to: '/rss', ico: 'rss', label: 'RSS-Feeds' },
-  { sep: true },
-  { to: '/scripts', ico: 'code', label: 'Skripte' },
-  { to: '/jobs', ico: 'clock', label: 'Zeitpläne' },
-  { to: '/runs', ico: 'play', label: 'Ausführungen' },
-  { to: '/backups', ico: 'database', label: 'Backups', role: 'operator' },
-  { sep: true },
-  { to: '/users', ico: 'users', label: 'Benutzer', role: 'admin' },
-  { to: '/settings', ico: 'gear', label: 'Einstellungen', role: 'admin' },
-  { to: '/audit', ico: 'clipboard', label: 'Audit-Log', role: 'admin' },
-]
-const nav = computed(() => {
-  const hidden = branding.hidden_modules || []
-  const items = NAV.filter(n => n.sep || ((!n.role || can(n.role)) && (!n.module || !hidden.includes(n.module))))
-  // drop leading/trailing/duplicate separators left by hidden items
-  return items.filter((n, i) => !n.sep || (items[i - 1] && !items[i - 1].sep && items[i + 1] && !items[i + 1].sep))
+const areas = computed(visibleAreas)
+const here = computed(() => locate(areas.value, route.path))
+const tabs = computed(() => (here.value?.exact && here.value.area.tabs.length > 1 ? here.value.area.tabs : []))
+// Unterseiten der Einstellungen und Listen-Werkzeuge (Agent-Registrierung, Scan) haben keinen eigenen Reiter, aber einen Weg zurück
+const parent = computed(() => {
+  const h = here.value
+  if (!h || h.exact || /^\/(hosts|network|certificates|runs)\/\d+$/.test(route.path)) return null
+  return h.tab
 })
 // Monitoring-Display: ?key=… erlaubt die Kiosk-Route ohne Login
 const monKey = ref('')
 const kiosk = computed(() => !!route.meta.kiosk && !!monKey.value && !store.user)
-const title = computed(() => route.meta.title || branding.name)
+// Detailseiten von Hosts und Geräten behalten ihre volle Breite: dort zeigt die Seitenleiste bei wenig Platz nur Symbole
+const detail = computed(() => /^\/(hosts|network)\/\d+$/.test(route.path))
+const title = computed(() => (tabs.value.length ? here.value.area.label : route.meta.title || branding.name))
 const initials = computed(() => (store.user?.username || '?').slice(0, 2).toUpperCase())
-
-// Hover-Tooltip für die Seitenleiste: ein einzelnes fixed-Element, das der Hover
-// setzt. (Die Rail scrollt mit overflow-x:hidden und würde ein inneres Tooltip klippen.)
-const tip = ref({ show: false, text: '', y: 0 })
-function showTip(e, text) {
-  const r = e.currentTarget.getBoundingClientRect()
-  tip.value = { show: true, text, y: r.top + r.height / 2 }
-}
-function hideTip() { tip.value.show = false }
 
 const openTickets = ref(0)
 async function loadTickets() {
@@ -70,6 +38,15 @@ async function loadTickets() {
   try { openTickets.value = (await get('/reports?status=open', { silent: true })).length } catch {}
 }
 on('report', loadTickets)
+const openAlerts = ref(0)
+async function loadAlerts() {
+  if (!store.user) { openAlerts.value = 0; return }
+  try { openAlerts.value = (await get('/events?open_only=true', { silent: true })).filter(e => !e.acknowledged).length } catch {}
+}
+on('alert', loadAlerts)
+on('ack', loadAlerts)
+const badges = computed(() => ({ tickets: openTickets.value, alerts: openAlerts.value }))
+const cap = n => (n > 99 ? '99+' : n)
 
 const updateAvail = computed(() => (upd.st?.available ? upd.st.latest : null))
 const showUpdate = computed(() => store.user && can('admin') && !store.serverDown && !route.meta.bare && !route.meta.public)
@@ -92,14 +69,19 @@ onMounted(async () => {
 })
 
 watch(() => store.user, u => {
-  if (u) { connectWs(); loadCustomers(); loadTickets(); loadUpdate() }
-  else { disconnectWs(); resetUpdate(); openTickets.value = 0; if (store.authChecked && !route.meta.public && !kiosk.value) router.push('/login') }
+  if (u) { connectWs(); loadCustomers(); loadTickets(); loadAlerts(); loadUpdate() }
+  else { disconnectWs(); resetUpdate(); openTickets.value = 0; openAlerts.value = 0; if (store.authChecked && !route.meta.public && !kiosk.value) router.push('/login') }
 })
 // reloading when the customer filter changes keeps the rail badge in sync with the inbox
-watch(() => store.customer, loadTickets)
+watch(() => store.customer, () => { loadTickets(); loadAlerts() })
 watch(() => [store.authChecked, route.path], () => {
   if (store.authChecked && !store.user && !route.meta.public && !kiosk.value) router.push('/login')
 })
+
+// auf dem Handy sind Seitenleiste und Reiter waagerecht scrollbar: aktiven Eintrag sichtbar halten
+watch(() => [here.value?.tab, store.user], () => nextTick(() => {
+  for (const el of document.querySelectorAll('.side-link.active, .tab.active')) el.scrollIntoView({ block: 'nearest', inline: 'center' })
+}), { immediate: true })
 
 async function logout() { await post('/auth/logout'); store.user = null }
 </script>
@@ -113,45 +95,48 @@ async function logout() { await post('/auth/logout'); store.user = null }
        authentifiziert per Sitzung ODER (nur Kiosk-Route) per Monitoring-Token -->
   <router-view v-else-if="route.meta.bare && (store.user || kiosk)" />
 
-  <div v-else-if="store.user" class="app-shell">
-    <aside class="rail">
-      <div class="logo">{{ (branding.short_name || 'IT').slice(0, 2) }}</div>
-      <template v-for="(n, i) in nav" :key="i">
-        <div v-if="n.sep" class="rail-sep"></div>
-        <router-link v-else :to="n.to" class="rail-link"
-          :class="{ active: n.to === '/' ? route.path === '/' : route.path.startsWith(n.to) }"
-          @mouseenter="showTip($event, n.label)" @mouseleave="hideTip" @click="hideTip">
-          <Icon :name="n.ico" />
-          <span v-if="n.to === '/tickets' && openTickets" class="rail-badge">{{ openTickets > 99 ? '99+' : openTickets }}</span>
-        </router-link>
-      </template>
-      <div class="grow"></div>
-      <button class="rail-link" @click="toggleTheme" @mouseenter="showTip($event, 'Hell / Dunkel')" @mouseleave="hideTip"><Icon name="theme" /></button>
-      <a href="/classic" class="rail-link" @mouseenter="showTip($event, 'Klassische Oberfläche')" @mouseleave="hideTip"><Icon name="classic" /></a>
-      <router-link to="/profile" class="rail-link" :class="{ active: route.path === '/profile' }"
-        @mouseenter="showTip($event, store.user.username + ' · abmelden')" @mouseleave="hideTip" @click="hideTip">
-        <span>{{ initials }}</span>
+  <div v-else-if="store.user" class="app-shell" :class="{ slim: detail }">
+    <aside class="side">
+      <router-link to="/" class="side-brand">
+        <span class="mark">{{ (branding.short_name || 'IT').slice(0, 2) }}</span>
+        <span class="ellipsis">{{ branding.name }}</span>
       </router-link>
+      <nav class="side-nav" aria-label="Bereiche">
+        <router-link v-for="a in areas" :key="a.key" :to="a.tabs[0].to" class="side-link" :class="{ active: here?.area.key === a.key }" :title="detail ? a.label : undefined"
+          :aria-current="here?.area.key === a.key ? 'page' : undefined">
+          <Icon :name="a.ico" />
+          <span class="txt">{{ a.label }}</span>
+          <span v-if="badges[a.badge]" class="side-badge">{{ cap(badges[a.badge]) }}</span>
+        </router-link>
+      </nav>
+      <div class="side-foot">
+        <router-link to="/profile" class="side-link" :class="{ active: route.path === '/profile' }" title="Profil und Darstellung">
+          <span class="who">{{ initials }}</span>
+          <span class="txt ellipsis">{{ store.user.username }}</span>
+        </router-link>
+        <button class="side-link sq" title="Hell oder dunkel" aria-label="Hell oder dunkel" @click="toggleTheme"><Icon name="theme" /></button>
+        <button class="side-link sq" title="Abmelden" aria-label="Abmelden" @click="logout"><Icon name="logout" /></button>
+      </div>
     </aside>
-    <div v-if="tip.show" class="rail-tip" :style="{ top: tip.y + 'px' }">{{ tip.text }}</div>
 
     <div class="main">
       <header class="topbar">
-        <div>
+        <div class="title">
+          <router-link v-if="parent" :to="parent.to" class="crumb">‹ {{ parent.label }}</router-link>
           <h1>{{ title }}</h1>
-          <div class="sub">{{ branding.name }}</div>
         </div>
         <div class="spacer"></div>
+        <span v-if="!store.wsConnected" class="badge warn" title="Werte aktualisieren sich erst wieder, wenn die Verbindung steht">Keine Live-Verbindung</span>
         <Search />
-        <select v-if="store.customers.length > 1 || (store.customers.length && !restricted())"
+        <select v-if="store.customers.length > 1 || (store.customers.length && !restricted())" aria-label="Kunde"
           :value="store.customer || ''" style="width:auto;min-width:160px" @change="setCustomer(+$event.target.value)">
           <option v-if="!restricted() || store.customers.length > 1" value="">Alle Kunden</option>
           <option v-for="c in store.customers" :key="c.id" :value="c.id">{{ c.name }}</option>
         </select>
-        <span class="badge" :class="store.wsConnected ? 'ok' : 'warn'" :title="store.wsConnected ? 'Live-Verbindung aktiv' : 'keine Live-Verbindung'">
-          <span class="dot" :class="store.wsConnected ? 'ok' : 'warn'"></span> Live
-        </span>
-        <button class="icon-btn" title="Abmelden" @click="logout">⎋</button>
+        <nav v-if="tabs.length" class="tabs" aria-label="Seiten in diesem Bereich">
+          <router-link v-for="t in tabs" :key="t.to" :to="t.to" class="tab" :class="{ active: here.tab === t }"
+            :aria-current="here.tab === t ? 'page' : undefined">{{ t.label }}</router-link>
+        </nav>
       </header>
 
       <main class="content">

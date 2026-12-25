@@ -2,8 +2,8 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { get } from '../api'
-import { can, on } from '../store'
-import { ago, duration, kindIcon, rate } from '../../src/utils'
+import { can, customerName, on, store } from '../store'
+import { ago, duration, rate } from '../../src/utils'
 import DeviceForm from '../components/DeviceForm.vue'
 
 const router = useRouter()
@@ -32,47 +32,44 @@ const shown = computed(() => {
   const t = q.value.trim().toLowerCase()
   return devices.value.filter(d => !t || `${d.name} ${d.address || ''} ${d.model || ''} ${d.kind_label || ''}`.toLowerCase().includes(t))
 })
+const multiCustomer = computed(() => store.customers.length > 1 && !store.customer)
+const cols = computed(() => ['10px', 'minmax(180px, 1.6fr)', multiCustomer.value && 'minmax(110px, 1fr)', 'minmax(120px, .8fr)', 'minmax(150px, 1.1fr)'].filter(Boolean).join(' '))
+const metric = d => (d.ports_total ? `${d.ports_up} von ${d.ports_total} Ports`
+  : d.ups?.charge != null ? `Akku ${d.ups.charge} %`
+  : d.rtt != null ? `${Math.round(d.rtt)} ms` : '')
+const info = d => [d.model, d.in_rate != null ? `Eingang ${rate(d.in_rate)}` : '', d.uptime ? `läuft seit ${duration(d.uptime)}` : ''].filter(Boolean).join(' · ')
 </script>
 
 <template>
-  <div class="row wrap" style="margin-bottom:18px">
+  <div class="toolbar">
     <div class="search"><input v-model="q" placeholder="Netzwerkgeräte durchsuchen …" /></div>
-    <button v-if="can('admin')" class="btn sm right" @click="adding = true">+ Gerät hinzufügen</button>
+    <button v-if="can('admin')" class="btn sm primary right" @click="adding = true">+ Gerät</button>
   </div>
 
   <DeviceForm v-if="adding" @close="adding = false" @saved="onSaved" />
 
-  <div v-if="loading" class="grid cards"><div v-for="i in 4" :key="i" class="skeleton" style="height:170px"></div></div>
-  <div v-else-if="!shown.length" class="empty"><div class="big">⇄</div>Keine Netzwerkgeräte</div>
+  <div v-if="loading" class="skeleton" style="height:320px"></div>
+  <div v-else-if="!shown.length" class="empty">Keine Netzwerkgeräte</div>
 
-  <div v-else class="grid cards">
-    <div v-for="d in shown" :key="d.id" class="ecard link" @click="router.push(`/network/${d.id}`)">
-      <div class="head">
-        <div class="avatar">{{ kindIcon(d.kind) }}</div>
-        <div class="grow" style="min-width:0">
-          <div class="name ellipsis">{{ d.name }}</div>
-          <div class="meta ellipsis">{{ d.kind_label }}<template v-if="d.address"> · {{ d.address }}</template></div>
-        </div>
-        <span class="badge" :class="d.paused ? '' : d.status === 'online' ? 'ok' : d.status === 'offline' ? 'crit' : 'warn'">
-          <span class="dot" :class="d.status === 'online' ? 'ok' : d.status === 'offline' ? 'crit' : 'warn'"></span>
-          {{ d.paused ? 'Pausiert' : d.status === 'online' ? 'Online' : d.status === 'offline' ? 'Offline' : 'Unbekannt' }}
-        </span>
+  <div v-else class="rows" :style="{ '--cols': cols }">
+    <div v-for="d in shown" :key="d.id" class="trow link" :class="{ off: d.paused }" :title="info(d)" @click="router.push(`/network/${d.id}`)">
+      <span class="dot" role="img" :aria-label="d.status === 'online' ? 'Online' : d.status === 'offline' ? 'Offline' : 'Unbekannt'"
+        :class="d.paused ? '' : d.status === 'online' ? 'ok' : d.status === 'offline' ? 'crit' : 'warn'"></span>
+      <div>
+        <router-link :to="`/network/${d.id}`" class="t ellipsis" style="display:block" @click.stop>{{ d.name }}</router-link>
+        <div class="s ellipsis">{{ d.kind_label }}<template v-if="d.address"> · {{ d.address }}</template></div>
       </div>
-
-      <div v-if="d.model" class="meta ellipsis">{{ d.model }}</div>
-
-      <div class="row wrap" style="gap:6px;margin-top:auto">
-        <span v-if="d.ports_total" class="badge" :class="d.watched_down ? 'crit' : ''">⛛ {{ d.ports_up }}/{{ d.ports_total }} Ports</span>
-        <span v-if="d.ports_errors" class="badge warn">{{ d.ports_errors }} Fehler</span>
-        <span v-if="d.rtt != null" class="badge">⟲ {{ Math.round(d.rtt) }} ms</span>
-        <span v-if="d.loss" class="badge warn">{{ Math.round(d.loss) }}% Verlust</span>
-        <span v-if="d.ups?.on_battery" class="badge crit">USV: Batterie</span>
-        <span v-if="d.ups && d.ups.charge != null" class="badge">🔋 {{ d.ups.charge }}%</span>
-        <span v-if="d.unifi_dev?.firmware_updatable" class="badge warn">Firmware</span>
-        <span v-if="d.in_rate != null" class="badge">↓ {{ rate(d.in_rate) }}</span>
-        <span v-if="d.uptime" class="badge">⏱ {{ duration(d.uptime) }}</span>
+      <span v-if="multiCustomer" class="dim ellipsis opt">{{ customerName(d.customer_id) || '' }}</span>
+      <span class="dim num opt">{{ d.status === 'offline' ? `zuletzt ${ago(d.last_seen)}` : metric(d) }}</span>
+      <div class="end">
+        <span v-if="d.paused" class="badge">Pausiert</span>
+        <span v-else-if="d.status === 'offline'" class="badge crit">Offline</span>
+        <span v-if="d.ups?.on_battery" class="badge crit">Batteriebetrieb</span>
+        <span v-if="d.watched_down" class="badge crit">{{ d.watched_down }} überwacht, down</span>
+        <span v-if="d.ports_errors" class="badge warn">{{ d.ports_errors }} {{ d.ports_errors === 1 ? 'Port' : 'Ports' }} mit Fehlern</span>
+        <span v-if="d.loss" class="badge warn">{{ Math.round(d.loss) }} % Verlust</span>
+        <span v-if="d.unifi_dev?.firmware_updatable" class="badge">Firmware-Update</span>
       </div>
-      <div v-if="d.status === 'offline'" class="meta muted">Zuletzt gesehen {{ ago(d.last_seen) }}</div>
     </div>
   </div>
 </template>

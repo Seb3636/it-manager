@@ -87,7 +87,6 @@ function addTag(e) { const v = e.target.value.trim(); if (v && !commonTags.value
 
 <template>
   <div style="margin-bottom:14px">
-    <h2 style="margin:0;font-size:20px">Netzwerk-Scan & Import</h2>
     <div class="muted small" style="margin-top:2px;max-width:90ch">Durchsucht IP-Bereiche nach erreichbaren Geräten (Ping, Ports, SSH-Banner, Webseiten-Titel, SNMP) und schlägt vor, als was sie übernommen werden.</div>
   </div>
 

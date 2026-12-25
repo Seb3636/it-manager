@@ -68,14 +68,13 @@ function target(c) {
 <template>
   <div class="row wrap" style="margin-bottom:8px;gap:12px">
     <div>
-      <h2 style="margin:0;font-size:20px">Benachrichtigungskanäle</h2>
       <div class="muted small" style="margin-top:2px;max-width:76ch">Zustellwege (Teams, Slack, Discord, Matrix, Telegram, ntfy, Push, Syslog …). <strong>Wann</strong> welcher Kanal benachrichtigt, legst du in den <router-link to="/notifications">Benachrichtigungsregeln</router-link> fest.</div>
     </div>
     <button v-if="can('admin')" class="btn sm right" @click="open()">+ Kanal</button>
   </div>
 
   <div v-if="loading" class="grid cards" style="margin-top:14px"><div v-for="i in 3" :key="i" class="skeleton" style="height:70px"></div></div>
-  <div v-else-if="!channels.length" class="empty" style="margin-top:20px"><div class="big">➤</div>Noch keine Kanäle</div>
+  <div v-else-if="!channels.length" class="empty" style="margin-top:20px">Noch keine Kanäle</div>
 
   <div v-else class="card" style="margin-top:14px">
     <div class="list">
@@ -87,7 +86,7 @@ function target(c) {
         <div v-if="can('admin')" class="row nowrap" style="gap:4px">
           <button class="btn sm ghost" :disabled="busy === c.id" @click="test(c)"><span v-if="busy === c.id" class="spin" style="width:13px;height:13px;border-width:2px"></span><span v-else>Test</span></button>
           <button class="icon-btn sm" title="Bearbeiten" @click="open(c)">✎</button>
-          <button class="icon-btn sm" title="Löschen" style="color:var(--crit)" @click="remove(c)">🗑</button>
+          <button class="icon-btn sm" title="Löschen" style="color:var(--crit)" @click="remove(c)">✕</button>
         </div>
       </div>
     </div>

@@ -131,6 +131,11 @@ const ICONS = {
     ['path', { d: 'M9 4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v1a1 1 0 0 1-1 1h-4a1 1 0 0 1-1-1Z' }],
     ['path', { d: 'M9 11h6M9 15h4' }],
   ],
+  // Abmelden
+  logout: [
+    ['path', { d: 'M9 21H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3' }],
+    ['path', { d: 'M16 16l4-4-4-4M20 12H9' }],
+  ],
   // Hell/Dunkel
   theme: [
     ['circle', { cx: 12, cy: 12, r: 8 }],

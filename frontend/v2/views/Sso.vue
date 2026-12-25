@@ -27,7 +27,6 @@ async function save() {
 <template>
   <div class="row wrap" style="margin-bottom:16px;gap:12px">
     <div>
-      <h2 style="margin:0;font-size:20px">Single Sign-On (OIDC)</h2>
       <div class="muted small" style="margin-top:2px">Getestet mit Authentik, Keycloak, Microsoft Entra ID und Zitadel.</div>
     </div>
     <button v-if="s" class="btn sm right" :disabled="saving" @click="save"><span v-if="saving" class="spin" style="width:14px;height:14px;border-width:2px"></span><span v-else>Speichern</span></button>

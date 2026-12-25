@@ -3,6 +3,7 @@ import { computed, onMounted, ref } from 'vue'
 import { del, get, post, put } from '../api'
 import { can, customerName, store, toast } from '../store'
 import { dt } from '../../src/utils'
+import Menu from '../components/Menu.vue'
 import Modal from '../components/Modal.vue'
 
 const routes = ref([])
@@ -17,6 +18,9 @@ const loading = ref(true)
 const testing = ref({})
 const testTo = ref('')
 const smtpBusy = ref(false)
+const mailTest = ref(false)
+const showLog = ref(false)
+const logFailed = computed(() => log.value.filter(x => logCls(x.status) === 'crit').length)
 const edit = ref(null)
 const recipientsText = ref('')
 
@@ -110,75 +114,64 @@ const recips = r => Array.isArray(r) ? r.join(', ') : (r || '')
 </script>
 
 <template>
-  <div v-if="loading" class="grid cards"><div v-for="i in 3" :key="i" class="skeleton" style="height:140px"></div></div>
+  <div v-if="loading" class="skeleton" style="height:260px"></div>
 
   <template v-else>
-    <!-- SMTP -->
-    <div v-if="can('admin')" class="card" style="margin-bottom:20px">
-      <div class="row" style="margin-bottom:12px">
-        <h3 style="margin:0;font-size:16px">E-Mail-Versand (SMTP)</h3>
-        <span class="badge right" :class="smtp?.server ? 'ok' : 'warn'">{{ smtp?.server ? 'konfiguriert' : 'nicht eingerichtet' }}</span>
-      </div>
-      <div v-if="smtp?.server" class="list">
-        <div class="list-row" style="padding:7px 2px"><div class="grow dim">Server</div><span class="mono small">{{ smtp.server }}:{{ smtp.port }} ({{ smtp.security }})</span></div>
-        <div class="list-row" style="padding:7px 2px"><div class="grow dim">Absender</div><span class="small">{{ smtp.from_name ? smtp.from_name + ' · ' : '' }}{{ smtp.from_addr || '–' }}</span></div>
-      </div>
-      <div class="row wrap" style="gap:8px;margin-top:12px">
-        <input v-model="testTo" placeholder="test@firma.de" style="flex:1;min-width:200px" />
-        <button class="btn" :disabled="smtpBusy || !smtp?.server" @click="testSmtp">
-          <span v-if="smtpBusy" class="spin" style="width:15px;height:15px;border-width:2px"></span><span v-else>Test-E-Mail senden</span>
-        </button>
-        <router-link to="/integrations/smtp" class="btn ghost">Einrichten →</router-link>
+    <div class="toolbar">
+      <span class="dim">Regeln legen fest, wer bei welchem Alarm benachrichtigt wird.</span>
+      <div v-if="can('admin')" class="right row" style="gap:6px">
+        <Menu>
+          <router-link to="/integrations/smtp">E-Mail-Versand (SMTP)</router-link>
+          <router-link to="/integrations/channels">Kanäle</router-link>
+          <button v-if="smtp?.server" @click="mailTest = true">Test-E-Mail senden</button>
+        </Menu>
+        <button class="btn sm primary" @click="openEdit()">+ Regel</button>
       </div>
     </div>
 
-    <!-- routes -->
-    <div class="row" style="margin:0 2px 12px">
-      <div class="section-title" style="margin:0">Benachrichtigungsregeln</div>
-      <button v-if="can('admin')" class="btn sm right" @click="openEdit()">+ Regel</button>
-    </div>
-    <div v-if="!routes.length" class="empty"><div class="big">✉</div>Keine Regeln
-      <div v-if="can('admin')" style="margin-top:10px"><button class="btn sm" @click="openEdit()">+ Regel anlegen</button></div>
-    </div>
-    <div v-else class="grid cards">
-      <div v-for="r in routes" :key="r.id" class="ecard" :class="{ link: can('admin') }" :style="{ opacity: r.enabled ? 1 : .55 }" @click="can('admin') && openEdit(r)">
-        <div class="head">
-          <div class="avatar">✉</div>
-          <div class="grow" style="min-width:0">
-            <div class="name ellipsis">{{ r.name }}</div>
-            <div class="meta ellipsis">{{ recips(r.recipients) || (r.channel_ids?.length ? r.channel_ids.length + ' Kanal/Kanäle' : 'keine Empfänger') }}</div>
-          </div>
-          <span class="badge" :class="SEV[r.min_severity]?.[0]">{{ SEV[r.min_severity]?.[1] || r.min_severity }}</span>
+    <p v-if="can('admin') && smtp && !smtp.server" class="is-warn" style="margin:0 2px 16px;font-size:14px">
+      Der E-Mail-Versand ist noch nicht eingerichtet. <router-link to="/integrations/smtp" style="text-decoration:underline">Jetzt einrichten</router-link></p>
+
+    <div v-if="!routes.length" class="empty">Noch keine Regeln</div>
+    <div v-else class="rows" style="--cols:minmax(180px, 1.4fr) minmax(130px, 1fr) minmax(130px, 1fr) minmax(150px, auto);--cols-sm:minmax(0, 1fr) auto">
+      <div v-for="r in routes" :key="r.id" class="trow" :class="{ link: can('admin'), off: !r.enabled }" @click="can('admin') && openEdit(r)">
+        <div>
+          <div class="t ellipsis">{{ r.name }}</div>
+          <div class="s ellipsis">{{ [recips(r.recipients), r.channel_ids?.length ? `${r.channel_ids.length} ${r.channel_ids.length === 1 ? 'Kanal' : 'Kanäle'}` : ''].filter(Boolean).join(', ') || 'keine Empfänger' }}</div>
         </div>
-        <div class="list" style="margin-top:2px">
-          <div class="list-row" style="padding:7px 2px"><div class="grow dim">Alarmtypen</div><span class="small right ellipsis">{{ kindText(r) }}</span></div>
-          <div class="list-row" style="padding:7px 2px"><div class="grow dim">Bereich</div><span class="small right ellipsis">{{ scope(r) }}</span></div>
-        </div>
-        <div class="row wrap" style="gap:6px">
-          <span v-if="r.send_resolved" class="badge">auch „behoben“</span>
-          <span v-if="r.repeat_hours" class="badge">Wiederholung {{ r.repeat_hours }} h</span>
-          <span v-if="r.schedule?.enabled" class="badge">Ruhezeiten</span>
-          <span v-if="!r.enabled" class="badge">deaktiviert</span>
-          <button v-if="can('operator')" class="btn sm right" :disabled="testing[r.id]" @click.stop="testRoute(r)">
+        <span class="dim ellipsis opt" :title="kindText(r)">{{ kindText(r) }}</span>
+        <span class="dim ellipsis opt" :title="scope(r)">{{ scope(r) }}</span>
+        <div class="end">
+          <span class="badge">{{ r.enabled ? SEV[r.min_severity]?.[1] || r.min_severity : 'deaktiviert' }}</span>
+          <button v-if="can('operator')" class="btn sm ghost" :disabled="testing[r.id]" @click.stop="testRoute(r)">
             <span v-if="testing[r.id]" class="spin" style="width:14px;height:14px;border-width:2px"></span><span v-else>Test</span>
           </button>
         </div>
       </div>
     </div>
 
+    <Modal v-if="mailTest" title="Test-E-Mail senden" @close="mailTest = false">
+      <label class="field"><span>Empfänger</span><input v-model="testTo" type="email" placeholder="test@firma.de" /></label>
+      <template #foot>
+        <button class="btn ghost" @click="mailTest = false">Schließen</button>
+        <button class="btn primary" :disabled="smtpBusy" @click="testSmtp"><span v-if="smtpBusy" class="spin" style="width:15px;height:15px;border-width:2px"></span><span v-else>Senden</span></button>
+      </template>
+    </Modal>
+
     <!-- log -->
     <template v-if="can('operator') && log.length">
-      <div class="section-title">Versand-Protokoll</div>
-      <div class="card">
-        <div class="list">
-          <div v-for="x in log" :key="x.id" class="list-row">
-            <span class="dot" :class="logCls(x.status)"></span>
-            <div class="grow">
-              <div class="ellipsis">{{ x.subject }}</div>
-              <div class="meta muted ellipsis">{{ x.route || x.channel }} · {{ recips(x.recipients) }}<template v-if="x.error"> · {{ x.error }}</template></div>
-            </div>
-            <span class="muted small nowrap">{{ dt(x.ts) }}</span>
+      <div class="toolbar" style="margin:26px 0 0">
+        <button class="btn sm ghost" :aria-expanded="showLog" @click="showLog = !showLog">{{ showLog ? 'Versand-Protokoll ausblenden' : 'Versand-Protokoll anzeigen' }}</button>
+        <span v-if="logFailed" class="is-crit small">{{ logFailed }} fehlgeschlagen</span>
+      </div>
+      <div v-if="showLog" class="rows" style="--cols:10px minmax(0, 1fr) auto;margin-top:10px">
+        <div v-for="x in log" :key="x.id" class="trow">
+          <span class="dot" :class="logCls(x.status)"></span>
+          <div>
+            <div class="ellipsis">{{ x.subject }}</div>
+            <div class="s ellipsis">{{ x.route || x.channel }} · {{ recips(x.recipients) }}<template v-if="x.error"> · {{ x.error }}</template></div>
           </div>
+          <span class="s nowrap">{{ dt(x.ts) }}</span>
         </div>
       </div>
     </template>

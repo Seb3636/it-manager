@@ -42,6 +42,7 @@ const routes = [
   { path: '/integrations/api', component: () => import('./views/ApiTokens.vue'), meta: { title: 'API & Widgets' } },
   { path: '/integrations/smtp', component: () => import('./views/MailSettings.vue'), meta: { title: 'E-Mail (SMTP)' } },
   { path: '/integrations/channels', component: () => import('./views/Channels.vue'), meta: { title: 'Benachrichtigungskanäle' } },
+  { path: '/settings/general', component: () => import('./views/SettingsGeneral.vue'), meta: { title: 'Adressen und ACME' } },
   { path: '/settings/sso', component: () => import('./views/Sso.vue'), meta: { title: 'Single Sign-On' } },
   { path: '/settings/branding', component: () => import('./views/Branding.vue'), meta: { title: 'Erscheinungsbild' } },
   { path: '/settings/update', component: () => import('./views/Updates.vue'), meta: { title: 'Update' } },
