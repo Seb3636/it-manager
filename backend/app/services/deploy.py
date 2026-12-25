@@ -202,7 +202,11 @@ async def deploy_proxmox(target: DeployTarget, cert: Certificate, mat: dict, opt
         icfg = dev.integration_config or {}
         cfg.update(url=icfg.get("url"), token_id=icfg.get("token_id"), verify_tls=icfg.get("verify_tls", False))
         sec = {"token_secret": decrypt_json(dev.secrets).get("pve_token_secret")}
-        if dev.probe_host_id:  # host behind its agent channel
+        if icfg.get("cluster"):  # any node that answers
+            from . import network
+            api = await network.proxmox_live_api(dev)
+            cfg["url"], cfg["verify_tls"] = api.base.removesuffix("/api2/json"), api.verify
+        elif dev.probe_host_id:  # host behind its agent channel
             from . import probe
             cfg["url"], cfg["verify_tls"] = await probe.rewrite_url(dev.probe_host_id, cfg["url"]), False
         if not nodes:  # all online nodes of the cluster

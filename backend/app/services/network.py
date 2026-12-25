@@ -91,6 +91,52 @@ def offline_delay(d: NetworkDevice) -> int:
     return PING_OFFLINE_DELAY if (d.method or "snmp") == "ping" else DEFAULT_OFFLINE_DELAY
 
 
+# ------------------------------------------------------------------ Proxmox cluster: one entry speaks for all nodes
+CLUSTER_STALE = 900  # seconds without fresh API data before the other entries of the cluster report for themselves again
+
+
+def _is_cluster(d: NetworkDevice) -> bool:
+    return d.integration == "proxmox" and bool((d.integration_config or {}).get("cluster"))
+
+
+def _same_cluster(leader: NetworkDevice, d: NetworkDevice) -> bool:
+    """Is `d` just another entry for the cluster of `leader`?"""
+    def info(x):
+        api = ((x.snapshot or {}).get("proxmox") or {}).get("api") or {}
+        return (api.get("cluster") or {}).get("name"), {n["name"] for n in api.get("nodes", [])}
+    (name1, nodes1), (name2, nodes2) = info(leader), info(d)
+    if name1 and nodes2:  # both known: the cluster itself decides (IPs may repeat between sites)
+        return name1 == name2 and bool(nodes1 & nodes2)
+    cfg = leader.integration_config or {}
+    url = ((d.integration_config or {}).get("url") or "").lower()
+    return bool(url) and url in {(u or "").lower() for u in [cfg.get("url"), *(n.get("url") for n in cfg.get("cluster_nodes") or [])]}
+
+
+def cluster_leader(d: NetworkDevice, db) -> NetworkDevice | None:
+    """Cluster entry that already reports everything `d` would report; None = `d` reports itself.
+    A paused entry or one without fresh data does not count, so no alert gets lost."""
+    if d.integration != "proxmox" or d.id is None:
+        return None
+    now = datetime.now(timezone.utc).timestamp()
+    for x in db.scalars(select(NetworkDevice).where(NetworkDevice.integration == "proxmox", NetworkDevice.id != d.id,
+                                                    NetworkDevice.paused.isnot(True)).order_by(NetworkDevice.id)):
+        if not _is_cluster(x) or x.customer_id != d.customer_id or _is_cluster(d) and x.id > d.id:
+            continue
+        ts = (((x.snapshot or {}).get("proxmox") or {}).get("api") or {}).get("ts") or 0
+        if now - ts <= max(CLUSTER_STALE, 3 * (x.interval or 60)) and _same_cluster(x, d):
+            return x
+    return None
+
+
+def cluster_group(d: NetworkDevice, db) -> list[NetworkDevice]:
+    """All entries of the same cluster, the reporting one first; [d] without cluster mode."""
+    leader = cluster_leader(d, db) or d
+    if not _is_cluster(leader):
+        return [d]
+    others = db.scalars(select(NetworkDevice).where(NetworkDevice.integration == "proxmox", NetworkDevice.id != leader.id)).all()
+    return [leader, *(x for x in others if (cluster_leader(x, db) or x).id == leader.id)]
+
+
 def device_summary(d: NetworkDevice) -> dict:
     s = d.snapshot or {}
     ports = [p for p in s.get("ports", []) if p.get("physical")]
@@ -128,6 +174,12 @@ def device_summary(d: NetworkDevice) -> dict:
           "fritzbox": fritz_summary}.get(d.integration or "")
     if fn:
         summary[d.integration] = fn(d)
+        if d.integration == "proxmox":
+            with session() as db:
+                leader = cluster_leader(d, db)
+            summary["proxmox"]["reported_by"] = {"id": leader.id, "name": leader.name} if leader else None
+            if leader:  # counted once, at the cluster entry
+                summary["proxmox"]["watched_down"] = []
         summary["watched_down"] += len(summary[d.integration].get("watched_down", []))
     return summary
 
@@ -155,6 +207,7 @@ def proxmox_summary(d: NetworkDevice) -> dict:
         "backups_ok": sum(1 for b in api.get("backups", []) if b["ok"]),
         "disks_bad": sum(1 for n in online for dk in n.get("disks", []) if dk.get("health") not in (None, "", "PASSED", "OK", "UNKNOWN")),
         "api_ok": bool(api) and not px.get("api_error"), "api_error": px.get("api_error"),
+        "cluster_mode": _is_cluster(d), "via": px.get("via"), "failed_nodes": px.get("failed_nodes") or [],
     }
 
 
@@ -228,6 +281,43 @@ def proxmox_api(d: NetworkDevice) -> proxmox.Api | None:
         return None
     return proxmox.Api(cfg["url"], cfg.get("token_id", ""), decrypt_json(d.secrets).get("pve_token_secret", ""),
                        bool(cfg.get("verify_tls", False)))
+
+
+def cluster_views(d: NetworkDevice) -> list[NetworkDevice]:
+    """The device itself, then one transient copy per fallback node of the cluster."""
+    from urllib.parse import urlparse
+    from ..models import Host
+    views = [d]
+    for n in ((d.integration_config or {}).get("cluster_nodes") or []) if _is_cluster(d) else []:
+        with session() as db:
+            h = db.get(Host, n["host_id"]) if n.get("host_id") else None
+        if h and (h.transport or "ssh") == "agent":
+            via = h.id  # through the node's own agent: works even if the first node (and its agent) is down
+        elif d.probe_host_id and (d.probe_host_id != d.host_id or not h) and agentlink.is_connected(d.probe_host_id):
+            via = d.probe_host_id
+        else:
+            via = None
+        views.append(NetworkDevice(
+            id=d.id, name=d.name, kind=d.kind, method="ping", address=urlparse(n["url"]).hostname, port=d.port, version=d.version,
+            secrets=d.secrets, integration="proxmox", integration_config={**d.integration_config, "url": n["url"]},
+            probe_host_id=via, host_id=d.host_id, watched_names=d.watched_names, watched_ports=d.watched_ports, tags=d.tags))
+    return views
+
+
+async def proxmox_live_api(d: NetworkDevice) -> proxmox.Api | None:
+    """API access for a write action. Cluster mode: the first node that answers (a read-only request decides)."""
+    if not _is_cluster(d):
+        return proxmox_api(d)
+    last = ((d.snapshot or {}).get("proxmox") or {}).get("via")
+    errors = []
+    for v in sorted(cluster_views(d), key=lambda x: x.integration_config["url"] != last):
+        try:
+            api = proxmox_api(await _probe_view(v) if v.probe_host_id else v)
+            await asyncio.wait_for(api.version(), 8)
+            return api
+        except Exception as e:  # noqa: BLE001
+            errors.append(f"{v.address}: {str(e) or e.__class__.__name__}")
+    raise proxmox.ProxmoxError("Kein Cluster-Node erreichbar – " + " · ".join(errors))
 
 
 def unifi_api(d: NetworkDevice) -> unifi.Api | None:
@@ -471,6 +561,39 @@ async def _collect_unifi(d: NetworkDevice) -> dict:
 
 
 async def _collect(d: NetworkDevice, prev: dict) -> dict:
+    return await (_collect_cluster if _is_cluster(d) else _collect_one)(d, prev)
+
+
+async def _collect_cluster(d: NetworkDevice, prev: dict) -> dict:
+    """Every node knows the whole cluster: ask the first one and move on to the next only when it fails."""
+    views = cluster_views(d)
+    known = (((prev.get("proxmox") or {}).get("api") or {}).get("cluster") or {}).get("name")
+    limit = min(120, 165 / len(views))  # the whole poll has 180 s
+    failed, partial = [], None
+    for v in views:
+        url = v.integration_config["url"]
+        try:
+            snap = await asyncio.wait_for(_collect_one(v, prev), limit)
+            px = snap["proxmox"]
+            if px.get("api_error"):
+                partial = partial or snap
+                raise proxmox.ProxmoxError(px["api_error"])
+            name = (px["api"].get("cluster") or {}).get("name")
+            if v is not d and known and name != known:
+                raise proxmox.ProxmoxError(f"gehört nicht zum Cluster {known}")
+        except Exception as e:  # noqa: BLE001
+            failed.append({"url": url, "error": str(e) or e.__class__.__name__})
+            continue
+        px["via"], px["failed_nodes"] = url, failed
+        return snap
+    error = "Kein Cluster-Node liefert Daten – " + " · ".join(f"{f['url']}: {f['error']}" for f in failed)
+    if not partial:
+        raise OSError(error)
+    partial["proxmox"] = {"api": (prev.get("proxmox") or {}).get("api"), "api_error": error, "failed_nodes": failed}
+    return partial
+
+
+async def _collect_one(d: NetworkDevice, prev: dict) -> dict:
     if (d.method or "snmp") == "unifi":
         return await _collect_unifi(d)
     real = d
@@ -613,6 +736,11 @@ async def poll(device_id: int):
                     snap = {**(d.snapshot or {}), **snap}  # ping only while stopped: keep the last SNMP data visible
                 d.snapshot, d.status, d.last_seen, d.last_error = snap, "online", now, None
                 _store_metrics(d, snap, now, db)
+                if _is_cluster(d):  # stars set at the other entries of the cluster count here too
+                    db.flush()
+                    group = cluster_group(d, db)
+                    if group[0].id == d.id:
+                        d.watched_names = sorted({n for x in group for n in x.watched_names or []})
             else:
                 d.status, d.last_error = "offline", error
                 if (d.method or "snmp") == "ping":

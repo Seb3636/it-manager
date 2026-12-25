@@ -30,6 +30,10 @@ class Api:
         r.raise_for_status()
         return r.json().get("data")
 
+    async def version(self):
+        async with self.client() as c:
+            return await self.get(c, "/version")
+
     async def post(self, path: str, data: dict | None = None):
         async with self.client() as c:
             r = await c.post(path, data=data or {})

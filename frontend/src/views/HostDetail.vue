@@ -13,6 +13,7 @@ import TagInput from '../components/TagInput.vue'
 import Terminal from '../components/Terminal.vue'
 import ConnectedTo from '../components/ConnectedTo.vue'
 import ProxmoxView from '../components/ProxmoxView.vue'
+import PveClusterFields from '../components/PveClusterFields.vue'
 import UnifiView from '../components/UnifiView.vue'
 import DeviceForm from '../components/DeviceForm.vue'
 import RemoteDesktop from '../components/RemoteDesktop.vue'
@@ -294,6 +295,7 @@ async function pollNow() {
 const pve = ref(null) // full device object behind the tab
 const pveForm = ref(null)
 const pveTargets = ref([])
+const pveHosts = ref([]) // choices for the fallback nodes of a cluster
 async function loadPve() {
   const r = await get(`/hosts/${props.id}/proxmox`, { silent: true }).catch(() => null)
   pve.value = r ? await get(`/network/devices/${r.device_id}`) : null
@@ -303,7 +305,9 @@ watch(() => store.netdevs?.[pve.value?.id]?.last_seen, (n, o) => { if (o && n !=
 function openPve() {
   const c = pve.value?.integration_config || {}
   pveForm.value = { pve_url: c.url || `https://${host.value.address}:8006`, pve_token_id: c.token_id || 'monitoring@pve!itm',
-    pve_token_secret: '', pve_verify_tls: !!c.verify_tls, pve_from_target: null, has_secret: !!pve.value }
+    pve_token_secret: '', pve_verify_tls: !!c.verify_tls, pve_from_target: null, has_secret: !!pve.value,
+    pve_cluster: !!c.cluster, pve_nodes: (c.cluster_nodes || []).map(n => ({ ...n })) }
+  get('/hosts', { silent: true }).then(h => (pveHosts.value = h.filter(x => x.id !== host.value.id))).catch(() => {})
   if (can('admin')) get('/network/proxmox-targets', { silent: true }).then(t => (pveTargets.value = t)).catch(() => {})
 }
 async function savePve() {
@@ -998,8 +1002,9 @@ const tabs = computed(() => [
             <input v-model="pveForm.pve_token_secret" type="password" autocomplete="new-password" /></label>
           <label class="check"><input v-model="pveForm.pve_verify_tls" type="checkbox" /> TLS-Zertifikat prüfen</label>
         </template>
+        <PveClusterFields :form="pveForm" :hosts="pveHosts" />
         <p class="hint">In Proxmox: <em>Rechenzentrum → Berechtigungen → API-Token</em>. Lesend genügt die Rolle <strong>PVEAuditor</strong> auf „/“;
-          für VM-Aktionen zusätzlich <strong>VM.PowerMgmt</strong>, für die Update-Liste <strong>Sys.Modify</strong>. Bei einem Cluster genügt ein Node.</p>
+          für VM-Aktionen zusätzlich <strong>VM.PowerMgmt</strong>, für die Update-Liste <strong>Sys.Modify</strong>.</p>
       </form>
       <template #foot><button @click="pveForm = null">Abbrechen</button>
         <button class="primary" :disabled="busy === 'pve'" @click="savePve"><span v-if="busy === 'pve'" class="spin"></span>Speichern</button></template>

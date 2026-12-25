@@ -4,6 +4,7 @@ import { get, post, put } from '../api'
 import { can, toast } from '../store'
 import { DEVICE_ICONS } from '../utils'
 import Modal from './Modal.vue'
+import PveClusterFields from './PveClusterFields.vue'
 import TagInput from './TagInput.vue'
 import CustomerSelect from './CustomerSelect.vue'
 
@@ -38,6 +39,8 @@ const form = ref({
   integration: d?.integration || '', sophos_url: d?.integration_config?.url || '', sophos_user: d?.integration_config?.username || '',
   api_password: '', sophos_verify_tls: !!d?.integration_config?.verify_tls, sophos_from_target: null,
   pve_url: d?.integration === 'proxmox' ? d.integration_config?.url : '', pve_token_id: d?.integration_config?.token_id || '',
+  pve_cluster: d?.integration === 'proxmox' && !!d.integration_config?.cluster,
+  pve_nodes: d?.integration === 'proxmox' ? (d.integration_config?.cluster_nodes || []).map(n => ({ ...n })) : [],
   pve_token_secret: '', pve_verify_tls: d?.integration === 'proxmox' && !!d.integration_config?.verify_tls, pve_from_target: null,
   unifi_url: d?.integration === 'unifi' ? d.integration_config?.url : '', unifi_api_key: '',
   unifi_site: d?.integration_config?.site || '', unifi_verify_tls: d?.integration === 'unifi' && !!d.integration_config?.verify_tls,
@@ -203,6 +206,7 @@ async function save() {
           <label class="field"><span>Token-Secret{{ has('pve_token_secret') ? ' (leer = unverändert)' : '' }}</span><input v-model="form.pve_token_secret" type="password" autocomplete="new-password" /></label>
           <label class="check full"><input v-model="form.pve_verify_tls" type="checkbox" /> TLS-Zertifikat prüfen</label>
         </div>
+        <PveClusterFields :form="form" :hosts="allHosts" />
         <p class="hint">In Proxmox: <em>Rechenzentrum → Berechtigungen → API-Token</em> anlegen (ohne „Privilege Separation“ oder mit eigener Rolle).
           Lesend genügt die Rolle <strong>PVEAuditor</strong> auf „/“; für VM-Aktionen zusätzlich <strong>VM.PowerMgmt</strong>, für die Update-Liste <strong>Sys.Modify</strong>.</p>
       </fieldset>
