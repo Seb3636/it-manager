@@ -227,7 +227,7 @@ async function createStack() {
           <span class="g-name ellipsis">{{ title(s) }}</span>
           <span class="chev">›</span>
         </div>
-        <div class="meta muted ellipsis" style="margin:2px 0 10px">🐳 {{ s.host.name }}</div>
+        <div class="meta muted ellipsis" style="margin:2px 0 10px">{{ s.host.name }}</div>
         <div class="row wrap" style="gap:6px">
           <span class="badge" :class="cStat(s.containers).bad ? 'warn' : cStat(s.containers).run === cStat(s.containers).tot ? 'ok' : ''">
             {{ cStat(s.containers).run }}/{{ cStat(s.containers).tot }} Container
@@ -245,7 +245,7 @@ async function createStack() {
       <button class="btn sm ghost" @click="backToList">‹ Stacks</button>
       <span class="s-ico">{{ isLoose ? '▤' : '⬡' }}</span>
       <strong class="s-name ellipsis">{{ isLoose ? 'Einzelne Container' : stack.project }}</strong>
-      <router-link :to="`/hosts/${host.host_id}`" class="muted small nowrap">🐳 {{ host.name }}</router-link>
+      <router-link :to="`/hosts/${host.host_id}`" class="muted small nowrap">{{ host.name }}</router-link>
       <span v-if="!online(host)" class="badge crit">Host offline</span>
       <div class="grow"></div>
       <div v-if="!isLoose && can('operator') && online(host)" class="row nowrap wrap" style="gap:4px">

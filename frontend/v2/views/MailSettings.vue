@@ -38,7 +38,6 @@ async function test() {
 
 <template>
   <div style="margin-bottom:16px">
-    <h2 style="margin:0;font-size:20px">E-Mail-Versand (SMTP)</h2>
     <div class="muted small" style="margin-top:2px">Zentraler Mailserver für alle Benachrichtigungen.</div>
   </div>
 

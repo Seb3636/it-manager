@@ -183,9 +183,7 @@ function onTab(e) {
 </script>
 
 <template>
-  <div class="row wrap" style="margin-bottom:16px;gap:10px">
-    <h2 style="margin:0;font-size:20px">Dokumente</h2>
-    <div class="grow"></div>
+  <div class="toolbar" style="justify-content:flex-end">
     <template v-if="can('operator')">
       <button class="btn sm ghost" title=".txt oder .md-Datei als neues Dokument übernehmen" @click="fileInput.click()">⤒ Importieren</button>
       <input ref="fileInput" type="file" accept=".txt,.md,.markdown,.log,.conf,.cfg,.ini,.csv,.json,.yaml,.yml,text/*" hidden @change="importFile" />
@@ -265,7 +263,7 @@ function onTab(e) {
             <template v-else>⤓ PDF</template>
           </button>
           <button v-if="can('operator')" class="btn sm primary" @click="startEdit">Bearbeiten</button>
-          <button v-if="can('operator')" class="icon-btn sm" title="Löschen" style="color:var(--crit)" @click="remove">🗑</button>
+          <button v-if="can('operator')" class="icon-btn sm" title="Löschen" style="color:var(--crit)" @click="remove">✕</button>
         </div>
         <div v-if="doc.hosts.length || doc.devices.length" class="row wrap small" style="gap:6px;margin-top:8px">
           <span class="muted">Verknüpft mit:</span>

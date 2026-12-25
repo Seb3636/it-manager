@@ -28,7 +28,7 @@ const initials = u => (u || '?').slice(0, 2).toUpperCase()
 
   <div class="card">
     <div v-if="loading" class="list"><div v-for="i in 8" :key="i" class="skeleton" style="height:44px;margin:5px 0"></div></div>
-    <div v-else-if="!shown.length" class="empty"><div class="big">✎</div>Keine Einträge</div>
+    <div v-else-if="!shown.length" class="empty">Keine Einträge</div>
     <div v-else class="list">
       <div v-for="a in shown" :key="a.id" class="list-row">
         <div class="avatar" style="width:34px;height:34px;font-size:13px;border-radius:10px;background:var(--surface-2);display:grid;place-items:center">{{ initials(a.username) }}</div>

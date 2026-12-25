@@ -131,7 +131,6 @@ const monitorUrl = computed(() => `${baseUrl.value}/dashboard?key=${tokenForYaml
 
 <template>
   <div style="margin-bottom:16px">
-    <h2 style="margin:0;font-size:20px">API &amp; Widgets</h2>
     <div class="muted small" style="margin-top:2px;max-width:80ch">Lesender Zugriff für Dashboards (Homepage customapi, Home Assistant, Grafana …). Tokens erlauben nur das Lesen der Widget-Daten, keine Aktionen.</div>
   </div>
 

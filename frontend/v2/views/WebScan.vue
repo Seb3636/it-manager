@@ -70,7 +70,7 @@ const sevList = ['critical', 'high', 'medium', 'low']
   </div>
 
   <div v-if="loading" class="grid cards"><div v-for="i in 3" :key="i" class="skeleton" style="height:150px"></div></div>
-  <div v-else-if="!targets.length" class="empty"><div class="big">🛡</div>Noch keine überwachten Seiten</div>
+  <div v-else-if="!targets.length" class="empty">Noch keine überwachten Seiten</div>
   <div v-else class="grid cards">
     <div v-for="t in targets" :key="t.id" class="ecard link" :style="{ opacity: t.enabled ? 1 : .55 }" @click="openDetail(t)">
       <div class="head">
@@ -119,7 +119,7 @@ const sevList = ['critical', 'high', 'medium', 'low']
         </div>
       </div>
     </div>
-    <div v-else-if="!result.error" class="empty" style="padding:30px"><div class="big">✓</div>Keine Auffälligkeiten</div>
+    <div v-else-if="!result.error" class="empty" style="padding:30px">Keine Auffälligkeiten</div>
   </Modal>
 
   <!-- editor -->

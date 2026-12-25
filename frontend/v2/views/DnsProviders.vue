@@ -43,14 +43,13 @@ async function remove(p) {
 <template>
   <div class="row wrap" style="margin-bottom:8px;gap:12px">
     <div>
-      <h2 style="margin:0;font-size:20px">DNS-Provider</h2>
       <div class="muted small" style="margin-top:2px;max-width:76ch">Zugangsdaten für die ACME DNS-01-Challenge (über lego, {{ codes.length }} Provider). API-Tokens werden verschlüsselt gespeichert.</div>
     </div>
     <button v-if="can('admin')" class="btn sm right" @click="open()">+ Provider</button>
   </div>
 
   <div v-if="loading" class="grid cards" style="margin-top:14px"><div v-for="i in 2" :key="i" class="skeleton" style="height:70px"></div></div>
-  <div v-else-if="!items.length" class="empty" style="margin-top:20px"><div class="big">⚶</div>Noch keine DNS-Provider</div>
+  <div v-else-if="!items.length" class="empty" style="margin-top:20px">Noch keine DNS-Provider</div>
 
   <div v-else class="card" style="margin-top:14px">
     <div class="list">
@@ -61,7 +60,7 @@ async function remove(p) {
         </div>
         <div v-if="can('admin')" class="row nowrap" style="gap:4px">
           <button class="icon-btn sm" title="Bearbeiten" @click="open(p)">✎</button>
-          <button class="icon-btn sm" title="Löschen" style="color:var(--crit)" @click="remove(p)">🗑</button>
+          <button class="icon-btn sm" title="Löschen" style="color:var(--crit)" @click="remove(p)">✕</button>
         </div>
       </div>
     </div>

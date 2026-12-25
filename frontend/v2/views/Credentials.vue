@@ -34,14 +34,13 @@ function copy(t) { navigator.clipboard?.writeText(t); toast('Kopiert') }
 <template>
   <div class="row wrap" style="margin-bottom:8px;gap:12px">
     <div>
-      <h2 style="margin:0;font-size:20px">SSH-Zugänge</h2>
       <div class="muted small" style="margin-top:2px;max-width:60ch">Verschlüsselt gespeichert, mehreren Hosts zuweisbar. Für Nicht-root wird <code>sudo</code> verwendet (Passwort optional oder NOPASSWD).</div>
     </div>
     <button v-if="can('admin')" class="btn sm right" @click="open()">+ Zugang</button>
   </div>
 
   <div v-if="loading" class="grid cards" style="margin-top:14px"><div v-for="i in 3" :key="i" class="skeleton" style="height:140px"></div></div>
-  <div v-else-if="!items.length" class="empty" style="margin-top:20px"><div class="big">⚿</div>Noch keine Zugänge</div>
+  <div v-else-if="!items.length" class="empty" style="margin-top:20px">Noch keine Zugänge</div>
 
   <div v-else class="grid cards" style="margin-top:14px">
     <div v-for="c in items" :key="c.id" class="ecard">
@@ -53,7 +52,7 @@ function copy(t) { navigator.clipboard?.writeText(t); toast('Kopiert') }
         </div>
         <div v-if="can('admin')" class="row nowrap" style="gap:4px">
           <button class="icon-btn sm" title="Bearbeiten" @click="open(c)">✎</button>
-          <button class="icon-btn sm" title="Löschen" style="color:var(--crit)" @click="remove(c)">🗑</button>
+          <button class="icon-btn sm" title="Löschen" style="color:var(--crit)" @click="remove(c)">✕</button>
         </div>
       </div>
       <div v-if="c.public_key">

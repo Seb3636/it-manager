@@ -3,6 +3,7 @@ import { computed, onMounted, ref } from 'vue'
 import { del, get, post, put } from '../api'
 import { customerName, store, toast } from '../store'
 import { dt } from '../../src/utils'
+import Menu from '../components/Menu.vue'
 import Modal from '../components/Modal.vue'
 
 const users = ref([])
@@ -77,53 +78,32 @@ const stat = computed(() => ({
 </script>
 
 <template>
-  <!-- summary -->
-  <div class="grid tiles" style="margin-bottom:20px">
-    <div class="tile" style="--tint:var(--info)"><div class="tile-top"><div class="ico">◑</div></div>
-      <div class="value">{{ stat.total }}</div><div class="label">Benutzer</div><div class="foot">{{ stat.active }} aktiv</div></div>
-    <div class="tile" style="--tint:var(--info)"><div class="tile-top"><div class="ico">★</div></div>
-      <div class="value">{{ stat.admins }}</div><div class="label">Administratoren</div><div class="foot">voller Zugriff</div></div>
-    <div class="tile" :style="{ '--tint': stat.pending ? 'var(--warn)' : 'var(--ok)' }"><div class="tile-top"><div class="ico">✉</div></div>
-      <div class="value">{{ stat.pending }}</div><div class="label">Einladungen offen</div><div class="foot">{{ stat.pending ? 'warten auf Passwort' : 'keine offen' }}</div></div>
-  </div>
-
-  <div class="row wrap" style="margin-bottom:14px">
-    <div class="section-title" style="margin:0">Benutzerkonten</div>
+  <div class="toolbar">
+    <span class="dim">{{ stat.total }} Benutzer, davon {{ stat.admins }} mit Administratorrechten<template v-if="stat.pending">, {{ stat.pending }} {{ stat.pending === 1 ? 'Einladung' : 'Einladungen' }} offen</template></span>
     <button class="btn sm primary right" @click="open()">+ Benutzer</button>
   </div>
 
-  <div v-if="loading" class="grid cards"><div v-for="i in 4" :key="i" class="skeleton" style="height:150px"></div></div>
-  <div v-else-if="!users.length" class="empty"><div class="big">◑</div>Keine Benutzer</div>
-  <div v-else class="grid cards">
-    <div v-for="u in users" :key="u.id" class="ecard" :style="{ opacity: u.active ? 1 : .55 }">
-      <div class="head">
-        <div class="avatar" :class="roleCls(u.role)">{{ (u.username || '?').slice(0, 2).toUpperCase() }}</div>
-        <div class="grow" style="min-width:0">
-          <div class="name ellipsis">{{ u.username }}</div>
-          <div class="meta ellipsis">{{ u.email || 'keine E-Mail' }}</div>
-        </div>
-        <span class="badge" :class="roleCls(u.role)">{{ ROLES[u.role] || u.role }}</span>
+  <div v-if="loading" class="skeleton" style="height:260px"></div>
+  <div v-else-if="!users.length" class="empty">Keine Benutzer</div>
+  <div v-else class="rows" style="--cols:minmax(180px, 1.3fr) minmax(110px, .6fr) minmax(150px, 1.2fr) minmax(130px, .8fr) auto;--cols-sm:minmax(0, 1fr) auto">
+    <div v-for="u in users" :key="u.id" class="trow link" :class="{ off: !u.active }" @click="open(u)">
+      <div>
+        <div class="t ellipsis">{{ u.username }}</div>
+        <div class="s ellipsis">{{ u.email || 'keine E-Mail' }}</div>
       </div>
-      <div class="list" style="margin-top:2px">
-        <div class="list-row" style="padding:7px 2px"><div class="grow dim">Zugriff</div>
-          <span class="small right ellipsis">{{ scope(u) || 'alle Kunden · voller Zugriff' }}</span></div>
-        <div class="list-row" style="padding:7px 2px"><div class="grow dim">Letzter Login</div>
-          <span class="small right">{{ u.last_login ? dt(u.last_login) : 'noch nie' }}</span></div>
-      </div>
-      <div class="row wrap" style="gap:6px">
-        <span v-if="u.oidc" class="badge">SSO</span>
-        <span v-else class="badge">lokal</span>
-        <span class="badge" :class="u.totp_enabled ? 'ok' : ''">2FA {{ u.totp_enabled ? 'an' : 'aus' }}</span>
-        <span v-if="u.invite_pending" class="badge warn">Einladung offen</span>
+      <span class="dim opt">{{ ROLES[u.role] || u.role }}</span>
+      <span class="dim ellipsis opt" :title="scope(u) || ''">{{ scope(u) || 'alle Kunden' }}</span>
+      <span class="dim opt">{{ u.last_login ? dt(u.last_login) : 'noch nie angemeldet' }}</span>
+      <div class="end" style="flex-wrap:nowrap" @click.stop>
         <span v-if="!u.active" class="badge">deaktiviert</span>
-      </div>
-      <div class="row" style="gap:8px">
-        <button v-if="u.local && u.email && smtpReady && u.active" class="btn sm" :disabled="busy === u.id" @click="sendReset(u)">
-          <span v-if="busy === u.id" class="spin" style="width:14px;height:14px;border-width:2px"></span>
-          <span v-else>✉ {{ u.invite_pending ? 'Einladung' : 'Passwort-Link' }}</span>
-        </button>
-        <button class="btn sm ghost" @click="open(u)">Bearbeiten</button>
-        <button class="btn sm ghost right" title="Löschen" @click="remove(u)">✕</button>
+        <span v-else-if="u.invite_pending" class="badge warn">Einladung offen</span>
+        <span v-else-if="u.oidc" class="badge">SSO</span>
+        <span v-else class="badge">{{ u.totp_enabled ? 'mit 2FA' : 'ohne 2FA' }}</span>
+        <Menu>
+          <button @click="open(u)">Bearbeiten</button>
+          <button v-if="u.local && u.email && smtpReady && u.active" :disabled="busy === u.id" @click="sendReset(u)">{{ u.invite_pending ? 'Einladung senden' : 'Passwort-Link senden' }}</button>
+          <button style="color:var(--crit)" @click="remove(u)">Löschen</button>
+        </Menu>
       </div>
     </div>
   </div>

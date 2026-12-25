@@ -47,8 +47,8 @@ onMounted(async () => {
 </script>
 
 <template>
-  <div class="row" style="margin-bottom:14px"><h2 style="margin:0;font-size:20px">Dokumentation</h2>
-    <span class="muted small right">Schnittstellen · {{ totals.queried }} Werte/Endpunkte · {{ totals.possible }} weitere Möglichkeiten</span></div>
+  <div class="row" style="margin-bottom:14px">
+    <span class="muted small">Schnittstellen · {{ totals.queried }} Werte/Endpunkte · {{ totals.possible }} weitere Möglichkeiten</span></div>
 
   <div class="doc-layout">
     <aside class="doc-toc card">

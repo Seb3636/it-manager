@@ -51,7 +51,6 @@ function toggleModule(m) { const s = new Set(draft.value.hidden_modules); s.has(
 
 <template>
   <div class="row wrap" style="margin-bottom:16px;gap:10px">
-    <h2 style="margin:0;font-size:20px">Erscheinungsbild</h2>
     <span v-if="dirty" class="badge warn">Ungespeichert – Vorschau aktiv</span>
     <div class="right row" style="gap:6px">
       <button class="btn sm ghost" @click="defaults">Standard</button>

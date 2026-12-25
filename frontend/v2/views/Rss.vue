@@ -1,11 +1,13 @@
 <script setup>
 // Globaler RSS-Feed-Bereich (nicht Tenant-gebunden): abonnierte Feeds verwalten + archivierte
 // Einträge durchsuchen. Einträge werden serverseitig dauerhaft gespeichert (Aufbewahrung >½ Jahr).
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { get, post, del, patch } from '../api'
 import { can, toast } from '../store'
 import { ago } from '../../src/utils'
+import Menu from '../components/Menu.vue'
+import Modal from '../components/Modal.vue'
 
 const feeds = ref([])
 const items = ref([])
@@ -18,7 +20,7 @@ const suggestions = ref([])
 const newTerm = ref('')
 const newNotify = ref('all')
 const addingTerm = ref(false)
-const showTerms = ref(false)                                        // Verwaltung zugeklappt, damit viele Begriffe die Einträge nicht verdrängen
+const manage = ref('')                                              // '' | feeds | terms: Verwaltung liegt im Dialog, die Seite zeigt nur Einträge
 const MARKERS = [['', 'Alle'], ['new', 'Neu'], ['update', 'Update']]
 const NOTIFY = { all: 'Alles melden', new: 'Nur [NEU] melden', update: 'Nur [UPDATE] melden', off: 'Nur markieren' }
 const newUrl = ref('')
@@ -126,23 +128,59 @@ async function removeFeed(f) {
 function fmt(d) { if (!d) return ''; const x = new Date(d); return isNaN(x) ? '' : x.toLocaleString('de-DE', { dateStyle: 'medium', timeStyle: 'short' }) }
 
 onMounted(() => { loadFeeds(); loadKeywords(); loadItems(true) })
+const brokenFeeds = computed(() => feeds.value.filter(f => f.enabled && f.last_status && !f.last_status.startsWith('ok')))
 </script>
 
 <template>
-  <div class="row wrap" style="gap:14px;margin-bottom:18px;align-items:flex-end">
-    <div>
-      <h2 style="margin:0;font-size:22px;letter-spacing:-.01em">RSS-Feeds</h2>
-      <div class="muted" style="font-size:13.5px">Zentrale Feed-Sammlung (alle Kunden) · Einträge dauerhaft archiviert</div>
+  <div class="toolbar itemfilter">
+    <div class="search"><input v-model="q" placeholder="Einträge durchsuchen …" @input="onSearch" /></div>
+    <div class="pill-picker">
+      <button v-for="[v, l] in MARKERS" :key="v" :class="{ active: marker === v }" @click="marker = v; loadItems(true)">{{ l }}</button>
+    </div>
+    <select v-model="hitFilter" class="fsel" aria-label="Schlüsselbegriff" @change="loadItems(true)">
+      <option value="">Alle Einträge</option>
+      <option value="hits">Nur Treffer</option>
+      <option v-for="k in keywords" :key="k.id" :value="k.id">Begriff: {{ k.term }}</option>
+    </select>
+    <select v-model="feedFilter" class="fsel" aria-label="Feed" @change="loadItems(true)">
+      <option value="">Alle Feeds</option>
+      <option v-for="f in feeds" :key="f.id" :value="f.id">{{ f.title }}</option>
+    </select>
+    <Menu class="right" label="Verwalten">
+      <button @click="manage = 'feeds'">Feeds ({{ feeds.length }})</button>
+      <button @click="manage = 'terms'">Schlüsselbegriffe ({{ keywords.length }})</button>
+    </Menu>
+  </div>
+
+  <div v-if="unread.all" class="row" style="margin:0 2px 10px;font-size:14px"><span class="dim">{{ unread.all }} ungelesen</span>
+    <button class="btn sm ghost" @click="markAll">Alles gelesen</button></div>
+  <p v-if="brokenFeeds.length" class="is-warn small" style="margin:0 2px 10px">{{ brokenFeeds.length === 1 ? `Der Feed „${brokenFeeds[0].title}“ lässt` : `${brokenFeeds.length} Feeds lassen` }} sich gerade nicht abrufen.</p>
+
+  <div class="card">
+    <div v-if="!items.length && !loading" class="muted small" style="padding:20px 0">Keine Einträge.</div>
+    <div class="items">
+      <article v-for="it in items" :key="it.id" class="item">
+        <div class="row" style="gap:8px;align-items:baseline">
+          <span v-if="!it.read" class="unread" role="img" aria-label="Ungelesen" title="Ungelesen"></span>
+          <a :href="it.link" target="_blank" rel="noopener" class="item-title" @click="markRead(it)" @auxclick="markRead(it)">{{ it.title || '(ohne Titel)' }}</a>
+        </div>
+        <div class="row wrap item-meta muted small" style="gap:8px">
+          <span class="badge">{{ it.feed }}</span>
+          <span v-if="it.published">{{ fmt(it.published) }}</span>
+          <span v-if="it.author">· {{ it.author }}</span>
+          <span v-if="it.keywords.length" class="hit" :title="it.keywords.join(', ')">{{ it.keywords.slice(0, 2).join(', ') }}{{ it.keywords.length > 2 ? ` +${it.keywords.length - 2}` : '' }}</span>
+          <span v-for="c in it.categories.slice(0, 4)" :key="c" class="tag">{{ c }}</span>
+        </div>
+        <p v-if="it.summary" class="item-sum">{{ it.summary }}</p>
+      </article>
+    </div>
+
+    <div v-if="hasMore" class="row" style="justify-content:center;margin-top:12px">
+      <button class="btn sm ghost" :disabled="loading" @click="more">Mehr laden</button>
     </div>
   </div>
 
-  <!-- Feeds verwalten -->
-  <div class="card" style="margin-bottom:18px">
-    <div class="row wrap" style="justify-content:space-between;align-items:center;margin-bottom:10px">
-      <strong>Abonnierte Feeds</strong>
-      <span class="muted small">{{ feeds.length }} Feed(s)</span>
-    </div>
-
+  <Modal v-if="manage === 'feeds'" title="Feeds" size="wide" @close="manage = ''">
     <div v-if="can('operator')" class="row wrap addrow" style="gap:8px;margin-bottom:12px">
       <input v-model="newUrl" class="search url-in" placeholder="Feed-URL (https://…/rss)" @keyup.enter="addFeed" />
       <input v-model="newTitle" class="search title-in" placeholder="Titel (optional)" @keyup.enter="addFeed" />
@@ -177,16 +215,8 @@ onMounted(() => { loadFeeds(); loadKeywords(); loadItems(true) })
         </tr>
       </tbody>
     </table>
-  </div>
-
-  <!-- Schlüsselbegriffe -->
-  <div class="card" style="margin-bottom:18px">
-    <div class="row">
-      <strong>Schlüsselbegriffe</strong>
-      <span class="muted small">{{ keywords.length || 'keine' }}</span>
-      <button class="btn sm ghost right" :aria-expanded="showTerms" @click="showTerms = !showTerms">{{ showTerms ? 'Zuklappen' : can('operator') ? 'Verwalten' : 'Anzeigen' }}</button>
-    </div>
-    <template v-if="showTerms">
+  </Modal>
+  <Modal v-if="manage === 'terms'" title="Schlüsselbegriffe" size="wide" @close="manage = ''">
     <div class="muted small" style="margin:4px 0 12px">
       Neue Einträge mit einem dieser Begriffe in Titel, Text oder Kategorie werden markiert und gemeldet. Mehrere Wörter müssen alle
       vorkommen; ein * am Ende findet auch längere Wörter (Forti* findet FortiGate). Wer die Meldung bekommt, steht unter
@@ -208,7 +238,7 @@ onMounted(() => { loadFeeds(); loadKeywords(); loadItems(true) })
     <div v-if="!keywords.length" class="muted small">Noch keine Begriffe.</div>
     <div v-else class="kws">
     <div v-for="k in keywords" :key="k.id" class="row kw">
-      <a href="#" class="kw-term" title="Treffer anzeigen" @click.prevent="hitFilter = k.id; loadItems(true)">{{ k.term }}</a>
+      <a href="#" class="kw-term" title="Treffer anzeigen" @click.prevent="hitFilter = k.id; manage = ''; loadItems(true)">{{ k.term }}</a>
       <span class="badge">{{ k.hits }}</span>
       <select v-if="can('operator')" class="kw-notify" :value="k.notify" :aria-label="`Meldeart für ${k.term}`" @change="setNotify(k, $event.target.value)">
         <option v-for="(l, v) in NOTIFY" :key="v" :value="v">{{ l }}</option>
@@ -217,53 +247,7 @@ onMounted(() => { loadFeeds(); loadKeywords(); loadItems(true) })
       <button v-if="can('operator')" class="icon-btn sm" title="Löschen" style="color:var(--crit)" @click="removeKeyword(k)">✕</button>
     </div>
     </div>
-    </template>
-  </div>
-
-  <!-- Einträge -->
-  <div class="card">
-    <div class="row wrap itemfilter" style="gap:8px;align-items:center;margin-bottom:12px">
-      <strong>Einträge</strong>
-      <span class="muted small">{{ unread.all ? `${unread.all} ungelesen` : '' }}</span>
-      <button v-if="unread.all" class="btn sm ghost" @click="markAll">Alles gelesen</button>
-      <span style="margin-right:auto"></span>
-      <div class="pill-picker">
-        <button v-for="[v, l] in MARKERS" :key="v" :class="{ active: marker === v }" @click="marker = v; loadItems(true)">{{ l }}</button>
-      </div>
-      <select v-model="hitFilter" class="fsel" aria-label="Schlüsselbegriff" @change="loadItems(true)">
-        <option value="">Mit und ohne Treffer</option>
-        <option value="hits">Nur Treffer</option>
-        <option v-for="k in keywords" :key="k.id" :value="k.id">Begriff: {{ k.term }}</option>
-      </select>
-      <select v-model="feedFilter" class="fsel" @change="loadItems(true)">
-        <option value="">Alle Feeds</option>
-        <option v-for="f in feeds" :key="f.id" :value="f.id">{{ f.title }}</option>
-      </select>
-      <input v-model="q" class="search qsearch" placeholder="Einträge durchsuchen …" @input="onSearch" />
-    </div>
-
-    <div v-if="!items.length && !loading" class="muted small" style="padding:20px 0">Keine Einträge.</div>
-    <div class="items">
-      <article v-for="it in items" :key="it.id" class="item">
-        <div class="row wrap" style="gap:8px;align-items:baseline">
-          <span v-if="!it.read" class="unread" role="img" aria-label="Ungelesen" title="Ungelesen"></span>
-          <a :href="it.link" target="_blank" rel="noopener" class="item-title" @click="markRead(it)" @auxclick="markRead(it)">{{ it.title || '(ohne Titel)' }}</a>
-        </div>
-        <div class="row wrap item-meta muted small" style="gap:8px">
-          <span class="badge">{{ it.feed }}</span>
-          <span v-if="it.published">{{ fmt(it.published) }}</span>
-          <span v-if="it.author">· {{ it.author }}</span>
-          <span v-if="it.keywords.length" class="hit" :title="it.keywords.join(', ')">{{ it.keywords.slice(0, 2).join(', ') }}{{ it.keywords.length > 2 ? ` +${it.keywords.length - 2}` : '' }}</span>
-          <span v-for="c in it.categories.slice(0, 4)" :key="c" class="tag">{{ c }}</span>
-        </div>
-        <p v-if="it.summary" class="item-sum">{{ it.summary }}</p>
-      </article>
-    </div>
-
-    <div v-if="hasMore" class="row" style="justify-content:center;margin-top:12px">
-      <button class="btn sm ghost" :disabled="loading" @click="more">Mehr laden</button>
-    </div>
-  </div>
+  </Modal>
 </template>
 
 <style scoped>
@@ -295,7 +279,7 @@ onMounted(() => { loadFeeds(); loadKeywords(); loadItems(true) })
 .items { display: flex; flex-direction: column; }
 .item { padding: 12px 0; border-top: 1px solid var(--border); }
 .item:first-child { border-top: 0; }
-.item-title { font-size: 15px; font-weight: 600; color: var(--text); text-decoration: none; }
+.item-title { min-width: 0; font-size: 15px; font-weight: 600; color: var(--text); text-decoration: none; }
 .item-title:hover { color: var(--accent); text-decoration: underline; }
 .item-meta { margin: 4px 0; }
 /* langer Feed-Name darf die Zeile nicht sprengen → kürzen */

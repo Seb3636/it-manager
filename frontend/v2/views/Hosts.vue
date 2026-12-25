@@ -1,9 +1,10 @@
 <script setup>
 import { computed, onMounted, onUnmounted, ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { get, post } from '../api'
-import { can, on, store, toast } from '../store'
+import { can, customerName, on, store, toast } from '../store'
 import { ago, duration, level } from '../../src/utils'
+import Menu from '../components/Menu.vue'
 import Modal from '../components/Modal.vue'
 
 const router = useRouter()
@@ -11,7 +12,7 @@ const hosts = ref([])
 const credentials = ref([])
 const loading = ref(true)
 const q = ref('')
-const filter = ref('all')
+const filter = ref(useRoute().query.filter === 'updates' ? 'updates' : 'all')
 const selected = ref(new Set())
 const showAdd = ref(false)
 const showCmd = ref(false)
@@ -40,16 +41,26 @@ const counts = computed(() => ({
   all: hosts.value.length,
   online: hosts.value.filter(h => h.status === 'online').length,
   offline: hosts.value.filter(h => h.status === 'offline').length,
+  updates: hosts.value.filter(h => h.updates || h.reboot_required).length,
 }))
 const shown = computed(() => hosts.value.filter(h => {
   if (filter.value === 'online' && h.status !== 'online') return false
   if (filter.value === 'offline' && h.status !== 'offline') return false
+  if (filter.value === 'updates' && !h.updates && !h.reboot_required) return false
   const t = q.value.trim().toLowerCase()
   return !t || `${h.name} ${h.subtitle || ''} ${h.address || ''} ${(h.tags || []).join(' ')}`.toLowerCase().includes(t)
 }))
 
-const PLAT = { windows: '🪟', linux: '🐧', darwin: '', proxmox: '▦' }
-const platIcon = h => h.proxmox ? '▦' : (PLAT[h.platform] || '▤')
+const OS = { windows: 'Windows', linux: 'Linux', darwin: 'macOS' }
+const groups = computed(() => [['server', 'Server'], ['client', 'Clients']]
+  .map(([k, label]) => ({ k, label, rows: shown.value.filter(h => (h.kind === 'client' ? 'client' : 'server') === k) }))
+  .filter(g => g.rows.length))
+const multiCustomer = computed(() => store.customers.length > 1 && !store.customer)
+const cols = computed(() => [can('operator') && '16px', '10px', 'minmax(180px, 1.6fr)', multiCustomer.value && 'minmax(110px, 1fr)', 'repeat(3, 84px)', 'minmax(150px, 1.1fr)'].filter(Boolean).join(' '))
+const colsSm = computed(() => (can('operator') ? '16px ' : '') + '10px minmax(0, 1fr) auto')
+const sub = h => h.subtitle || h.os || (h.proxmox ? 'Proxmox' : OS[h.platform]) || h.address
+const info = h => [h.os, h.address, h.uptime ? `läuft seit ${duration(h.uptime)}` : ''].filter(Boolean).join(' · ')
+const METERS = [['cpu', 'CPU'], ['mem', 'RAM'], ['disk', 'Platte']]
 
 // ---- selection + bulk (operator) ----
 function toggleSel(id) { const s = new Set(selected.value); s.has(id) ? s.delete(id) : s.add(id); selected.value = s }
@@ -86,23 +97,25 @@ function addTag(e) { const v = e.target.value.trim(); if (v && !form.value.tags.
 </script>
 
 <template>
-  <div class="row wrap" style="margin-bottom:18px;gap:10px">
+  <div class="toolbar">
+    <div class="search"><input v-model="q" placeholder="Hosts durchsuchen …" /></div>
     <div class="pill-picker">
       <button :class="{ active: filter === 'all' }" @click="filter = 'all'">Alle {{ counts.all }}</button>
-      <button :class="{ active: filter === 'online' }" @click="filter = 'online'">Online {{ counts.online }}</button>
       <button :class="{ active: filter === 'offline' }" @click="filter = 'offline'">Offline {{ counts.offline }}</button>
+      <button :class="{ active: filter === 'updates' }" @click="filter = 'updates'">Updates {{ counts.updates }}</button>
     </div>
-    <div class="search"><input v-model="q" placeholder="Hosts durchsuchen …" /></div>
-    <div class="right row wrap" style="gap:6px">
-      <router-link v-if="can('admin')" to="/hosts/enroll" class="btn sm ghost">⇣ Agent-Registrierung</router-link>
-      <router-link v-if="can('admin')" to="/discovery" class="btn sm ghost">⌕ Netzwerk scannen</router-link>
-      <button v-if="can('admin')" class="btn sm" @click="openAdd">+ Host</button>
+    <div v-if="can('admin')" class="right row" style="gap:6px">
+      <Menu>
+        <router-link to="/hosts/enroll">Agent-Registrierung</router-link>
+        <router-link to="/discovery">Netzwerk scannen</router-link>
+      </Menu>
+      <button class="btn sm primary" @click="openAdd">+ Host</button>
     </div>
   </div>
 
   <div v-if="selected.size && can('operator')" class="card row wrap" style="margin-bottom:14px;gap:8px;align-items:center">
     <strong>{{ selected.size }} gewählt</strong>
-    <button class="btn sm ghost" @click="showCmd = true">❯_ Befehl</button>
+    <button class="btn sm ghost" @click="showCmd = true">Befehl</button>
     <button class="btn sm ghost" @click="bulk('refresh')">apt update</button>
     <button class="btn sm ghost" @click="bulk('upgrade')">Updates</button>
     <button class="btn sm ghost" @click="bulk('security')">Security-Updates</button>
@@ -110,47 +123,40 @@ function addTag(e) { const v = e.target.value.trim(); if (v && !form.value.tags.
     <button class="btn sm ghost right" @click="clearSel">Auswahl aufheben</button>
   </div>
 
-  <div v-if="loading" class="grid cards"><div v-for="i in 6" :key="i" class="skeleton" style="height:200px"></div></div>
-  <div v-else-if="!shown.length" class="empty"><div class="big">▤</div>Keine Hosts gefunden</div>
+  <div v-if="loading" class="skeleton" style="height:320px"></div>
+  <div v-else-if="!shown.length" class="empty">Keine Hosts gefunden</div>
 
-  <div v-else class="grid cards">
-    <div v-for="h in shown" :key="h.id" class="ecard link" :class="{ sel: selected.has(h.id) }" @click="router.push(`/hosts/${h.id}`)">
-      <div class="head">
-        <label v-if="can('operator')" class="selbox" @click.stop><input type="checkbox" :checked="selected.has(h.id)" @change="toggleSel(h.id)" /></label>
-        <div class="avatar">{{ platIcon(h) }}</div>
-        <div class="grow" style="min-width:0">
-          <div class="name ellipsis">{{ h.name }}</div>
-          <div class="meta ellipsis">{{ h.subtitle || h.os || h.address }}</div>
+  <template v-for="g in groups" v-else :key="g.k">
+    <h2 class="rows-title">{{ g.label }} <span class="muted">{{ g.rows.length }}</span></h2>
+    <div class="rows" :style="{ '--cols': cols, '--cols-sm': colsSm }">
+      <div class="trow thead"><span v-if="can('operator')"></span><span></span><span>Name</span><span v-if="multiCustomer">Kunde</span><span>CPU</span><span>RAM</span><span>Platte</span><span></span></div>
+      <div v-for="h in g.rows" :key="h.id" class="trow link" :class="{ sel: selected.has(h.id) }" :title="info(h)" @click="router.push(`/hosts/${h.id}`)">
+        <label v-if="can('operator')" class="selbox" @click.stop><input type="checkbox" :checked="selected.has(h.id)" :aria-label="`${h.name} auswählen`" @change="toggleSel(h.id)" /></label>
+        <span class="dot" role="img" :aria-label="h.status === 'online' ? 'Online' : h.status === 'offline' ? 'Offline' : 'Unbekannt'"
+          :class="h.status === 'online' ? 'ok' : h.status === 'offline' && h.alert_offline !== false ? 'crit' : ''"></span>
+        <div>
+          <router-link :to="`/hosts/${h.id}`" class="t ellipsis" style="display:block" @click.stop>{{ h.name }}</router-link>
+          <div class="s ellipsis">{{ sub(h) }}</div>
         </div>
-        <span class="badge" :class="h.status === 'online' ? 'ok' : h.status === 'offline' ? 'crit' : ''">
-          <span class="dot" :class="h.status === 'online' ? 'ok' : h.status === 'offline' ? 'crit' : ''"></span>
-          {{ h.status === 'online' ? 'Online' : h.status === 'offline' ? 'Offline' : 'Unbekannt' }}
-        </span>
-      </div>
-
-      <div v-if="h.status === 'online' && (h.cpu != null || h.mem != null || h.disk != null)" class="metrics">
-        <div v-if="h.cpu != null" class="metric-row">
-          <span>CPU</span><div class="meter" :class="level(h.cpu)"><span :style="{ width: Math.min(100, h.cpu) + '%' }"></span></div><b>{{ Math.round(h.cpu) }}%</b>
+        <span v-if="multiCustomer" class="dim ellipsis opt">{{ customerName(h.customer_id) || '' }}</span>
+        <template v-if="h.status === 'online'">
+          <div v-for="[k] in METERS" :key="k" class="m opt">
+            <template v-if="h[k] != null">
+              <span class="num" :class="level(h[k]) && `is-${level(h[k])}`">{{ Math.round(h[k]) }} %</span>
+              <div class="meter" :class="level(h[k])"><span :style="{ width: Math.min(100, h[k]) + '%' }"></span></div>
+            </template>
+          </div>
+        </template>
+        <span v-else class="s opt ellipsis" style="grid-column:span 3" :title="h.last_error || ''">{{ h.last_seen ? `zuletzt ${ago(h.last_seen)}` : 'noch nie gesehen' }}</span>
+        <div class="end">
+          <span v-if="h.status === 'offline'" class="badge" :class="{ crit: h.alert_offline !== false }">Offline</span>
+          <span v-if="h.failed_units" class="badge crit">{{ h.failed_units }} {{ h.failed_units === 1 ? 'Dienst' : 'Dienste' }} gestört</span>
+          <span v-if="h.reboot_required" class="badge warn">Neustart nötig</span>
+          <span v-if="h.updates" class="badge">{{ h.updates }} {{ h.updates === 1 ? 'Update' : 'Updates' }}</span>
         </div>
-        <div v-if="h.mem != null" class="metric-row">
-          <span>RAM</span><div class="meter" :class="level(h.mem)"><span :style="{ width: Math.min(100, h.mem) + '%' }"></span></div><b>{{ Math.round(h.mem) }}%</b>
-        </div>
-        <div v-if="h.disk != null" class="metric-row">
-          <span>Disk</span><div class="meter" :class="level(h.disk)"><span :style="{ width: Math.min(100, h.disk) + '%' }"></span></div><b>{{ Math.round(h.disk) }}%</b>
-        </div>
-      </div>
-      <div v-else-if="h.status === 'offline'" class="meta muted">Zuletzt gesehen {{ ago(h.last_seen) }}<template v-if="h.last_error"> · {{ h.last_error }}</template></div>
-
-      <div class="row wrap" style="gap:6px;margin-top:auto">
-        <span class="badge" :title="h.kind === 'client' ? 'Client / Arbeitsplatz' : 'Server'">{{ h.kind === 'client' ? '🖥 Client' : '▤ Server' }}</span>
-        <span v-if="h.uptime" class="badge">⏱ {{ duration(h.uptime) }}</span>
-        <span v-if="h.containers_total" class="badge">◱ {{ h.containers_running }}/{{ h.containers_total }}</span>
-        <span v-if="h.updates" class="badge warn">⟳ {{ h.updates }} Updates</span>
-        <span v-if="h.reboot_required" class="badge warn">Neustart nötig</span>
-        <span v-if="h.failed_units" class="badge crit">{{ h.failed_units }} Dienste</span>
       </div>
     </div>
-  </div>
+  </template>
 
   <Modal v-if="showAdd" title="Host hinzufügen" size="wide" @close="showAdd = false">
     <div class="fg2">
@@ -195,7 +201,13 @@ New-NetFirewallRule -Name sshd -DisplayName 'OpenSSH Server' -Protocol TCP -Loca
 <style scoped>
 .fg2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 @media (max-width: 560px) { .fg2 { grid-template-columns: 1fr; } }
-.ecard.sel { outline: 2px solid var(--accent); }
+.rows { margin-bottom: 26px; }
+.trow.sel { background: color-mix(in srgb, var(--accent) 12%, transparent); }
+.m .num { font-size: 13px; }
+.m .meter { height: 4px; margin-top: 4px; }
+.m .meter > span { background: var(--text-dim); }
+.m .meter.warn > span { background: var(--warn); }
+.m .meter.crit > span { background: var(--crit); }
 .selbox { display: grid; place-items: center; }
 .selbox input { width: auto; }
 </style>

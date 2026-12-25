@@ -34,14 +34,13 @@ async function remove(c) {
 <template>
   <div class="row wrap" style="margin-bottom:8px;gap:12px">
     <div>
-      <h2 style="margin:0;font-size:20px">SNMP-Zugänge</h2>
       <div class="muted small" style="margin-top:2px;max-width:66ch">Wiederverwendbare Zugangsdaten – z. B. eine Community für alle Switches eines Standorts. Änderungen wirken sofort auf zugeordnete Geräte. Alles verschlüsselt gespeichert.</div>
     </div>
     <button v-if="can('admin')" class="btn sm right" @click="open()">+ Zugang</button>
   </div>
 
   <div v-if="loading" class="grid cards" style="margin-top:14px"><div v-for="i in 3" :key="i" class="skeleton" style="height:110px"></div></div>
-  <div v-else-if="!items.length" class="empty" style="margin-top:20px"><div class="big">⇄</div>Noch keine Profile – Geräte können ihre Zugangsdaten auch einzeln speichern.</div>
+  <div v-else-if="!items.length" class="empty" style="margin-top:20px">Noch keine Profile – Geräte können ihre Zugangsdaten auch einzeln speichern.</div>
 
   <div v-else class="card" style="margin-top:14px">
     <div class="list">
@@ -53,7 +52,7 @@ async function remove(c) {
         </div>
         <div v-if="can('admin')" class="row nowrap" style="gap:4px">
           <button class="icon-btn sm" title="Bearbeiten" @click="open(c)">✎</button>
-          <button class="icon-btn sm" title="Löschen" style="color:var(--crit)" @click="remove(c)">🗑</button>
+          <button class="icon-btn sm" title="Löschen" style="color:var(--crit)" @click="remove(c)">✕</button>
         </div>
       </div>
     </div>

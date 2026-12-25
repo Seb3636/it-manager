@@ -55,30 +55,29 @@ async function remove() {
 </script>
 
 <template>
-  <div class="row wrap" style="margin-bottom:18px">
+  <div class="toolbar">
     <div class="search"><input v-model="q" placeholder="Kunden durchsuchen …" /></div>
-    <button v-if="can('admin')" class="btn sm right" @click="newCustomer">+ Neuer Kunde</button>
+    <button v-if="can('admin')" class="btn sm primary right" @click="newCustomer">+ Kunde</button>
   </div>
 
-  <div v-if="loading" class="grid cards"><div v-for="i in 4" :key="i" class="skeleton" style="height:170px"></div></div>
-  <div v-else-if="!shown.length" class="empty"><div class="big">◫</div>Keine Kunden</div>
+  <div v-if="loading" class="skeleton" style="height:260px"></div>
+  <div v-else-if="!shown.length" class="empty">Keine Kunden</div>
 
-  <div v-else class="grid cards">
-    <div v-for="c in shown" :key="c.id ?? c.name" class="ecard link" :style="{ '--tint': c.color || 'var(--accent)' }" @click="pick(c)">
-      <div class="head">
-        <div class="avatar" :style="{ background: c.color ? `color-mix(in srgb, ${c.color} 22%, transparent)` : '', color: c.color || '' }">{{ initials(c) }}</div>
-        <div class="grow" style="min-width:0">
-          <div class="name ellipsis">{{ c.name }}</div>
-          <div class="meta ellipsis">{{ c.own ? 'Eigene Umgebung' : c.unassigned ? 'nicht zugeordnet' : (c.short || 'Kunde') }}</div>
-        </div>
-        <button v-if="can('admin') && typeof c.id === 'number' && !c.unassigned" class="icon-btn sm" title="Bearbeiten" @click.stop="editCustomer(c)">✎</button>
-        <span v-if="c.counts?.alerts" class="badge crit">{{ c.counts.alerts }} Alarm{{ c.counts.alerts > 1 ? 'e' : '' }}</span>
+  <div v-else class="rows" style="--cols:34px minmax(180px, 1.6fr) repeat(4, minmax(70px, .5fr)) minmax(150px, .9fr);--cols-sm:34px minmax(0, 1fr) auto">
+    <div class="trow thead"><span></span><span>Name</span><span>Hosts</span><span>Netzwerk</span><span>Zertifikate</span><span>Dokumente</span><span></span></div>
+    <div v-for="c in shown" :key="c.id ?? c.name" class="trow link" title="Cockpit auf diesen Kunden filtern" @click="pick(c)">
+      <span class="ini" :style="c.color ? { background: `color-mix(in srgb, ${c.color} 22%, transparent)`, color: `color-mix(in srgb, ${c.color} 75%, var(--text))` } : {}">{{ initials(c) }}</span>
+      <div>
+        <div class="t ellipsis">{{ c.name }}</div>
+        <div v-if="c.own || c.unassigned" class="s">{{ c.own ? 'Eigene Umgebung' : 'nicht zugeordnet' }}</div>
       </div>
-      <div class="row wrap" style="gap:6px;margin-top:auto">
-        <span class="badge" :class="c.counts?.hosts_offline ? 'warn' : ''">▤ {{ c.counts?.hosts || 0 }} Hosts<template v-if="c.counts?.hosts_offline"> · {{ c.counts.hosts_offline }} offline</template></span>
-        <span class="badge" :class="c.counts?.devices_offline ? 'warn' : ''">⇄ {{ c.counts?.devices || 0 }}</span>
-        <span class="badge">⛨ {{ c.counts?.certs || 0 }}</span>
-        <span v-if="c.counts?.docs" class="badge">▦ {{ c.counts.docs }}</span>
+      <span class="num opt dim">{{ c.counts?.hosts || 0 }}</span>
+      <span class="num opt dim">{{ c.counts?.devices || 0 }}</span>
+      <span class="num opt dim">{{ c.counts?.certs || 0 }}</span>
+      <span class="num opt dim">{{ c.counts?.docs || 0 }}</span>
+      <div class="end">
+        <span v-if="c.counts?.alerts" class="badge crit">{{ c.counts.alerts }} {{ c.counts.alerts === 1 ? 'Alarm' : 'Alarme' }}</span>
+        <button v-if="can('admin') && typeof c.id === 'number' && !c.unassigned" class="btn sm ghost" @click.stop="editCustomer(c)">Bearbeiten</button>
       </div>
     </div>
   </div>
@@ -107,3 +106,7 @@ async function remove() {
     </template>
   </Modal>
 </template>
+
+<style scoped>
+.ini { width: 34px; height: 34px; border-radius: 10px; display: grid; place-items: center; font-size: 12px; font-weight: 700; background: var(--surface-2); }
+</style>

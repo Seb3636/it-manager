@@ -48,6 +48,10 @@ tools/decrypt_backup.py Notfall-Entschlüsselung von Backups ohne IT-Manager
   Login-Cookie. v2 ist der Fokus für neue Features; klassisch wird mitgepflegt (Alarm-Regeln etc.).
 - Interne Navigation nutzt router-links/`router.push` (relativ zur Base). **Harte** Querlinks v2→klassisch
   müssen `/classic/...` sein; v2-eigene Popups (Terminal/Bildschirm) laufen unter `/terminal/:id` bzw. `/screen/:id`.
+- **Aufbau von v2:** Die Seitenleiste hat wenige Bereiche, die Seiten eines Bereichs sind Reiter. Beides steht in `frontend/v2/nav.js`;
+  neue Seiten dort als Reiter eintragen, nicht als eigenen Punkt in der Leiste. Einstellungen kommen als Zeile in `Settings.vue` (`ITEMS`).
+  Listen sind einzeilig (`.rows`/`.trow` in `app.css`), Farbe nur bei Problemen, Nebenaktionen in `components/Menu.vue`. Keine Emojis.
+  Die Detailseiten von Hosts und Geräten bleiben auf Hansens Wunsch, wie sie sind (dort schmale Leiste, damit die Breite gleich bleibt).
 - **Monitoring-Screen `/dashboard`** (v2, `MonitorScreen.vue`): reiner Statusschirm für Wanddisplays, ohne
   App-Chrome (`meta.bare`), auto-scrollend. Zugang per angemeldeter Sitzung ODER per API-Token als Kiosk
   (`/dashboard?key=itm_…`, `meta.kiosk`): Key wird lokal gespeichert + aus der URL entfernt, Daten über

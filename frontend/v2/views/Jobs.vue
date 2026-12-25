@@ -4,6 +4,7 @@ import { useRoute } from 'vue-router'
 import { del, get, post, put } from '../api'
 import { can, on, toast } from '../store'
 import { ago, dt } from '../../src/utils'
+import Menu from '../components/Menu.vue'
 import Modal from '../components/Modal.vue'
 
 const route = useRoute()
@@ -30,9 +31,17 @@ onUnmounted(() => off && off())
 
 const scriptName = id => scripts.value.find(s => s.id === id)?.name || '–'
 const STATUS = { success: ['ok', 'Erfolgreich'], failed: ['crit', 'Fehlgeschlagen'], partial: ['warn', 'Teilweise'], running: ['info', 'Läuft'] }
+// häufige Zeitpläne in Klartext, alles andere als Cron-Ausdruck
+function cronText(c) {
+  if (c === '*/15 * * * *') return 'alle 15 min'
+  const m = /^(\d+) (\d+) (\*|\d+) \* \*$/.exec(c || '')
+  if (!m) return c
+  const at = `${m[2].padStart(2, '0')}:${m[1].padStart(2, '0')}`
+  return m[3] === '*' ? `täglich ${at}` : `am ${m[3]}. um ${at}`
+}
 function trigger(j) {
   if (j.trigger === 'online') return 'Beim Erreichbarwerden' + (j.online_mode === 'every' ? ' (jedes Mal)' : ' (einmalig)')
-  return j.cron
+  return cronText(j.cron)
 }
 function target(j) {
   const h = (j.host_ids || []).length
@@ -81,39 +90,32 @@ const jobHosts = computed(() => {
 </script>
 
 <template>
-  <div class="row wrap" style="margin-bottom:18px">
-    <h2 v-if="jobs.length" style="margin:0;font-size:20px">Zeitpläne</h2>
-    <button v-if="can('admin')" class="btn sm right" @click="newJob()">+ Neuer Zeitplan</button>
+  <div class="toolbar">
+    <span class="dim">Skripte, die nach Zeitplan oder bei Erreichbarkeit laufen.</span>
+    <button v-if="can('admin')" class="btn sm primary right" @click="newJob()">+ Zeitplan</button>
   </div>
 
-  <div v-if="loading" class="grid cards"><div v-for="i in 4" :key="i" class="skeleton" style="height:150px"></div></div>
-  <div v-else-if="!jobs.length" class="empty"><div class="big">◷</div>Keine Zeitpläne
-    <div v-if="can('admin')" style="margin-top:12px"><button class="btn sm" @click="newJob()">+ Neuer Zeitplan</button></div>
-  </div>
+  <div v-if="loading" class="skeleton" style="height:260px"></div>
+  <div v-else-if="!jobs.length" class="empty">Noch keine Zeitpläne</div>
 
-  <div v-else class="grid cards">
-    <div v-for="j in jobs" :key="j.id" class="ecard" :style="{ opacity: j.enabled ? 1 : .55 }">
-      <div class="head">
-        <div class="avatar">◷</div>
-        <div class="grow link" style="min-width:0" @click="can('admin') && editJob(j)">
-          <div class="name ellipsis">{{ j.name }}</div>
-          <div class="meta ellipsis">❯ {{ scriptName(j.script_id) }}</div>
-        </div>
-        <span v-if="j.last_status" class="badge" :class="(STATUS[j.last_status] || [''])[0]">{{ (STATUS[j.last_status] || ['', j.last_status])[1] }}</span>
-        <span v-else class="badge">neu</span>
+  <div v-else class="rows" style="--cols:minmax(180px, 1.4fr) minmax(130px, 1fr) minmax(130px, .9fr) minmax(110px, .7fr) auto;--cols-sm:minmax(0, 1fr) auto">
+    <div v-for="j in jobs" :key="j.id" class="trow" :class="{ link: can('admin'), off: !j.enabled }" @click="can('admin') && editJob(j)">
+      <div>
+        <div class="t ellipsis">{{ j.name }}</div>
+        <div class="s ellipsis">{{ scriptName(j.script_id) }}, {{ target(j) }}</div>
       </div>
-      <div class="list" style="margin-top:2px">
-        <div class="list-row" style="padding:7px 2px"><div class="grow dim">Auslöser</div><span class="mono small right ellipsis">{{ trigger(j) }}</span></div>
-        <div class="list-row" style="padding:7px 2px"><div class="grow dim">Ziel</div><span class="small right ellipsis">{{ target(j) }}</span></div>
-        <div class="list-row" style="padding:7px 2px"><div class="grow dim">Zuletzt</div><span class="small">{{ j.last_run ? ago(j.last_run) : '–' }}</span></div>
-        <div v-if="j.trigger !== 'online'" class="list-row" style="padding:7px 2px"><div class="grow dim">Nächster</div><span class="small">{{ j.next_run ? dt(j.next_run) : '–' }}</span></div>
-      </div>
-      <div class="row wrap" style="gap:6px">
-        <span v-if="j.notify_on_failure" class="badge">Alarm bei Fehler</span>
-        <label v-if="can('admin')" class="row" style="gap:5px;cursor:pointer" title="Aktiv"><input type="checkbox" :checked="j.enabled" style="width:auto" @change="toggleEnabled(j)" /> <span class="small muted">aktiv</span></label>
-        <button v-if="can('operator')" class="btn sm right" :disabled="running[j.id]" @click="run(j)">
-          <span v-if="running[j.id]" class="spin" style="width:14px;height:14px;border-width:2px"></span><span v-else>Jetzt ausführen</span>
+      <span class="dim ellipsis opt">{{ trigger(j) }}</span>
+      <span class="dim ellipsis opt">{{ !j.enabled ? 'pausiert' : j.next_run ? `nächster ${dt(j.next_run)}` : '' }}</span>
+      <span class="ellipsis opt" :class="j.last_status === 'failed' ? 'is-crit' : j.last_status === 'partial' ? 'is-warn' : 'dim'" :title="j.last_run ? dt(j.last_run) : ''">
+        {{ !j.last_run ? 'noch nie gelaufen' : ['failed', 'partial'].includes(j.last_status) ? (STATUS[j.last_status] || ['', j.last_status])[1] : ago(j.last_run) }}</span>
+      <div class="end" style="flex-wrap:nowrap" @click.stop>
+        <button v-if="can('operator')" class="btn sm ghost" :disabled="running[j.id]" @click="run(j)">
+          <span v-if="running[j.id]" class="spin" style="width:14px;height:14px;border-width:2px"></span><span v-else>Ausführen</span>
         </button>
+        <Menu v-if="can('admin')">
+          <button @click="editJob(j)">Bearbeiten</button>
+          <button @click="toggleEnabled(j)">{{ j.enabled ? 'Pausieren' : 'Aktivieren' }}</button>
+        </Menu>
       </div>
     </div>
   </div>

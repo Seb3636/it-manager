@@ -141,7 +141,6 @@ onBeforeUnmount(disconnect)
 <template>
   <div class="vb">
     <div style="margin-bottom:14px">
-      <h2 style="margin:0;font-size:20px">Virtueller Browser</h2>
       <div class="muted small" style="margin-top:2px">Ein echter Browser im Netz deines Kunden – gestreamt über den Agent eines Clients. Du navigierst direkt in der Adressleiste des Browsers, als säßest du an diesem Client.</div>
     </div>
 

@@ -57,7 +57,6 @@ async function start(force = false) {
 
 <template>
   <div style="margin-bottom:16px">
-    <h2 style="margin:0;font-size:20px">Update</h2>
     <div class="muted small" style="margin-top:2px;max-width:80ch">Neueste Version aus dem Repository ziehen und installieren. Vor jedem Update wird automatisch ein Komplett-Backup erstellt, das hier heruntergeladen werden kann. Danach lädt die Seite neu und meldet das Ergebnis.</div>
   </div>
 

@@ -32,15 +32,13 @@ const stateClass = s => ({ aktiv: 'ok', aufgebraucht: '', abgelaufen: '', widerr
 <template>
   <div class="row wrap" style="margin-bottom:8px;gap:12px">
     <div>
-      <div class="muted small"><router-link to="/hosts" style="color:inherit">Hosts /</router-link></div>
-      <h2 style="margin:0;font-size:20px">Agent-Registrierung</h2>
       <div class="muted small" style="margin-top:2px;max-width:86ch">Hosts mit Agent bauen selbst eine verschlüsselte Verbindung auf – ideal für Systeme außerhalb des eigenen Netzes. Keine offenen Ports, kein SSH nötig. Die Installation braucht ein zeitlich und mengenmäßig begrenztes Token.</div>
     </div>
     <button v-if="can('admin')" class="btn sm right" @click="open">+ Registrierungs-Token</button>
   </div>
 
   <div v-if="loading" class="card" style="margin-top:14px"><div class="row" style="justify-content:center;padding:30px"><span class="spin"></span></div></div>
-  <div v-else-if="!tokens.length" class="empty" style="margin-top:20px"><div class="big">⇣</div>Noch keine Registrierungs-Tokens</div>
+  <div v-else-if="!tokens.length" class="empty" style="margin-top:20px">Noch keine Registrierungs-Tokens</div>
 
   <div v-else class="card" style="margin-top:14px">
     <div class="list">
@@ -53,7 +51,7 @@ const stateClass = s => ({ aktiv: 'ok', aufgebraucht: '', abgelaufen: '', widerr
         </div>
         <div v-if="can('admin')" class="row nowrap" style="gap:4px">
           <button v-if="t.active" class="btn sm ghost" @click="revoke(t)">Widerrufen</button>
-          <button class="icon-btn sm" title="Löschen" style="color:var(--crit)" @click="remove(t)">🗑</button>
+          <button class="icon-btn sm" title="Löschen" style="color:var(--crit)" @click="remove(t)">✕</button>
         </div>
       </div>
     </div>

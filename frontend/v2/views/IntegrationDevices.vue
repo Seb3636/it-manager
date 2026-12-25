@@ -41,7 +41,6 @@ function onSaved(d) { adding.value = false; if (d?.id) router.push(`/network/${d
 <template>
   <div class="row wrap" style="margin-bottom:8px;gap:12px">
     <div>
-      <h2 style="margin:0;font-size:20px">{{ info.ico }} {{ info.title }}</h2>
       <div class="muted small" style="margin-top:2px;max-width:80ch">{{ info.text }} Jede Verbindung erscheint als Netzwerkgerät mit eigener Übersicht, Alarmen und Widget-Daten.</div>
     </div>
     <button v-if="can('admin')" class="btn sm right" @click="adding = true">+ Verbinden</button>
@@ -50,7 +49,7 @@ function onSaved(d) { adding.value = false; if (d?.id) router.push(`/network/${d
   <DeviceForm v-if="adding" :preset="integration" @close="adding = false" @saved="onSaved" />
 
   <div v-if="loading" class="grid cards" style="margin-top:14px"><div v-for="i in 2" :key="i" class="skeleton" style="height:90px"></div></div>
-  <div v-else-if="!devices.length" class="empty" style="margin-top:20px"><div class="big">{{ info.ico }}</div>Noch nicht verbunden.</div>
+  <div v-else-if="!devices.length" class="empty" style="margin-top:20px">Noch nicht verbunden.</div>
 
   <div v-else class="card" style="margin-top:14px">
     <div class="list">

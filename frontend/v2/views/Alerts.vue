@@ -1,7 +1,7 @@
 <script setup>
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { del, get, post } from '../api'
-import { can, on } from '../store'
+import { can, emit, on } from '../store'
 import { ago, dt } from '../../src/utils'
 
 const events = ref([])
@@ -16,10 +16,10 @@ async function load() {
 onMounted(() => { load(); off = on('alert', () => load()) })
 onUnmounted(() => off && off())
 
-async function ack(e) { try { await post(`/events/${e.id}/ack`); e.acknowledged = true } catch {} }
+async function ack(e) { try { await post(`/events/${e.id}/ack`); e.acknowledged = true; emit('ack') } catch {} }
 async function remove(e) {
   if (!confirm(`Alarm „${e.message}“ endgültig aus der Liste löschen?`)) return
-  try { await del(`/events/${e.id}`); events.value = events.value.filter(x => x.id !== e.id) } catch {}
+  try { await del(`/events/${e.id}`); events.value = events.value.filter(x => x.id !== e.id); emit('ack') } catch {}
 }
 
 const sevRank = { critical: 0, warning: 1, info: 2 }
@@ -32,61 +32,40 @@ const warn = computed(() => open.value.filter(e => e.severity === 'warning').len
 </script>
 
 <template>
-  <div class="grid tiles" style="margin-bottom:18px">
-    <div class="tile" :style="{ '--tint': 'var(--crit)' }">
-      <div class="tile-top"><div class="ico">⚠</div></div>
-      <div class="value">{{ crit }}</div><div class="label">Kritisch</div>
-    </div>
-    <div class="tile" :style="{ '--tint': 'var(--warn)' }">
-      <div class="tile-top"><div class="ico">▲</div></div>
-      <div class="value">{{ warn }}</div><div class="label">Warnungen</div>
-    </div>
-    <div class="tile" :style="{ '--tint': 'var(--ok)' }">
-      <div class="tile-top"><div class="ico">✓</div></div>
-      <div class="value">{{ open.length }}</div><div class="label">offen gesamt</div>
-    </div>
-  </div>
-
-  <div class="row" style="margin-bottom:14px">
+  <div class="toolbar">
     <div class="pill-picker">
       <button :class="{ active: openOnly }" @click="openOnly = true; load()">Offen</button>
       <button :class="{ active: !openOnly }" @click="openOnly = false; load()">Alle</button>
     </div>
+    <span v-if="!loading && open.length" class="dim">{{ [crit && `${crit} kritisch`, warn && `${warn} ${warn === 1 ? 'Warnung' : 'Warnungen'}`].filter(Boolean).join(', ') }}</span>
   </div>
 
-  <div class="card">
-    <div v-if="loading" class="list"><div v-for="i in 5" :key="i" class="skeleton" style="height:48px;margin:6px 0"></div></div>
-    <div v-else-if="!events.length" class="empty"><div class="big">🎉</div>Keine Ereignisse</div>
-    <div v-else class="list">
-      <div v-for="e in sorted" :key="e.id" class="list-row" :style="{ opacity: e.resolved || e.acknowledged ? .55 : 1 }">
-        <span class="dot" :class="e.resolved ? 'ok' : e.severity === 'critical' ? 'crit' : e.severity === 'warning' ? 'warn' : 'info'"></span>
-        <div class="grow">
-          <div class="ellipsis">{{ e.message }}</div>
-          <div class="meta muted">
-            <template v-if="e.target?.name">{{ e.target.type }}: {{ e.target.name }} · </template>
-            <span :title="dt(e.started)">{{ ago(e.started) }}</span>
-            <template v-if="e.resolved"> · behoben {{ ago(e.resolved) }}</template>
-          </div>
+  <div v-if="loading" class="skeleton" style="height:280px"></div>
+  <div v-else-if="!events.length" class="empty">{{ openOnly ? 'Keine offenen Alarme' : 'Keine Ereignisse' }}</div>
+  <div v-else class="rows">
+    <div v-for="e in sorted" :key="e.id" class="trow al" :class="{ off: e.resolved || e.acknowledged }">
+      <span class="dot" role="img" :aria-label="e.resolved ? 'behoben' : SEV[e.severity] || e.severity" :title="e.resolved ? 'behoben' : SEV[e.severity] || e.severity"
+        :class="e.resolved ? 'ok' : e.severity === 'critical' ? 'crit' : e.severity === 'warning' ? 'warn' : ''"></span>
+      <div>
+        <router-link v-if="e.target?.link" :to="e.target.link" class="t">{{ e.message }}</router-link>
+        <div v-else class="t">{{ e.message }}</div>
+        <div class="s">
+          <template v-if="e.target?.name && !e.message.includes(e.target.name)">{{ e.target.name }} · </template>
+          <span :title="dt(e.started)">{{ ago(e.started) }}</span>
+          <template v-if="e.resolved"> · behoben {{ ago(e.resolved) }}</template>
+          <template v-else-if="e.acknowledged"> · bestätigt</template>
         </div>
-        <div class="acts">
-          <span class="badge" :class="e.resolved ? 'ok' : e.severity === 'critical' ? 'crit' : e.severity === 'warning' ? 'warn' : 'info'">
-            {{ e.resolved ? 'behoben' : SEV[e.severity] || e.severity }}
-          </span>
-          <button v-if="!e.resolved && !e.acknowledged" class="btn sm ghost" @click="ack(e)">Bestätigen</button>
-          <button v-if="can('operator')" class="icon-btn" title="Alarm löschen" style="color:var(--crit)" @click="remove(e)">✕</button>
-        </div>
+      </div>
+      <div class="end">
+        <button v-if="!e.resolved && !e.acknowledged" class="btn sm ghost" @click="ack(e)">Bestätigen</button>
+        <button v-if="can('operator')" class="icon-btn sm" title="Alarm löschen" aria-label="Alarm löschen" @click="remove(e)">✕</button>
       </div>
     </div>
   </div>
 </template>
 
 <style scoped>
-.acts { display: flex; align-items: center; gap: 8px; }
-/* Handy: Meldung bekommt die volle Breite, Schwere + Buttons rutschen in eine eigene Zeile
-   (sonst wird die Textspalte so schmal, dass sie Zeichen für Zeichen umbricht) */
-@media (max-width: 680px) {
-  .list-row { flex-wrap: wrap; align-items: flex-start; }
-  .list-row .grow { flex: 1 1 auto; }
-  .acts { flex: 1 1 100%; margin-top: 6px; }
-}
+.al { --cols: 10px minmax(0, 1fr) auto; --cols-sm: 10px minmax(0, 1fr) auto; }
+.al .t { overflow-wrap: anywhere; }
+.al a.t:hover { color: var(--accent); }
 </style>

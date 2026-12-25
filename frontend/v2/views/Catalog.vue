@@ -48,7 +48,6 @@ const tagStyle = c => c ? { background: `color-mix(in srgb, ${c} 18%, transparen
 
 <template>
   <div style="margin-bottom:14px">
-    <h2 style="margin:0;font-size:20px">Listen & Typen</h2>
     <div class="muted small" style="margin-top:2px">Stammdaten für Anzeige und Ordnung – Änderungen wirken sofort überall.</div>
   </div>
 

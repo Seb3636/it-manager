@@ -74,8 +74,8 @@ async function logout() { await post('/auth/logout'); store.user = null; router.
       <h3 style="margin:0 0 14px">Darstellung</h3>
       <div class="field"><span>Design</span>
         <div class="pill-picker">
-          <button :class="{ active: store.theme === 'dark' }" @click="setTheme('dark')">🌙 Dunkel</button>
-          <button :class="{ active: store.theme === 'light' }" @click="setTheme('light')">☀ Hell</button>
+          <button :class="{ active: store.theme === 'dark' }" @click="setTheme('dark')">Dunkel</button>
+          <button :class="{ active: store.theme === 'light' }" @click="setTheme('light')">Hell</button>
         </div>
       </div>
       <p class="muted" style="font-size:13px;margin-top:14px">Das Design gilt für beide Oberflächen.</p>
