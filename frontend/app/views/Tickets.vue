@@ -2,11 +2,13 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { get, post } from '../../v2/api'
 import { can, customerName, on, store, toast } from '../../v2/store'
-import { ago, dt } from '../../src/utils'
+import { ago } from '../../src/utils'
 import { loadTickets } from '../data'
+import { layout } from '../layout'
 import Ico from '../components/Ico.vue'
 import Seg from '../components/Seg.vue'
 import Sheet from '../components/Sheet.vue'
+import TicketDetail from '../components/TicketDetail.vue'
 
 const rows = ref(null)
 const failed = ref(false)
@@ -30,13 +32,8 @@ const headline = computed(() => {
   return n ? `${n} ${n === 1 ? 'offenes Ticket' : 'offene Tickets'}` : 'Keine offenen Tickets'
 })
 const from = r => [r.reporter_name || r.reporter, r.host || r.source, !store.customer && r.customer_id ? customerName(r.customer_id) : ''].filter(Boolean).join(', ')
-// Kontakt ist Freitext: nur eindeutige Nummern bzw. Adressen werden antippbar
-function contact(r) {
-  const c = (r.contact || '').trim()
-  if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(c)) return { href: `mailto:${c}`, label: 'E-Mail' }
-  if (/^\+?[\d\s/()-]{5,}$/.test(c)) return { href: `tel:${c.replace(/[^\d+]/g, '')}`, label: 'Anrufen' }
-  return null
-}
+// Tablet: das gewählte Ticket steht rechts, ohne Auswahl das oberste
+const side = computed(() => layout.split ? shown.value.find(r => r.id === open.value) || shown.value[0] : null)
 async function done() {
   const r = closing.value
   busy.value = true
@@ -53,30 +50,21 @@ async function done() {
 </script>
 
 <template>
-  <main class="page">
+  <div :class="{ panes: layout.split }">
+  <main class="page pane">
     <header class="head"><h1>{{ headline }}</h1><router-link v-if="can('operator')" to="/tickets/new" class="btn main new"><Ico name="plus" :size="22" />Neu</router-link></header>
     <Seg v-model="tab" label="Status" :options="[['open', 'Offen'], ['done', 'Erledigt']]" />
     <p v-if="failed" class="empty">Tickets konnten nicht geladen werden. <button class="btn" @click="load">Erneut laden</button></p>
     <div v-else-if="!rows" class="wait"><span class="spin"></span></div>
     <p v-else-if="!shown.length" class="empty">{{ tab === 'open' ? 'Gerade wartet niemand auf dich.' : 'Noch kein Ticket erledigt.' }}</p>
     <ul v-else class="rows">
-      <li v-for="r in shown" :key="r.id" :class="{ panel: open === r.id }">
-        <button class="ticket" :aria-expanded="open === r.id" @click="open = open === r.id ? null : r.id">
+      <li v-for="r in shown" :key="r.id" :class="{ panel: !layout.split && open === r.id, chosen: side?.id === r.id }">
+        <button class="ticket" :aria-expanded="layout.split ? undefined : open === r.id" :aria-current="side?.id === r.id || undefined" @click="open = open === r.id && !layout.split ? null : r.id">
           <span class="line sub"><b :class="r.priority">{{ r.priority_label }}</b><span>{{ ago(r.created) }}</span></span>
           <strong>{{ r.short }}</strong>
           <span class="sub">{{ from(r) }}</span>
         </button>
-        <div v-if="open === r.id" class="more">
-          <p v-if="r.details" class="details">{{ r.details }}</p>
-          <div v-if="r.attachments?.length" class="shots"><a v-for="a in r.attachments" :key="a.id" :href="`/api/reports/${r.id}/attachments/${a.id}`" target="_blank" rel="noopener"><img :src="`/api/reports/${r.id}/attachments/${a.id}`" :alt="a.filename || 'Bild zum Ticket'" loading="lazy" /></a></div>
-          <p v-if="r.contact" class="sub">Rückruf: {{ r.contact }}</p>
-          <p v-if="r.status === 'done'" class="sub">Erledigt {{ dt(r.done_at) }} von {{ r.done_by }}{{ r.note ? `: ${r.note}` : '' }}</p>
-          <router-link v-if="r.host_id" :to="`/hosts/${r.host_id}`" class="hostlink">{{ r.host }} ansehen</router-link>
-          <div v-if="r.status === 'open'" class="acts">
-            <a v-if="contact(r)" class="btn" :href="contact(r).href">{{ contact(r).label }}</a>
-            <button v-if="can('operator')" class="btn main" @click="closing = r">Erledigt</button>
-          </div>
-        </div>
+        <TicketDetail v-if="!layout.split && open === r.id" :r="r" @done="closing = r" />
       </li>
     </ul>
     <Sheet v-if="closing" :title="closing.short" @close="closing = null">
@@ -85,6 +73,13 @@ async function done() {
       <button class="btn big" @click="closing = null">Abbrechen</button>
     </Sheet>
   </main>
+  <section v-if="layout.split" class="pane" aria-label="Ticket">
+    <div v-if="side" :key="side.id" class="page">
+      <div class="title"><span class="line sub"><b :class="side.priority">{{ side.priority_label }}</b><span>{{ ago(side.created) }}</span></span><h1>{{ side.short }}</h1><p class="sub">{{ from(side) }}</p></div>
+      <TicketDetail :r="side" @done="closing = side" />
+    </div>
+  </section>
+  </div>
 </template>
 
 <style scoped>
@@ -95,11 +90,6 @@ async function done() {
 .line b { font-weight: 600; display: inline-block; } .line b::first-letter { text-transform: uppercase; } .high { color: var(--crit); } .normal { color: var(--warn); }
 li.panel { padding: 0 16px 16px; border-top: 0; margin-bottom: 8px; }
 li.panel + li { border-top: 0; }
-.more { display: flex; flex-direction: column; gap: 10px; }
-.details { white-space: pre-wrap; overflow-wrap: anywhere; }
-.shots { display: flex; gap: 8px; overflow-x: auto; }
-.shots img { height: 120px; max-width: 220px; object-fit: cover; border-radius: 10px; display: block; background: var(--s2); }
-.hostlink { color: var(--link); font-weight: 600; min-height: 44px; display: flex; align-items: center; }
-.acts { display: flex; gap: 8px; }
-.acts .btn { flex: 1; min-height: 48px; font-size: 16px; }
+.title { display: flex; flex-direction: column; gap: 10px; }
+.title h1 { font-size: 26px; line-height: 1.18; }
 </style>

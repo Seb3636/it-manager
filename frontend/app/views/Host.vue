@@ -6,6 +6,7 @@ import { can, on, toast } from '../../v2/store'
 import { ago, bytes, duration } from '../../src/utils'
 import { data, hostLevel } from '../data'
 import { confirmSheet, watchRun } from '../ui'
+import { layout } from '../layout'
 import Ico from '../components/Ico.vue'
 import Sev from '../components/Sev.vue'
 import Sheet from '../components/Sheet.vue'
@@ -88,7 +89,7 @@ function back() { window.history.state?.back ? router.back() : router.replace('/
 
 <template>
   <main class="page">
-    <header class="top"><button class="icon" aria-label="Zurück" @click="back"><Ico name="back" /></button></header>
+    <header v-if="!layout.split" class="top"><button class="icon" aria-label="Zurück" @click="back"><Ico name="back" /></button></header>
     <p v-if="missing" class="empty">Dieser Host ist nicht erreichbar oder wurde gelöscht.</p>
     <div v-else-if="!host" class="wait"><span class="spin"></span></div>
     <template v-else>

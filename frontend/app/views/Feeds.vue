@@ -1,10 +1,12 @@
 <script setup>
 import { computed, onMounted, onUnmounted } from 'vue'
+import { useRoute } from 'vue-router'
 import { feeds, loadItems, markAll, openFeeds, parts, when } from '../feeds'
 import Einstufung from '../components/Einstufung.vue'
 import Ico from '../components/Ico.vue'
 import Seg from '../components/Seg.vue'
 
+const route = useRoute()
 onMounted(openFeeds)
 const pick = key => computed({ get: () => feeds[key], set: v => { feeds[key] = v; feeds.items = null; loadItems() } })
 const marker = pick('marker'), hit = pick('hit'), feed = pick('feed')
@@ -57,7 +59,7 @@ const setup = computed(() => !feeds.q.trim() && (feeds.hit === 'hits' ? !feeds.k
         <h2>{{ d.label }}</h2>
         <ul class="rows">
           <li v-for="{ item, p, time } in d.items" :key="item.id">
-            <router-link :to="`/feeds/${item.id}`" class="item" :class="{ read: item.read }">
+            <router-link :to="`/feeds/${item.id}`" class="item" :class="{ read: item.read, chosen: route.path === `/feeds/${item.id}` }">
               <span class="line sub"><i v-if="!item.read" role="img" aria-label="Ungelesen"></i><Einstufung :p="p" /><span class="time num">{{ time }}</span></span>
               <strong>{{ p.text }}</strong>
               <span class="line sub"><span class="feed">{{ item.feed }}</span><span v-if="item.keywords.length" class="hit">{{ short(item.keywords) }}</span></span>

@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { get } from '../../v2/api'
 import { ago, duration, ms, rate, speed } from '../../src/utils'
 import { data, devLevel } from '../data'
+import { layout } from '../layout'
 import Ico from '../components/Ico.vue'
 import Sev from '../components/Sev.vue'
 
@@ -38,7 +39,7 @@ function back() { window.history.state?.back ? router.back() : router.replace('/
 
 <template>
   <main class="page">
-    <header class="top"><button class="icon" aria-label="Zurück" @click="back"><Ico name="back" /></button></header>
+    <header v-if="!layout.split" class="top"><button class="icon" aria-label="Zurück" @click="back"><Ico name="back" /></button></header>
     <p v-if="!dev && failed" class="empty">Dieses Gerät ist nicht erreichbar oder wurde gelöscht.</p>
     <div v-else-if="!dev" class="wait"><span class="spin"></span></div>
     <template v-else>

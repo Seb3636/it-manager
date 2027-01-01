@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/root" android:layout_width="match_parent" android:layout_height="match_parent"
+    android:background="@color/bg" android:fillViewport="true">
+    <FrameLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:padding="24dp">
+        <de.ithilfehansen.cockpit.NarrowColumn android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_gravity="center" android:orientation="vertical">
+            <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:fontFamily="sans-serif-medium"
+                android:text="@string/setup_title" android:textColor="@color/text" android:textSize="28sp" />
+            <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginBottom="28dp" android:layout_marginTop="8dp"
+                android:text="@string/setup_text" android:textColor="@color/dim" android:textSize="16sp" />
+            <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:labelFor="@id/address"
+                android:layout_marginBottom="6dp" android:text="@string/setup_label" android:textColor="@color/dim" android:textSize="14sp" />
+            <EditText android:id="@+id/address" android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="52dp"
+                android:background="@drawable/field" android:hint="@string/setup_hint" android:imeOptions="actionGo" android:importantForAutofill="no"
+                android:inputType="textUri" android:maxLines="1" android:padding="14dp" android:textColor="@color/text" android:textSize="17sp" />
+            <TextView android:id="@+id/message" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="12dp"
+                android:accessibilityLiveRegion="polite" android:textColor="@color/crit" android:textSize="15sp" android:visibility="gone" />
+            <Button android:id="@+id/connect" style="@style/Button" android:layout_marginTop="16dp" android:text="@string/setup_action" />
+        </de.ithilfehansen.cockpit.NarrowColumn>
+    </FrameLayout>
+</ScrollView>

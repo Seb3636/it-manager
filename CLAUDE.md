@@ -35,6 +35,7 @@ frontend/               Vue 3 + Vite, Multi-Page-Build (drei SPAs)
   index.html, src/      klassische UI (v1)
   v2/index.html, v2/    moderne Kachel-UI (v2)
   app/index.html, app/  Handy-App (PWA) unter /app
+android/                Android-App (Kotlin), zeigt /app des Servers; Bau und Signatur: android/README.md
 data/                   DB, ACME-Konten/Zertifikate, .secret_key, branding  ← NIE committen, sichern!
 Dockerfile              Build: ui (vite) + winagent (mono mcs) + runtime (python, chromium)
 compose.yaml            it-manager (8095:8000) + guacd (Remote-Desktop, internes Netz)
@@ -60,6 +61,10 @@ tools/decrypt_backup.py Notfall-Entschlüsselung von Backups ohne IT-Manager
 - **Handy-App `/app`** (`frontend/app/`): schlanke PWA für unterwegs (Lage, Geräte, Tickets), eigenes Manifest
   (`/app.webmanifest`) und eigener Push-Bereich (`/sw.js?app=1`, Scope `/app`). Nutzt `v2/api.js` und `v2/store.js` mit;
   `app/data.js` hält den gemeinsamen Datenstand aus `/api/dashboard`. Alles Weitere verlinkt auf v2. Keine Emojis.
+  Breite Fenster (`app/layout.js`): ab 600 px Leiste links, ab 900 px Liste und Detail nebeneinander (`App.vue`, `LISTS`).
+- **Android-App** (`android/`): Hülle um `/app`, Oberfläche kommt immer vom Server. Nur Änderungen an `android/` brauchen eine neue APK.
+  Brücke `CockpitNative` in `app/native.js` und `MainActivity.kt`: neue Nachrichtentypen auf beiden Seiten ergänzen, ältere APKs antworten mit Fehler.
+  Push ist normales Web-Push (Abo über die Play-Dienste), `services/webpush.py` behandelt es wie einen Browser.
 - v2 lädt `/api` über `frontend/v2/api.js` (setzt `/api` voran); Prefix-Fallen siehe Memory [[v2-api-path-gotchas]].
 
 ## Agenten & Self-Update

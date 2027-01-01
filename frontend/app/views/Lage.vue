@@ -32,7 +32,7 @@ const customerLabel = computed(() => store.customers.find(c => c.id === store.cu
 </script>
 
 <template>
-  <main class="page">
+  <main class="page lage">
     <header class="head">
       <label v-if="showCustomers" class="pick">
         <span>{{ customerLabel }}</span><Ico name="down" :size="18" />
@@ -49,6 +49,7 @@ const customerLabel = computed(() => store.customers.find(c => c.id === store.cu
     <template v-else>
       <h1><template v-for="(p, i) in headline" :key="i"><span class="part">{{ p }}{{ i < headline.length - 1 ? ',' : '' }}</span>{{ ' ' }}</template></h1>
 
+      <div class="cols">
       <section class="panel lanes" aria-label="Geräte">
         <template v-for="l in lanes" :key="l.key">
           <router-link v-if="l.items.length" :to="{ path: '/hosts', query: { t: l.key } }">
@@ -61,6 +62,7 @@ const customerLabel = computed(() => store.customers.find(c => c.id === store.cu
         <p v-if="!lanes.some(l => l.items.length)" class="sub none">Noch keine Geräte eingerichtet.</p>
       </section>
 
+      <div class="cols-in">
       <section class="section">
         <h2>Zu erledigen</h2>
         <p v-if="!todo.length" class="empty">Keine offenen Alarme.</p>
@@ -87,6 +89,8 @@ const customerLabel = computed(() => store.customers.find(c => c.id === store.cu
           </li>
         </ul>
       </details>
+      </div>
+      </div>
     </template>
   </main>
 </template>

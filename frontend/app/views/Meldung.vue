@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { can } from '../../v2/store'
 import { loadItem, markRead, parts, when } from '../feeds'
 import Einstufung from '../components/Einstufung.vue'
+import { layout } from '../layout'
 import Ico from '../components/Ico.vue'
 
 const id = Number(useRoute().params.id)
@@ -19,7 +20,7 @@ function back() { window.history.state?.back ? router.back() : router.replace('/
 
 <template>
   <main class="page" :class="{ bar: item }">
-    <header class="top"><button class="icon" aria-label="Zurück" @click="back"><Ico name="back" /></button></header>
+    <header v-if="!layout.split" class="top"><button class="icon" aria-label="Zurück" @click="back"><Ico name="back" /></button></header>
     <p v-if="failed" class="empty">Diese Meldung ist nicht erreichbar oder wurde gelöscht.</p>
     <div v-else-if="!item" class="wait"><span class="spin"></span></div>
     <template v-else>
