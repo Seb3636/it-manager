@@ -37,7 +37,7 @@ class MainActivity : WebActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         if (Prefs(this).server != server) { setIntent(intent); recreate(); return }
-        if (intent.hasExtra(PATH)) open(intent)
+        if (intent.hasExtra(PATH)) { if (broken) { setIntent(intent); recreate() } else open(intent) }
     }
 
     private fun open(intent: Intent) {
@@ -64,8 +64,11 @@ class MainActivity : WebActivity() {
         if (signingIn && Address.isAppPath(Uri.parse(web.url ?: return).path) && sameOrigin(Uri.parse(web.url))) { signingIn = false; web.clearHistory() }
     }
 
-    override fun back() = web.evaluateJavascript("!!(window.cockpitBack && window.cockpitBack())") { handled ->
-        if (handled != "true") { if (web.canGoBack()) web.goBack() else moveTaskToBack(true) }
+    override fun back() {
+        if (broken) return finish()
+        web.evaluateJavascript("!!(window.cockpitBack && window.cockpitBack())") { handled ->
+            if (handled != "true") { if (web.canGoBack()) web.goBack() else moveTaskToBack(true) }
+        }
     }
 
     // ---------------------------------------------------------------- Nachrichten der Seite (frontend/app/native.js)

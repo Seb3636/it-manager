@@ -5,10 +5,12 @@ import android.app.DownloadManager
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.Color
 import android.net.Uri
 import android.net.http.SslError
 import android.os.Bundle
 import android.os.Environment
+import android.os.SystemClock
 import android.provider.MediaStore
 import android.view.View
 import android.view.ViewGroup
@@ -29,6 +31,7 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.addCallback
+import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.FileProvider
@@ -41,6 +44,7 @@ abstract class WebActivity : ComponentActivity() {
     protected lateinit var web: WebView
     protected lateinit var server: String
     private var failed = false
+    protected var broken = false
     private var files: ValueCallback<Array<Uri>>? = null
     private var photo: Uri? = null
 
@@ -56,15 +60,17 @@ abstract class WebActivity : ComponentActivity() {
         files = null
     }
 
+    private val page get() = findViewById<ViewGroup>(R.id.page)
+
     /** true = Link wurde behandelt, false = im WebView laden */
     abstract fun route(url: Uri): Boolean
     open fun pageStarted(url: String) {}
     open fun pageFinished() {}
-    open fun back() { if (web.canGoBack()) web.goBack() else finish() }
+    open fun back() { if (!broken && web.canGoBack()) web.goBack() else finish() }
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
-        enableEdgeToEdge()
+        enableEdgeToEdge(SystemBarStyle.dark(Color.TRANSPARENT), SystemBarStyle.dark(Color.TRANSPARENT))
         super.onCreate(savedInstanceState)
         server = Prefs(this).server ?: run {
             startActivity(Intent(this, SetupActivity::class.java))
@@ -82,7 +88,7 @@ abstract class WebActivity : ComponentActivity() {
         }
         web = WebView(this)
         web.setBackgroundColor(getColor(R.color.bg))
-        findViewById<ViewGroup>(R.id.page).addView(web, ViewGroup.LayoutParams(-1, -1))
+        page.addView(web, ViewGroup.LayoutParams(-1, -1))
         web.settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true
@@ -114,6 +120,7 @@ abstract class WebActivity : ComponentActivity() {
     fun toast(text: String) = Toast.makeText(this, text, Toast.LENGTH_LONG).show()
 
     private fun retry() {
+        if (broken) return recreate()
         failed = false
         web.reload()
     }
@@ -140,7 +147,7 @@ abstract class WebActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        if (::web.isInitialized) { web.onResume(); if (failed) retry() }
+        if (::web.isInitialized) { if (!broken) web.onResume(); if (failed && !broken) retry() }
     }
 
     override fun onPause() {
@@ -150,7 +157,7 @@ abstract class WebActivity : ComponentActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
-        if (::web.isInitialized) { (web.parent as? ViewGroup)?.removeView(web); web.destroy() }
+        if (::web.isInitialized && !broken) { (web.parent as? ViewGroup)?.removeView(web); web.destroy() }
     }
 
     private inner class Client : WebViewClient() {
@@ -177,7 +184,18 @@ abstract class WebActivity : ComponentActivity() {
             if (Uri.parse(error.url).let { sameOrigin(it) }) showError("Das Zertifikat des Servers ist ungültig oder abgelaufen. Die Verbindung wurde zum Schutz deiner Zugangsdaten beendet.")
         }
 
-        override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean { recreate(); return true }
+        override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+            // einmal neu aufbauen; stürzt die Anzeige sofort wieder ab, nicht endlos wiederholen
+            val now = SystemClock.elapsedRealtime()
+            val again = lastCrash != 0L && now - lastCrash < 60_000
+            lastCrash = now
+            if (!again) { recreate(); return true }
+            page.removeView(web)
+            web.destroy()
+            broken = true
+            showError("Die Anzeige ist wiederholt abgestürzt. Aktualisiere „Android System WebView“ und Chrome im Play Store.")
+            return true
+        }
     }
 
     private inner class Chrome : WebChromeClient() {
@@ -205,4 +223,6 @@ abstract class WebActivity : ComponentActivity() {
         return intent.putExtra(MediaStore.EXTRA_OUTPUT, photo)
             .addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION)
     }
+
+    private companion object { var lastCrash = 0L }
 }
