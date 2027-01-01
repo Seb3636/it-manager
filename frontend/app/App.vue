@@ -1,13 +1,17 @@
 <script setup>
-import { onMounted, onUnmounted, watch } from 'vue'
+import { computed, onMounted, onUnmounted, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { get } from '../v2/api'
 import { can, connectWs, disconnectWs, dismiss, loadCustomers, store } from '../v2/store'
 import { data, loadAll, loadTickets, reset } from './data'
 import { feeds, loadUnread, resetFeeds } from './feeds'
-import { answer, ask, closeRun, run, runActive } from './ui'
+import { layout } from './layout'
+import { paintBars } from './native'
+import { answer, ask, closeRun, run, runActive, syncPush } from './ui'
 import Ico from './components/Ico.vue'
 import Sheet from './components/Sheet.vue'
+import Feeds from './views/Feeds.vue'
+import Geraete from './views/Geraete.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -30,11 +34,18 @@ const guard = () => {
   if (store.authChecked && !store.user && !route.meta.public) router.replace({ path: '/login', query: { next: route.fullPath } })
 }
 watch(() => store.user, (u, old) => {
-  if (u && !old) { connectWs(); loadCustomers(); refresh() }
+  if (u && !old) { connectWs(); loadCustomers(); refresh(); syncPush() }
   if (!u && old) { disconnectWs(); reset(); resetFeeds(); closeRun(); guard() }
 })
 watch(() => [store.authChecked, route.path], guard)
 watch(() => store.customer, () => { reset(); refresh() })
+// Tablet quer: Liste bleibt links stehen, rechts das gewählte Gerät bzw. die Meldung
+const LISTS = { geraete: [Geraete, 'Gerät aus der Liste wählen'], feeds: [Feeds, 'Meldung aus der Liste wählen'] }
+const split = computed(() => layout.split && LISTS[route.meta.tab])
+const tabs = computed(() => !!store.user && (layout.rail || !route.meta.full))
+const bottom = computed(() => store.user && (layout.rail ? route.path === '/tickets/new' : true) ? '--s1' : '--bg')
+watch(() => [store.theme, bottom.value], () => paintBars(store.theme, bottom.value), { immediate: true, flush: 'post' })
+watch(() => layout.rail && tabs.value, v => document.documentElement.classList.toggle('rail', v), { immediate: true })
 const RUN = { running: 'Läuft', queued: 'Wartet', success: 'Fertig', partial: 'Teilweise fertig' }
 </script>
 
@@ -43,8 +54,12 @@ const RUN = { running: 'Läuft', queued: 'Wartet', success: 'Fertig', partial: '
   <div v-if="!store.authChecked" class="wait"><span class="spin"></span></div>
   <router-view v-else-if="route.meta.public" />
   <template v-else-if="store.user">
-    <router-view :key="`${route.path}#${store.customer ?? 'all'}`" />
-    <nav v-if="!route.meta.full" class="tabs" aria-label="Hauptnavigation">
+    <div v-if="split" class="panes">
+      <section class="pane" aria-label="Liste"><component :is="split[0]" :key="store.customer ?? 'all'" /></section>
+      <section :key="route.path" class="pane" aria-label="Details"><router-view v-if="route.meta.detail" :key="store.customer ?? 'all'" /><p v-else class="choose">{{ split[1] }}</p></section>
+    </div>
+    <router-view v-else :key="`${route.path}#${store.customer ?? 'all'}`" />
+    <nav v-if="tabs" class="tabs" aria-label="Hauptnavigation">
       <template v-for="[k, to, label] in TABS" :key="k">
         <router-link v-if="k !== 'tickets' || can('operator')" :to="to" :class="{ on: route.meta.tab === k }" :aria-current="route.meta.tab === k ? 'page' : undefined">
           <Ico :name="k" /><span>{{ label }}</span>

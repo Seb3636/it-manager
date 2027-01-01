@@ -1,6 +1,7 @@
 import { reactive } from 'vue'
 import { get, post } from '../v2/api'
 import { setTheme, toast } from '../v2/store'
+import { call, native } from './native'
 
 // ---------------------------------------------------------------- Darstellung
 export function applyTheme(t) {
@@ -40,9 +41,11 @@ async function poll(id) {
 export function closeRun() { clearTimeout(runTimer); run.id = null }
 
 // ---------------------------------------------------------------- Push (eigener Service-Worker-Bereich /app, öffnet Meldungen in der App)
-export const pushSupported = 'serviceWorker' in navigator && 'PushManager' in window && window.isSecureContext
+// In der Android-App gibt es keinen Service Worker: dort holt die App selbst ein Web-Push-Abo bei den Play-Diensten (gleiches Format).
+export const pushSupported = native || 'serviceWorker' in navigator && 'PushManager' in window && window.isSecureContext
 const reg = () => navigator.serviceWorker.getRegistrations().then(l => l.find(r => new URL(r.scope).pathname === '/app'))
 export async function pushSub() {
+  if (native) return call('push.get')
   if (!pushSupported) return null
   return (await (await reg())?.pushManager.getSubscription()) || null
 }
@@ -51,6 +54,12 @@ function b64ToBytes(s) {
   return Uint8Array.from(raw, c => c.charCodeAt(0))
 }
 export async function enablePush() {
+  if (native) {
+    const { key } = await get('/push/key')
+    const sub = await call('push.on', { key })
+    await post('/push/subscribe', sub)
+    return sub
+  }
   if (await Notification.requestPermission() !== 'granted') {
     toast('Benachrichtigungen sind für diese App blockiert. Bitte in den Handy-Einstellungen erlauben.', 'error', 8000)
     return null
@@ -66,5 +75,13 @@ export async function disablePush() {
   const sub = await pushSub()
   if (!sub) return
   await post('/push/unsubscribe', { endpoint: sub.endpoint }, { silent: true }).catch(() => {})
-  await sub.unsubscribe()
+  await (native ? call('push.off') : sub.unsubscribe())
+}
+/** Android: Play-Dienste können die Push-Adresse im Hintergrund tauschen. Nach der Anmeldung den Server auf Stand bringen. */
+export async function syncPush() {
+  if (!native) return
+  try {
+    const sub = await pushSub()
+    if (sub && !(await get('/push/subscriptions', { silent: true })).some(s => s.endpoint === sub.endpoint)) await post('/push/subscribe', sub, { silent: true })
+  } catch { /* nächster Versuch beim nächsten Start */ }
 }

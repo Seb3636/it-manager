@@ -84,3 +84,37 @@ h2 { font-size: 18px; line-height: 1.25; font-weight: 700; }
 .toast { pointer-events: auto; padding: 14px 16px; border-radius: 12px; background: var(--text); color: var(--bg); font-size: 15px; font-weight: 500; }
 .toast.error { background: var(--crit); color: var(--on); }
 .lost { position: sticky; top: 0; z-index: 20; padding: calc(10px + env(safe-area-inset-top)) 18px 10px; background: var(--warn); color: var(--on); font-size: 14px; font-weight: 600; text-align: center; }
+
+/* Tablet und Querformat: Leiste links statt Tabs unten (Klasse rail setzt App.vue) */
+.cols, .cols-in { display: flex; flex-direction: column; gap: 20px; min-width: 0; }
+.rail { --nav: calc(88px + env(safe-area-inset-left)); }
+.rail body { padding-left: var(--nav); }
+.rail .page { max-width: 720px; padding-left: 24px; padding-right: max(24px, env(safe-area-inset-right)); padding-bottom: calc(28px + env(safe-area-inset-bottom)); }
+.rail .page.form { padding-bottom: calc(110px + env(safe-area-inset-bottom)); }
+.rail .page.bar { padding-bottom: calc(106px + env(safe-area-inset-bottom)); }
+.rail .tabs { inset: 0 auto 0 0; width: var(--nav); flex-direction: column; justify-content: flex-start; gap: 6px; padding: calc(14px + env(safe-area-inset-top)) 8px calc(8px + env(safe-area-inset-bottom)) calc(8px + env(safe-area-inset-left)); border-top: 0; border-right: 1px solid var(--line); overflow-y: auto; }
+.rail .tabs a { flex: 0 1 62px; width: 100%; max-width: none; min-height: 50px; border-radius: 12px; }
+.rail .tabs a.on { background: var(--s2); }
+.rail .toasts { left: calc(var(--nav) + 12px); bottom: calc(20px + env(safe-area-inset-bottom)); }
+.rail .sheet { max-width: 560px; margin: auto; border-radius: 20px; }
+.rail .page .foot, .rail .page .send { left: var(--nav); padding-left: 24px; padding-right: 24px; }
+.rail .page .foot { flex-direction: row; justify-content: center; }
+.rail .page .foot .btn { flex: 1; width: auto; min-width: 0; max-width: 331px; }
+.rail .page .send .btn { max-width: 672px; }
+
+/* Liste und Detail nebeneinander, jede Spalte scrollt für sich */
+#app:has(> .panes) { height: 100dvh; display: flex; flex-direction: column; }
+.panes { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(340px, 2fr) 3fr; }
+.panes > .pane { min-width: 0; max-width: none; width: 100%; margin: 0; overflow-y: auto; overscroll-behavior: contain; }
+.panes > .pane + .pane { border-left: 1px solid var(--line); background: color-mix(in srgb, var(--s1) 38%, var(--bg)); }
+.panes .chosen { position: relative; }
+.panes .chosen::before { content: ""; position: absolute; z-index: -1; inset: 0 -12px; border-radius: 12px; background: var(--s2); }
+.panes > .pane { isolation: isolate; }
+.panes .pane .page.bar { min-height: 100%; padding-bottom: 0; }
+.rail .panes .page .foot { position: sticky; left: 0; margin: auto -24px 0; }
+.choose { height: 100%; display: grid; place-items: center; color: var(--muted); }
+@media (min-width: 900px) and (min-height: 480px) {
+  .rail .page.lage { max-width: 1240px; }
+  .rail .lage .cols { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 32px; align-items: start; }
+  .rail .page.form { max-width: 720px; }
+}

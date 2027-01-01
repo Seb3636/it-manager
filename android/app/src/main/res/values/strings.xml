@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Cockpit</string>
+    <string name="setup_title">Mit dem Cockpit verbinden</string>
+    <string name="setup_text">Adresse, unter der du das Cockpit im Browser öffnest.</string>
+    <string name="setup_label">Serveradresse</string>
+    <string name="setup_hint">cockpit.example.de</string>
+    <string name="setup_action">Verbinden</string>
+    <string name="retry">Erneut versuchen</string>
+    <string name="change_server">Server wechseln</string>
+    <string name="close">Schließen</string>
+</resources>
